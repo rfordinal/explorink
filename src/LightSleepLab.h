@@ -1,0 +1,140 @@
+#pragma once
+
+// Light-sleep bring-up instrument. Answers "does this chip sleep, for how long,
+// and what stops it" without an external meter -- the question T-2033 stage A
+// opens and the one an overnight run with no human on site has to answer from
+// the board's own counters.
+//
+// **Why an instrument and not just the feature.** Automatic light sleep is a
+// state the chip enters on its own, from the idle task, when nothing is
+// runnable and no PM lock is held. Nothing on the outside says whether it
+// happened: the console looks identical, the screen looks identical, and the
+// only external witness is a current meter. With `esp_pm_light_sleep_register_cbs`
+// the power manager tells us directly -- the exit callback is handed the actual
+// sleep time in microseconds (ESP-IDF `components/esp_pm/include/esp_pm.h:200-244`,
+// pinned 5.5.2.260206). Summed against wall clock that is residency, and
+// residency is what the saving is proportional to. Linux's cpuidle exposes the
+// same pair (`/sys/devices/system/cpu/cpu0/cpuidle/state*/time` and `/usage`)
+// and for the same reason: a sleep state that cannot be counted cannot be
+// tuned.
+//
+// **Why the safety is a PM lock and not the entry callback.** The header for
+// that callback documents a veto -- "@return ESP_OK allow entry light sleep
+// mode" -- and the pinned ESP-IDF does not implement one: the return value is
+// logged and discarded, and the caller sleeps anyway (pm_impl.c:366-377 and
+// :844-870, 5.5.2.260206). A first version of this file believed the header
+// and lost board B on 2026-09-19. The two mechanisms the manager does honour
+// are `esp_pm_configure(light_sleep_enable=false)` and a held
+// ESP_PM_NO_LIGHT_SLEEP lock, so the policy is built on those and the
+// callbacks are instrumentation only. LightSleepLab.cpp has the full account.
+//
+// **Why the policy runs in its own task.** This board is flashed and driven
+// over the S3's native USB Serial/JTAG, which is gated while the chip sleeps.
+// A board that sleeps with nobody in the room is a board no host can reach --
+// not by console, not by esptool, and there is no external UART bridge here.
+// The guard task must put USB back on time, and `loop()` can block for a whole
+// panel refresh, so the guard does not live there.
+//
+// Everything here is bring-up scaffolding behind ENABLE_PM_CMD. It is not the
+// shipped policy; T-2033's plan doc (parent repo `docs/tasks/T-2033.md`) has
+// what the shipped one has to carry.
+
+#include <Arduino.h>
+
+#include <cstdint>
+
+namespace LightSleepLab {
+
+// Hard ceiling on one arm, seconds. A console that asks for longer gets this.
+// Chosen so an unattended board is reachable again within five minutes of any
+// mistake, including one in this file.
+inline constexpr uint32_t kMaxArmSeconds = 300;
+
+// The forced-awake duty cycle held for the whole time sleep is armed: awake for
+// kAwakeWindowMs out of every kWindowPeriodMs. Sized so a host that starts
+// talking at the worst possible moment waits under a quarter minute, and so
+// esptool's own connect retry loop overlaps at least one window.
+inline constexpr uint32_t kAwakeWindowMs = 3000;
+inline constexpr uint32_t kWindowPeriodMs = 15000;
+
+// What an arm is allowed to do. The distinction exists because one of these
+// costs a board for the night and the other cannot.
+//
+// Measured here 2026-09-19: an unguarded arm on board B took the USB Serial/
+// JTAG link away and it never came back. The hub port sat at `state=addressed`
+// -- the chip presents itself electrically and answers no descriptor -- and
+// nothing short of a cable replug or a root-level port power cycle recovers
+// it. A deadline in the sleep-entry callback does not help: it stops the chip
+// sleeping again, and the host has already given up by then. The guard that
+// was missing is the one Flowe OS carries, and it is not a deadline, it is
+// "do not sleep at all while a computer is on the line".
+enum class ArmMode : uint8_t {
+  // Never actually sleeps. Counts what the power manager WOULD have slept,
+  // from the expected-sleep-time the entry callback is handed. Upper bound on
+  // residency at zero risk, and the only mode that is safe with a cable
+  // attached and nobody in the room.
+  Probe,
+  // Real sleep, but the entry callback refuses while a USB host is polling.
+  // Safe on a bench: pull the cable and it sleeps, plug it in and it does not.
+  Guarded,
+  // Real sleep, USB guard ignored. This is the mode that cost a board.
+  // Only with a human who can reach the cable.
+  Force,
+};
+
+struct Stats {
+  uint32_t entries;        // sleeps the manager actually completed
+  uint32_t vetoDeadline;   // entries refused because the arm had expired
+  uint32_t vetoWindow;     // entries refused inside a forced-awake window
+  uint32_t vetoUsb;        // entries refused because a USB host is on the line
+  uint32_t wouldEntries;   // sleeps the manager offered and a veto refused
+  uint64_t wouldSleepUs;   // summed expected sleep time of those offers
+  bool usbHost;            // a host was polling within the last second
+  uint64_t sleptUs;        // summed actual sleep time
+  uint32_t longestUs;      // longest single sleep
+  uint64_t windowUs;       // wall clock the stats cover
+  bool armed;
+  uint32_t armLeftMs;
+};
+
+// Registers the callbacks. Light sleep itself stays OFF -- boot never arms it,
+// and no arm is ever persisted, so a reset is always a way back to a fully
+// awake board.
+void begin();
+
+// Called from loop(). Only logs and disarms; the enforcing half is the enter
+// callback. Cheap enough for every tick.
+void tick();
+
+// Arm for `seconds`, clamped to kMaxArmSeconds. Returns the seconds armed.
+uint32_t arm(uint32_t seconds, ArmMode mode);
+
+// True while the host's SOF frames are still arriving. A computer issues a
+// start-of-frame every millisecond and the USB Serial/JTAG peripheral counts
+// them in hardware whether or not anything has the port open, so this answers
+// "is a computer on the line" without a VBUS pin and without a driver
+// (ESP-IDF soc/esp32s3/register/soc/usb_serial_jtag_struct.h:153, the same
+// field Flowe OS reads on the C3).
+bool usbHostPresent();
+
+// Drop the USB D+ pull-up for `ms`, which a host reads as the cable being
+// pulled and pushed back in. The recovery for exactly what happened on
+// 2026-09-19: a host that has given up on a port never retries it by itself,
+// only a fresh attach starts enumeration again.
+void usbReplug(uint32_t ms);
+void disarm(const char* why);
+
+// Dynamic frequency scaling, live. Under CONFIG_PM_ENABLE the power manager
+// owns the clock, so HalPowerManager's setCpuFrequencyMhz path is no longer
+// the thing that decides it -- see the note in HalPowerManager.h about MSPI
+// timing, which esp_pm handles and a raw frequency set does not
+// (`components/esp_pm/pm_impl.c:708` calls
+// esp_clk_utils_mspi_speed_mode_sync_before_cpu_freq_switching).
+bool setDfs(int minMhz, int maxMhz);
+
+Stats stats();
+void resetStats();
+void printStatus(Print& out);
+void dumpLocks(Print& out);
+
+}  // namespace LightSleepLab

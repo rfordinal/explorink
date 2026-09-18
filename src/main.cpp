@@ -53,6 +53,9 @@
 #include "CrossPointState.h"
 #include "DebugInput.h"
 #include "DebugTouchLog.h"
+#ifdef ENABLE_PM_CMD
+#include "LightSleepLab.h"
+#endif
 
 // Every input sample in loop() goes through here so the gap between two of them
 // can be measured. The gap IS the bug being chased: a GT911 holds exactly one
@@ -1375,12 +1378,24 @@ void setup() {
   // Ensure we're not still holding the power button before leaving setup
   waitForPowerRelease();
   allowSleepAt = millis() + 2000;
+#ifdef ENABLE_PM_CMD
+  // Last in setup, so the whole bring-up -- panel, SD, touch, radios -- runs at
+  // the boot clock and nothing initialises across a frequency change. Arms
+  // nothing: light sleep starts off and only a console command turns it on.
+  LightSleepLab::begin();
+#endif
 }
 
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
+#ifdef ENABLE_PM_CMD
+  // Only disarms an expired arm. The enforcing half is the enter callback, on
+  // purpose: see LightSleepLab.h for why a policy that lives here protects
+  // nothing when this function is what stopped running.
+  LightSleepLab::tick();
+#endif
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   sampleInput();
@@ -2836,6 +2851,65 @@ void loop() {
           logSerial.printf("BLE_ERR:unknown:ON,OFF\n");
         }
 #endif  // ENABLE_BLE_CMD
+#ifdef ENABLE_PM_CMD
+      } else if (cmd == "PM" || cmd.startsWith("PM ")) {
+        // Bring-up only: the power manager from the console (T-2033 stage A).
+        // Devel-only for the same reason CMD:BLE is -- it changes how the
+        // device behaves with nothing on screen to say so, and an armed sleep
+        // makes the board briefly unreachable by design.
+        //
+        //   CMD:PM              -> the counters, residency included
+        //   CMD:PM ARM <s>      -> automatic light sleep on, auto-off after <s>
+        //   CMD:PM OFF          -> disarm now
+        //   CMD:PM DFS <min> <max>
+        //   CMD:PM LOCKS        -> who is holding the CPU awake
+        //   CMD:PM RESET        -> zero the counters and restart the window
+        String rest = cmd.length() > 2 ? cmd.substring(3) : String();
+        rest.trim();
+        rest.toUpperCase();
+        if (rest.isEmpty()) {
+          LightSleepLab::printStatus(logSerial);
+        } else if (rest == "OFF") {
+          LightSleepLab::disarm("console");
+          LightSleepLab::printStatus(logSerial);
+        } else if (rest == "LOCKS") {
+          LightSleepLab::dumpLocks(logSerial);
+        } else if (rest == "RESET") {
+          LightSleepLab::resetStats();
+          logSerial.println("PM_OK:stats reset");
+        } else if (rest == "REPLUG") {
+          logSerial.println("PM_OK:replug");
+          LightSleepLab::usbReplug(200);
+        } else if (rest.startsWith("ARM") || rest.startsWith("FORCE")) {
+          // ARM   -- sleeps only while no USB host is polling. Safe with a
+          //          cable attached: it simply will not sleep.
+          // FORCE -- sleeps regardless, and the guard task re-plugs USB in
+          //          each awake window so a host can get back in. This is the
+          //          mode that cost board B on 2026-09-19 when neither the
+          //          guard nor the re-plug existed.
+          const bool force = rest.startsWith("FORCE");
+          const int skip = force ? 6 : 4;
+          const long secs = static_cast<int>(rest.length()) > skip ? rest.substring(skip).toInt() : 0;
+          const uint32_t armed = LightSleepLab::arm(secs > 0 ? static_cast<uint32_t>(secs) : 0,
+                                                    force ? LightSleepLab::ArmMode::Force
+                                                          : LightSleepLab::ArmMode::Guarded);
+          logSerial.printf("PM_OK:armed %lus mode=%s (max %lus)\n", static_cast<unsigned long>(armed),
+                           force ? "force" : "guarded",
+                           static_cast<unsigned long>(LightSleepLab::kMaxArmSeconds));
+          LightSleepLab::printStatus(logSerial);
+        } else if (rest.startsWith("DFS")) {
+          int mn = 0, mx = 0;
+          if (sscanf(rest.c_str() + 3, "%d %d", &mn, &mx) == 2) {
+            const bool ok = LightSleepLab::setDfs(mn, mx);
+            logSerial.printf("PM_%s:dfs %d/%d\n", ok ? "OK" : "ERR", mn, mx);
+          } else {
+            logSerial.println("PM_ERR:usage DFS <min> <max>");
+          }
+          LightSleepLab::printStatus(logSerial);
+        } else {
+          logSerial.println("PM_ERR:unknown:ARM,FORCE,OFF,DFS,LOCKS,RESET,REPLUG");
+        }
+#endif  // ENABLE_PM_CMD
 #ifdef ENABLE_SDBUS_CMD
       } else if (cmd == "SDBUS" || cmd.startsWith("SDBUS ")) {
         // Bench instrument for BUG-037: toggle the three things
