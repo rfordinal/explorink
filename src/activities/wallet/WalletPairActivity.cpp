@@ -49,6 +49,8 @@ void WalletPairActivity::loop() {
 
   auto& session = wallet::Session::instance();
   if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) session.touch();
+  // Before the idle check: service() touches the session while a transfer runs.
+  if (link_ != nullptr) link_->service();
   if (session.expireIfIdle()) {
     onGoHome(HomeMenuItem::WALLET);
     return;
@@ -64,8 +66,6 @@ void WalletPairActivity::loop() {
     renderScreen(HalDisplay::HALF_REFRESH);
     return;
   }
-  if (link_ != nullptr) link_->service();
-
   if (mappedInput.wasReleased(MappedInputManager::Button::Left) && link_ != nullptr && link_->pairedCount() > 0) {
     if (!forgetArmed_) {
       forgetArmed_ = true;

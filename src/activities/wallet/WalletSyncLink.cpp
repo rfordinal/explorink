@@ -9,6 +9,7 @@
 
 #include "SyncCryptoDevice.h"
 #include "SyncPairingStore.h"
+#include "WalletCryptoDevice.h"
 
 namespace {
 
@@ -91,7 +92,14 @@ void WalletSyncLink::stop() {
 void WalletSyncLink::service() {
   if (!running_) return;
   auto& ble = freeink::BlePositionServer::getInstance();
-  ble.serviceAdvertising(receiver_.status().active);
+  const bool active = receiver_.status().active;
+  // A transfer in flight counts as use: the idle lock must not drop the key
+  // between two chunks of a document a paired phone is sending. Here, not in
+  // each screen, because every screen that calls service() needs it -- the
+  // pairing screen did not, and on an X3 2026-11-28 a 585 KB push died with
+  // the key when the 120 s ran out under it.
+  if (active) wallet::Session::instance().touch();
+  ble.serviceAdvertising(active);
   ble.flushTransferStatus();
 }
 

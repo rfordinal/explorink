@@ -390,6 +390,7 @@ Branch `t2098-device-half`, off `wallet-viewer`, 2026-11-28.
 | `src/activities/wallet/SyncCryptoDevice.cpp` | The primitives on mbedtls. `CMD:SYNCSELFTEST`. |
 | `src/activities/wallet/SyncPairingStore.cpp` | NVS namespace `cpsync`: `dev_sk`, `phones`. |
 | `src/activities/wallet/WalletPairActivity.cpp` | The QR screen, opened from the last row of the wallet list. |
+| `src/activities/wallet/WalletSyncLink.cpp` | The wallet screen's BLE owner: server, channel, sealed-only receiver. |
 | `src/activities/map/MapTransferDecide.h` | `decideWalletGates`: a wallet target outside a sealed session is refused `not paired`. |
 | `test/sync_channel/` | Host suite (OpenSSL), and `sync_channel_host` for the script below. |
 | `scripts/sync_channel_phone.py` | A phone on Python `noiseprotocol`, driving `sync_channel_host`. |
@@ -451,20 +452,49 @@ transcript-checked option, and three independent things agree with it:
 
 ### What is wired and what is not
 
-- **Wired:** the receiver refuses every wallet transfer outside a session
-  (`MapTransferReceiver.cpp`, the `false` passed as `sealedSession`). Nothing
-  delivers sealed frames yet, so **every wallet push is refused `not paired`
-  today, on the map and on tile sync.** That is T-2097 rule 1 for those screens,
-  arriving early. Tiles are untouched. **The current phone app's wallet push
-  stops working on this branch** until T-2097 (the wallet screen owns BLE and
-  feeds `Channel::onFrame`) and T-174 (the phone speaks the channel).
-- **Not wired:** no BLE frame reaches a `Channel`. `WalletPairActivity` draws a
-  real code that times out unused. T-2097 attaches the transfer characteristic to
-  the wallet screen's `Channel`, and the receiver's `sealedSession` becomes "this
-  frame came out of `Channel::onFrame` as `DeliverInner`". Sealed status lines go
-  back through `Channel::sealLine()`, never plain.
-- **Parking the channel on the map to test it is forbidden** (above), so the
-  host is the whole evidence for the protocol until T-2097.
+**Wired, 2026-11-28 (maintainer's call that day: the wallet screen brings BLE
+up, so a laptop can deliver documents before the phone half exists).**
+
+- **`WalletSyncLink`** (`src/activities/wallet/WalletSyncLink.cpp`) owns the BLE
+  server while the **unlocked** wallet list is up. Every frame goes through
+  `Channel::onFrame` first; a frame that opens inside a session reaches a
+  `MapTransferReceiver` attached with `attachSealed()`, and every status line
+  the receiver writes goes back through `Channel::sealLine()`, never plain.
+  The pairing screen uses the same link, so a PAIR frame reaches the Channel
+  that drew the code.
+- **Plain frames on the wallet screen**: `ERR sealed frames only`. Tiles have
+  their own screens.
+- **A viewer or code screen on top**: `ERR wallet busy`, so nothing rewrites the
+  list under a document being read.
+- **The map and tile sync**: the receiver is attached plain (`attach()`),
+  `sealedSession` is false, and a wallet file is `ERR not paired`. Tiles and
+  other files are unchanged.
+- **The idle lock** is held off by a transfer in flight
+  (`WalletSyncLink::service()` touches the session), on every screen that calls
+  `service()`.
+- **Not wired: the explicit accept.** T-2097 rule 1 asks the rider to accept a
+  transfer on the wallet screen. Until T-2097 builds that act, a paired peer may
+  push while the unlocked list or the pairing screen is up.
+- **The laptop is a phone.** `tools/blepush.py --pair` and `--wallet-tree` in
+  the parent repo speak this channel (`tools/syncchannel.py`, Python
+  `noiseprotocol`). The Android app does not yet (T-174), so **the current app
+  cannot push documents on this branch**.
+
+### Found on the board: AES-GCM refuses NULL even at length 0
+
+The first pairing on an X3 failed `ERR handshake`, every time, after about 1.4 s
+-- the whole handshake's worth of X25519, so message 1 had opened and message 2
+failed. Cause: ESP-IDF's hardware GCM returns `MBEDTLS_ERR_GCM_BAD_INPUT` when
+`input` is NULL **before** it looks at the length
+(`components/mbedtls/port/aes/esp_aes_gcm.c`, `esp_aes_gcm_update`), and message
+2 carries an empty payload, so `SyncNoise.h` handed it NULL. OpenSSL accepts
+NULL at length 0, so the host passed, and `CMD:SYNCSELFTEST` passed too because
+the published vector's message 2 is not empty.
+
+Fixed in `CipherState::encryptWithAd` (a one-byte dummy for an empty payload),
+and **the host binding now refuses NULL the same way** (`SyncCryptoHost.h`) --
+which failed 21 host tests before the fix. The lesson is the binding, not the
+line: a host primitive more permissive than the device's hides a class of bug.
 
 ### What the host cannot reach
 

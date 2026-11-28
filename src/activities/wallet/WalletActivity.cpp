@@ -104,9 +104,6 @@ void WalletActivity::loop() {
   if (link_) {
     link_->service();
     const MapTransferReceiver::Status t = link_->transferStatus();
-    // A transfer in flight counts as use: the idle lock must not drop the key
-    // between two chunks of a document a paired phone is sending.
-    if (t.active) session.touch();
     if (!t.active && t.completed != seenCompleted_) {
       seenCompleted_ = t.completed;
       LOG_INF(kLogTag, "a document landed; reading the list again");
