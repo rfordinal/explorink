@@ -124,7 +124,8 @@ struct AssetHeader {
   // EWA2 only: the sealer's nonce. All zero and unused on an EWA1 asset.
   uint8_t nonce[kAssetNonceLen] = {0};
   // Where the payload starts in the file: 32 for EWA1, 48 for EWA2. Every
-  // seek into the payload goes through this, never through a constant -- a
+  // seek into the payload goes through payloadOffset(), never through a
+  // constant and never through this field directly -- a
   // reader that added 32 to an EWA2 offset would decrypt 16 bytes off and draw
   // a shifted, noisy page with every check passing.
   uint8_t headerBytes = kAssetHeaderBytes;
@@ -142,9 +143,10 @@ inline constexpr uint8_t kFlagEncrypted = 0x01;
 // card written before 2026-11-23 still decrypts
 // (../../../docs/wallet-crypto.md, "The IV follows the bytes").
 //
-// **Set by the phone (android `WalletCrypto.kt`, `FLAG_CONTENT_IV`) and, since
-// T-2095, by this device when it seals an arriving asset. NOT by
-// `tools/walletgen.py --key`**, which still writes the legacy assetId form --
+// **Set by the phone (android `WalletCrypto.kt`, `FLAG_CONTENT_IV`), and by
+// this device between T-2095 and T-2114 -- since T-2114 it clears this bit and
+// writes EWA2 with kFlagNonceIv instead. NOT by
+// `tools/walletgen.py --key`** on the parent's `master`, which still writes the legacy assetId form --
 // correct and readable, but the old rule. Said here with the names because this
 // comment used to claim "every generator", which was never true of the laptop
 // one and would send somebody looking for a bug that is not there.

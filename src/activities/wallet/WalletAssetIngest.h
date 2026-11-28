@@ -403,8 +403,9 @@ class AssetIngest {
   }
 
   // Both end-of-transfer checks, in the order that matters: the CRC says the
-  // bytes arrived whole, the hash says they are the bytes this keystream was
-  // built for. A file that fails either one must not be renamed into place.
+  // bytes arrived whole, the hash says they are the bytes the stored prefix
+  // describes -- the prefix the machine-code check trusts later. A file that
+  // fails either one must not be renamed into place.
   IngestStatus verify() {
     if (crc_ != declaredCrc_) return IngestStatus::CrcMismatch;
     uint8_t digest[kSha256Bytes];

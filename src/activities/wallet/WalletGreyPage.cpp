@@ -163,8 +163,8 @@ GreyOutcome GreyPageReader::readPlaneRows(const GreyPlane plane, const uint32_t 
   // row's card read (WalletStore.h). A wallet locked between rows ends the page.
   if (encrypted_ && !Session::instance().hasKey()) return GreyOutcome::Locked;
   Error error = Error::None;
-  if (!readPlaneWindow(file_, encrypted_, iv_, header_.headerBytes, greyPlaneOffset(spec_, plane), spec_.rowBytes,
-                       xByte, y, rows, dest, destRowBytes, error)) {
+  if (!readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()),
+                       greyPlaneOffset(spec_, plane), spec_.rowBytes, xByte, y, rows, dest, destRowBytes, error)) {
     if (error == Error::Locked) return GreyOutcome::Locked;
     return error == Error::AssetDecrypt ? GreyOutcome::DecryptFailed : GreyOutcome::ShortRead;
   }

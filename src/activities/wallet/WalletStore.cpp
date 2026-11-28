@@ -688,8 +688,8 @@ bool PageReader::readWindow(const uint32_t x, const uint32_t y, GfxRenderer& ren
   // No plaintext hash check here: a window is a fraction of the payload, so there is
   // nothing to check it against. A wrong key cannot get this far anyway -- the
   // manifest that named this asset would not have authenticated.
-  return readPlaneWindow(file_, encrypted_, iv_, header_.headerBytes, /*planeBase=*/0, spec_.rowBytes, xByte, y, rows,
-                         renderer.getFrameBuffer(), rowBytes, error);
+  return readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), /*planeBase=*/0,
+                         spec_.rowBytes, xByte, y, rows, renderer.getFrameBuffer(), rowBytes, error);
 }
 
 namespace {

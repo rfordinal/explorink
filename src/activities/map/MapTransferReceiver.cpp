@@ -807,9 +807,11 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
     // A wallet asset is encrypted into a scratch copy and written from there,
     // so this one path does copy -- the arriving bytes are NimBLE's buffer and
     // are not ours to overwrite. Everything the sealer needs (the header, the
-    // IV, the running plaintext hash and CRC) is inside it; the receiver's own
-    // counters below are unchanged, because the file is the same length sealed
-    // as it was in the clear.
+    // IV, the running plaintext hash and CRC) is inside it. The receiver's own
+    // counters below keep counting the bytes **as sent**: the sealed file is 16
+    // bytes longer (its EWA2 header is 48, the sender's is 32 -- WalletAsset.h,
+    // kAssetMagicSealed), so nothing may compare the file's size with them. No
+    // read-back does today; a wallet asset skips it (completion pass below).
     const wallet::IngestStatus fed = walletIngest_->feed(payload, payloadLen);
     // Same re-check, same reason as the plain path below.
     if (!active_) return;
@@ -950,7 +952,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
     //
     // Both end-of-transfer checks already ran inside feed(), before it answered
     // Complete: the CRC against what the sender declared, and the plaintext
-    // hash against the prefix the keystream was built from. Neither can be
+    // hash against the prefix the header declares and the card stores. Neither can be
     // deferred to here, because this code only runs if they passed.
     actualCrc = walletIngest_->plaintextCrc();
   } else

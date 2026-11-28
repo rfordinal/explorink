@@ -81,11 +81,14 @@ inline bool buildAssetIv(const char* assetId, uint32_t version, uint8_t iv[kAsse
 // **The content-derived form, flags bit 1 (`kFlagContentIv`).** Same shape as
 // the assetId form above and the same trailing counter word; only the first
 // eight bytes change, from "which asset is this" to "which bytes are these".
-// That is the whole fix: an assetId repeats across a re-render, the payload's
-// hash does not, so one key can never run the same keystream over two different
-// plaintexts. The hash is the one already in the asset's cleartext header, so
-// the device reads it from bytes it has in hand before the first decrypted byte
-// exists.
+// It fixed the re-render case: an assetId repeats across a re-render, the
+// payload's hash does not. **It does not hold when the party that writes the
+// header is not the party that hashes the bytes**: a sender that copies another
+// asset's prefix and version gets that asset's keystream over its own
+// plaintext, because the device checked the prefix only after encrypting
+// (T-2114, buildAssetIvFromNonce below). So it stays a read form, and a writer
+// form only for a writer that hashes what it encrypts itself (the phone's
+// store).
 //
 // Two assets with identical bytes do get identical ciphertext. That is not a new
 // leak: the plaintext hash sits in the cleartext header either way.
