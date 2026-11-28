@@ -61,14 +61,22 @@ inline bool gcm(bool enc, const uint8_t key[32], const uint8_t nonce[12], const 
   return ok;
 }
 
+// Refuses a NULL input or output **even at length 0**, because the device's
+// does: ESP-IDF's hardware GCM returns MBEDTLS_ERR_GCM_BAD_INPUT on `!input`
+// before it looks at the length (components/mbedtls/port/aes/esp_aes_gcm.c,
+// esp_aes_gcm_update). OpenSSL accepts NULL there, so the host passed a
+// handshake the X3 refused -- every message 2, whose payload is empty
+// (2026-11-28, docs/sync-channel.md, "Found on the board"). Being stricter than
+// OpenSSL here is what makes the host fail where the board would.
 inline bool aeadSeal(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* ad, size_t adLen, const uint8_t* pt,
                      size_t len, uint8_t* out) {
+  if (pt == nullptr || out == nullptr) return false;
   return gcm(true, key, nonce, ad, adLen, pt, len, out, out + len);
 }
 
 inline bool aeadOpen(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* ad, size_t adLen, const uint8_t* ct,
                      size_t ctLen, uint8_t* out) {
-  if (ctLen < 16) return false;
+  if (ctLen < 16 || ct == nullptr || out == nullptr) return false;
   uint8_t tag[16];
   std::memcpy(tag, ct + ctLen - 16, 16);
   return gcm(false, key, nonce, ad, adLen, ct, ctLen - 16, out, tag);

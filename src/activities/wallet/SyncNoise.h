@@ -117,7 +117,14 @@ class CipherState {
     if (n_ == UINT64_MAX) return false;
     uint8_t nonce[kNonceLen];
     buildNonce(n_, nonce);
-    if (!c.aeadSeal(k_, nonce, ad, adLen, pt, len, out)) return false;
+    // An empty payload is normal (every message 2 here carries none), and the
+    // device's AES-GCM refuses a NULL input even at length 0 -- ESP-IDF's
+    // esp_aes_gcm_update checks `!input` before the length
+    // (components/mbedtls/port/aes/esp_aes_gcm.c). Found on an X3, 2026-11-28:
+    // every pairing failed with "ERR handshake" at message 2, while the host,
+    // on OpenSSL, passed. So never hand the primitive a NULL.
+    static const uint8_t kEmpty = 0;
+    if (!c.aeadSeal(k_, nonce, ad, adLen, pt != nullptr ? pt : &kEmpty, len, out)) return false;
     ++n_;
     return true;
   }
