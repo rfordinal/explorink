@@ -52,16 +52,16 @@ report says "W7 failed" and that has to mean the same thing next month.
      `CMD:SETTING` and `CMD:GOTO_WEBSERVER` both vanished there, with
      `[MAPCON] rx:` logging a line of log text glued to the command.
      `CMD:GOTO_WALLET` first, then the command, then `CMD:GOTO_MAP` again.
-  3. **The session key's idle clock runs off the wallet screens too.** Only a
-     wallet screen *checks* it (`Session::expireIfIdle()`), so the key lives on
-     the map for as long as the pushes take -- and dies the moment a wallet
-     screen opens more than 120 s after the unlock. Unlock, go to the map, push;
-     do not detour through the wallet in between.
+  3. **Wallet pushes happen on the wallet screen now (T-2098)**, so the idle
+     clock is checked while they run. A transfer in flight holds it off
+     (`WalletSyncLink::service()`); the gap before the first push does not, so
+     push within 120 s of the last button press.
   4. **Name the board: `blepush.py --address`.** Several boards advertise the
      same service. Read the address off a scan (`--address 00:00:00:00:00:00`
      prints who is advertising); `t5s3pro-b` is `30:ED:A0:A8:37:75`.
-     And `--chunk 180`, or the first write fails with
-     `Invalid Attribute Value Length`.
+     `--chunk 180` is no longer needed: `blepush.py` caps a write at the 512
+     bytes NimBLE takes (`BLE_ATT_ATTR_MAX_LEN`) since T-2098; an MTU-sized 514
+     was what drew `Invalid Attribute Value Length`.
   5. **`walletgen.py --panel t5s3` exists only on the parent's
      `wallet-cardroot` branch** (2026-11-28). An `x4` asset on a T5 S3 Pro is
      refused `ERR wrong panel`, correctly; a manifest is not, because it names
@@ -144,7 +144,9 @@ chunk by chunk) and the stale-transfer reclaim at its exact 30 s boundary.
 ## C. Ingest: the device seals what arrives (T-2095)
 
 Build a cleartext tree with `tools/walletgen.py` (no `--key`) and push it with
-`tools/blepush.py`; the board must be unlocked and on a screen that advertises.
+`tools/blepush.py --sealed` (or `--wallet-tree`) from a paired laptop; the board
+must be unlocked and **on the wallet screen**. Since T-2098 a wallet file
+anywhere else, or unsealed, is refused (section S).
 
 | # | Scenario | Expected | Why it is here |
 |---|---|---|---|
@@ -184,6 +186,27 @@ arrived under.
 | W41 | Push the bare path `wallet` | `ERR not a wallet file` | **Regression.** A regular file there and the wallet can never exist on that card |
 | W42 | Push `wallet/<shard>/x.dat` (not 16 hex), or a shard that disagrees with the id | `ERR not a wallet file` | The accepted shape is the only one the read path can open |
 | W43 | Push `wallet/<SHARD>/<ID>.DAT` in upper case, then list the shard directory | Exactly one file, named in lower case, sealed | **The request is parsed and the path is rebuilt.** The sender's spelling is a lookup key; the card path comes from sixteen validated hex characters and firmware constants, so no spelling can produce a second entry or a different file |
+
+## S. The sync channel (T-2098)
+
+Pairing and sealed transfer. The decision and the wire format are
+`sync-channel.md`. Host first: `SyncChannelTest` (vectors, every refusal) and
+`scripts/sync_channel_phone.py` (an independent Noise implementation). On a
+board the laptop is the phone: `tools/blepush.py --pair-image` / `--pair`,
+then `--sealed` or `--wallet-tree`, from the parent repo.
+
+| # | Scenario | Expected | Why it is here |
+|---|---|---|---|
+| W45 | `CMD:SYNCSELFTEST` (*devel*, C3 only) | `SYNCSELFTEST_OK`, handshake time and heap low-water printed | The only check of mbedtls against the published vector. The host binds OpenSSL |
+| W46 | Wallet > Pair a phone, scan the code, `--pair` | `OK paired`, the row says one more phone, and it survives a reboot | The rung. NVS `cpsync` |
+| W47 | `--pair` with a code taken before **New code** was pressed | `ERR no pairing code` | One attempt per code; a new code is a new secret |
+| W48 | Wait 90 s on the pairing screen, then `--pair` | The QR leaves the panel; `ERR no pairing code` | The code dies on the clock |
+| W49 | `--wallet-tree` from a paired laptop, wallet list up | Every file `OK <bytes> <crc32>`, the list reloads, the document opens | The rung for transfers |
+| W50 | The same push from a laptop that never paired (move `~/.config/explorink/sync-channel.json` aside) | `blepush: not paired with this device`, or `ERR not paired` with a fresh key | A stranger gets no session |
+| W51 | A plain `blepush.py` of a wallet asset on the wallet screen | `ERR sealed frames only` | No unsealed path to the wallet |
+| W52 | A sealed push while a document is open | `ERR wallet busy` | Nothing rewrites the list under a document being read |
+| W53 | A plain wallet asset pushed on the map | `ERR not paired`; a plain non-wallet file on the map still lands | T-2097 rule 1 for the map; tiles untouched |
+| W54 | A push of more than 120 s with the **pairing** screen on top | Completes; the wallet is still unlocked afterwards | **Regression.** A 585 KB push died with the key there before `service()` touched the session |
 
 ## D. Reading (T-2094 and earlier)
 
@@ -326,6 +349,23 @@ and W9b. The push path itself is the one W27 already ran under a key from
 `CMD:WALLETUNLOCK`; the session key is the same object either way
 (`KeyStore::tryUnlock()`). W9b needs a cleartext `manifest.json` written to a
 provisioned board's card.
+
+### T-2098 on both chip families, 2026-11-28
+
+X3 (`env:default`) and `t5s3pro-b` (`env:t5s3pro`), branch `t2098-device-half`.
+Numbers and the two bugs the boards found are in `sync-channel.md`, "On the
+boards" and the two "Found on the board" sections.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W45 | `OK`, 695-700 ms, heap 107.8 KB before, 105.4 KB minimum | not built in |
+| W46 | `OK paired`, `Paired phones: 1` after a reboot | `OK paired` |
+| W49 | 3 assets + manifest, 849 KB, 7.3 KB/s, document drew | 3 assets + manifest, 912 KB, 10.6-11.0 KB/s, document drew |
+| W51 | `ERR sealed frames only` | not run |
+| W52 | `ERR wallet busy` | not run |
+| W53 | `ERR not paired`; a 28-byte plain file landed `OK` | not run |
+| W54 | failed on the build before the fix (the reason it exists) | passed: last press at 206 s, push done at 318 s, still unlocked at 329 s |
+| W47, W48, W50 | not run on a board; host-tested (`SyncChannelTest`) | not run |
 
 ## What no scenario here reaches
 

@@ -512,16 +512,49 @@ and **the host binding now refuses NULL the same way** (`SyncCryptoHost.h`) --
 which failed 21 host tests before the fix. The lesson is the binding, not the
 line: a host primitive more permissive than the device's hides a class of bug.
 
-### What the host cannot reach
+### On the boards, 2026-11-28
 
-- **mbedtls.** The host binds OpenSSL. `CMD:SYNCSELFTEST` (bench builds only,
-  `ENABLE_WALLET_TEST_CMDS`) runs the IK vector's responder side through mbedtls
-  on the chip and prints `SYNCSELFTEST_OK handshake_us=... heap_free=...
-  heap_min=...`. That answers costs 1 and 2 above (heap and handshake time on a
-  C3) for the crypto alone. **Not yet run on a board.**
-- **The QR on glass.** Size, scan distance, glare. Needs a board and a phone.
-- **BLE.** MTU of at least 101 for the 98-byte PAIR/OPEN frames; indication of a
-  112-character line. Needs T-2097.
+X3 (`env:default`, C3) and `t5s3pro-b` (`env:t5s3pro`, S3), branch
+`t2098-device-half`. Archived in the parent repo,
+`docs/firmware-builds/2026-11-28-*-t2098-*`. The laptop played the phone with
+`tools/blepush.py` over BlueZ.
+
+| | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| `CMD:SYNCSELFTEST` (IK vector through mbedtls) | `OK`, 695-700 ms, heap dip 2.3 KB, four runs | not built in (`ENABLE_WALLET_TEST_CMDS` is C3-only) |
+| Device half of a real handshake, BLE up (`[WALLETLINK]` log) | 1.37-1.39 s | 1.68 s |
+| Heap with the wallet link up | 45 KB free, 41 KB largest block | 109 KB free, 65 KB largest block |
+| Pairing from the QR (`--pair-image`) | `OK paired`; survived a reboot (NVS) | `OK paired` |
+| Sealed wallet tree (`--wallet-tree`) | 3 assets + manifest, 849 KB, every CRC confirmed, 7.3 KB/s at MTU 256 | 3 assets + manifest, 912 KB, 10.6-11.0 KB/s at MTU 517 |
+| The document opens and draws afterwards | yes | yes |
+| Plain push on the wallet screen | `ERR sealed frames only` | -- |
+| Sealed push with a document open | `ERR wallet busy` | -- |
+| Wallet file pushed on the map | `ERR not paired`; a plain file on the map still lands | -- |
+| Pairing code drawn | version 5, 37x37, 296 px, decodes | same |
+
+**The sealed path is faster than the plain one was**: 7.3 KB/s on the X3
+against the 2.6-3.9 KB/s measured for plain pushes over BlueZ
+(`docs/ble-map-transfer-protocol.md` in the parent repo). Not explained, and
+not the channel's doing in any obvious way; the wallet screen requests no
+relaxed connection parameters while a transfer runs. **[open]** -- compare on
+one board, one MTU, plain against sealed.
+
+The handshake costs about twice the self-test on a C3 (1.38 s against 0.70 s).
+The self-test runs right after a `CMD:`, which lifts the CPU out of power
+saving; the handshake runs on the NimBLE host task with BLE up. Not measured
+further.
+
+### What is still open
+
+- **The phone.** T-174. Until then the laptop is the only sender, and the
+  current app's wallet push is refused.
+- **The explicit accept** (T-2097).
+- **A sniff.** "Nothing readable on the air" is shown by the host (every byte
+  after message 1 is AEAD) and by the device opening only what the tag allows,
+  not by a capture. No BLE sniffer on the desk.
+- **Scanning with a real phone camera off the glass.** The code was decoded
+  from the framebuffer (`CMD:SCREENSHOT`) by `zxing-cpp`, which proves the
+  drawing, not glare or distance.
 
 ### Running it
 
@@ -530,4 +563,11 @@ cmake -S test -B test/build && cmake --build test/build --target SyncChannelTest
 test/build/sync_channel/SyncChannelTest
 pip install noiseprotocol
 python3 scripts/sync_channel_phone.py test/build/sync_channel/sync_channel_host
+```
+
+On a board (parent repo, the board unlocked and on Wallet > Pair a phone):
+
+```
+python3 tools/blepush.py --pair-image <screenshot.bmp> --address <board>   # or --pair '<QR text>'
+python3 tools/blepush.py --wallet-tree <walletgen --out dir> --address <board>
 ```
