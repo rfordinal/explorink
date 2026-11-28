@@ -68,4 +68,3 @@ bool QrUtils::drawQrCodeAt(const GfxRenderer& renderer, const Rect& bounds, cons
   }
   return true;
 }
-}
