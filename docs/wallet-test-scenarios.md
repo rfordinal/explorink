@@ -451,6 +451,35 @@ but returned no data`. The boards did not reset (uptime continued) and the
 pushes finished. Host side, cause not found; a capture across a long push
 needs to survive a port that vanishes.
 
+### T-2114 on both chip families, 2026-11-28
+
+Branch `t2114`, code at `cea6c571`. X3 (`env:default`, C3) and `t5s3pro-b`
+(`env:t5s3pro`, S3), both verified booting `app0` by `tools/flash.py`, archived
+`docs/firmware-builds/2026-11-28-x3-t2114-x3-c-good` and
+`2026-11-28-t5s3pro-b-t2114-s3-4-good` (parent repo). The X3 was opened by
+`CMD:WALLETUNLOCK` (its K is known, parent `tools/devices.json`), the S3 by its
+pattern walked with `CMD:BUTTON`. Trees from `walletgen.py --demo`, `--panel x3`
+and `--panel t5s3` (the latter from the parent's `wallet-cardroot` copy, the
+only one with that panel). The card read back over the web server in station
+mode (`GET /download`): `CMD:GOTO_WEBSERVER sta` on the X3, Home > File
+Transfer > Join a Network with buttons on the S3, where that command does not
+exist.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W66 | the T-2098 document (`EWA1`, content IV) drew on the new build | same, its own T-2098 document |
+| W62 | 3 assets, every one `EWA2`, `flags=05`, 16 B longer than sent, bytes 4..31 but 20 as sent, 44..47 zero; **decrypted with K and the nonce, byte-identical** to the 585,718, 209,088 and 52,272 B sent | same header checks on 585,718, 259,200 and 64,800 B. No K off the board (born there, T-2094), so the bytes were proved through the panel instead: see W67 |
+| W67 | after a reboot and an unlock, fit drew; detail and 1:1 drew, 1:1 window 792,499 panned clean | after a reboot and the pattern: **`CMD:SCREENSHOT` of fit byte-identical to the 64,800 B payload sent**; 1:1 window 960,469 of 2576x1819 byte-identical to the same window cut from the plaintext, first payload offset 151,138 (not 16-aligned) |
+| W63 | same tree pushed twice: three new nonces, **0 equal 16-byte blocks** across 36,608 + 13,068 + 3,267 | same: 0 equal blocks across 36,608 + 16,200 + 4,050 |
+| W65 | a pulled `EWA2` file pushed back: `ERR bad asset`, log `wallet ingest refused ...: bad asset` | not run (same header-only code) |
+| W64 | a known plaintext under the card copy's prefix and version: `ERR hash mismatch`; the victim document still opened; the shard held one file of 52,320 B, no `.part` | not run |
+
+**A trap the S3 run paid for.** After the second push the S3 ignored every
+`CMD:` while its `[MEM]` heartbeat kept printing -- the "reads like a hung main
+loop and is not one" state (`power-management.md`). `esptool --no-stub chip-id`
+for a hard reset, then **one** command within 3 s of boot, brought it back
+(parent `docs/synchro.md`, "One stray byte wedges `CMD:`").
+
 ## What no scenario here reaches
 
 Say so in a report rather than implying coverage:
