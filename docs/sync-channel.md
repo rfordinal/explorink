@@ -521,10 +521,30 @@ until the rider selects **Receive documents** on the wallet list. Rules in
   the idle lock off. So the accept closes on its own only for a sender that
   disconnects when it is done -- `blepush.py` does, one connection per push. A
   phone that keeps the link up and keeps sending keeps the accept open and the
-  wallet unlocked with no button pressed. Bounding that needs a decision this
-  task did not take: an end-of-sync marker on the wire, closing after the
-  manifest lands, or a cap on how long the key may live without a press
-  (`docs/TODO.md` in the parent repo, T-2097).
+  wallet unlocked with no button pressed.
+  **Decided 2026-11-28, maintainer: an end-of-sync marker, plus a cap. Not the
+  manifest rule.** Three parts, and each one has a different job:
+  1. **An end-of-sync marker on the wire** closes the accept the moment an
+     honest sender says it is done. That is the normal path and the one the
+     rider feels. It is **not** a defence: a sender that never sends it simply
+     never sends it.
+  2. **A hard cap** is the defence, because it does not depend on the sender. It
+     must be measured against **rider input**, not against transfer traffic --
+     a cap that any arriving frame extends is the timer that already exists and
+     closes nothing. Prefer "no **new** transfer may start past the cap" over
+     killing one in flight: it bounds the exposure without destroying a
+     legitimate long sync.
+  3. **Sender inactivity closes the common case quickly** -- the phone walked
+     away, the app died, the link went quiet. Short, seconds rather than
+     minutes. **It is also not a defence**: a trickle of frames defeats it. It
+     is there so the rider does not have to care.
+  **The cap has to be generous or it breaks real use.** At the rates measured
+  below a 912 KB tree is about 85 s; a wallet of ten documents is minutes, and a
+  slow C3 link makes it tens of minutes. A cap that cuts a rider's first sync in
+  half is a cap nobody will keep.
+  **What none of the three solves**: a paired phone may ask again the moment the
+  accept closes, and the rider must press again. That is the point, not a gap.
+  Unbuilt: `docs/TODO.md` in the parent repo, T-2097.
 - **The window is as long as the sync.** At the rates measured below, a 912 KB tree is about 85 s on the
   S3 and an 849 KB one about 2 minutes on the C3 (section "On the boards"). Do not sell the
   accept as a narrow window: it is consent, not a defence. Anyone holding a
