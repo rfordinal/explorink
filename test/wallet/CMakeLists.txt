@@ -12,6 +12,9 @@ add_executable(WalletTest
   # Which screen Home > Wallet opens (T-2109). The screen-level branch is not
   # host testable; the predicate beside it is.
   WalletEntryTest.cpp
+  # Which sync frames the wallet screen lets through, and when the rider's
+  # accept closes (T-2097). WalletSyncLink needs NimBLE; the rules beside it do not.
+  WalletAcceptTest.cpp
   # The key's holder: a copy under the lock clear() takes, never a pointer into
   # it (T-2104). Header-only; the device binds the lock to a portMUX.
   WalletKeySlotTest.cpp

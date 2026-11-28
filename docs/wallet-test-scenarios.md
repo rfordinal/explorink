@@ -194,6 +194,10 @@ Pairing and sealed transfer. The decision and the wire format are
 `scripts/sync_channel_phone.py` (an independent Noise implementation). On a
 board the laptop is the phone: `tools/blepush.py --pair-image` / `--pair`,
 then `--sealed` or `--wallet-tree`, from the parent repo.
+**Every push needs the accept open first** (T-2097): back on the list, select
+**Receive documents**. It closes when the push disconnects, so a second push is
+a second Select. The row sits between the last document and Pair a phone.
+`WalletAcceptTest` covers the rules on the host.
 
 | # | Scenario | Expected | Why it is here |
 |---|---|---|---|
@@ -201,12 +205,19 @@ then `--sealed` or `--wallet-tree`, from the parent repo.
 | W46 | Wallet > Pair a phone, scan the code, `--pair` | `OK paired`, the row says one more phone, and it survives a reboot | The rung. NVS `cpsync` |
 | W47 | `--pair` with a code taken before **New code** was pressed | `ERR no pairing code` | One attempt per code; a new code is a new secret |
 | W48 | Wait 90 s on the pairing screen, then `--pair` | The QR leaves the panel; `ERR no pairing code` | The code dies on the clock |
-| W49 | `--wallet-tree` from a paired laptop, wallet list up | Every file `OK <bytes> <crc32>`, the list reloads, the document opens | The rung for transfers |
+| W49 | `--wallet-tree` from a paired laptop, wallet list up, accept open | Every file `OK <bytes> <crc32>`, the list reloads, the document opens | The rung for transfers |
 | W50 | The same push from a laptop that never paired (move `~/.config/explorink/sync-channel.json` aside) | `blepush: not paired with this device`, or `ERR not paired` with a fresh key | A stranger gets no session |
 | W51 | A plain `blepush.py` of a wallet asset on the wallet screen | `ERR sealed frames only` | No unsealed path to the wallet |
 | W52 | A sealed push while a document is open | `ERR wallet busy` | Nothing rewrites the list under a document being read |
 | W53 | A plain wallet asset pushed on the map | `ERR not paired`; a plain non-wallet file on the map still lands | T-2097 rule 1 for the map; tiles untouched |
-| W54 | A push of more than 120 s with the **pairing** screen on top | Completes; the wallet is still unlocked afterwards | **Regression.** A 585 KB push died with the key there before `service()` touched the session |
+| W54 | A push of more than 120 s, accept open, no button pressed during it | Completes; the wallet is still unlocked afterwards, and the accept is closed | **Regression.** A 585 KB push died with the key on the pairing screen before `service()` touched the session. Since T-2097 the pairing screen takes no push, so the case moved to the list |
+| W55 | Accept closed (fresh visit to the list), `--wallet-tree` | `ERR not accepted`, nothing on the card changes | T-2097: unlocking is not accepting |
+| W56 | Select **Receive documents**, then `--wallet-tree` | Row reads "Receiving now"; every file `OK` | The accept is a deliberate act and it works |
+| W57 | Right after W56, the same push again, no Select | `ERR not accepted`; the row reads "Off" again without a button press | It closes on its own when the sync it admitted ends |
+| W58 | Accept open, open a document, push | `ERR wallet busy`; after BACK the row reads "Off" | Busy outranks not-accepted, and covering the list closes the accept |
+| W59 | Accept open, select the row again, push | Row reads "Off"; `ERR not accepted` | The rider can take the yes back |
+| W61 | Accept open, push, select the row again 20 s into it | `blepush.py` `ERR no session`; log `session ended under a transfer; dropping it`; the `.part` is dropped; row "Off" | A closed accept ends the sync now, not when the phone chooses to disconnect |
+| W60 | A second OPEN under one accept, on a link that stays up | `ERR not accepted` | One accept, one sync, against a phone that never disconnects. **Host only** (`WalletAcceptTest`): `blepush.py` opens one session per connection, so no bench tool sends this yet |
 
 ## D. Reading (T-2094 and earlier)
 
@@ -366,6 +377,59 @@ boards" and the two "Found on the board" sections.
 | W53 | `ERR not paired`; a 28-byte plain file landed `OK` | not run |
 | W54 | failed on the build before the fix (the reason it exists) | passed: last press at 206 s, push done at 318 s, still unlocked at 329 s |
 | W47, W48, W50 | not run on a board; host-tested (`SyncChannelTest`) | not run |
+
+### T-2097 on both chip families, 2026-11-28
+
+**First run at `1cc5f4c4`**, before the review fixes. The table below is that
+run; the re-run at the fixed head follows it. X3 (`env:default`, C3) and
+`t5s3pro-b` (`env:t5s3pro`, S3), branch `t2097-accept`, both verified booting
+`app0` by `tools/flash.py`. The X3 was
+opened by `CMD:WALLETUNLOCK`, the S3 by its pattern walked with `CMD:BUTTON`.
+Every row read off both the `blepush.py` reply and the `[WALLETLINK]` log, and
+the row state off a screenshot of the panel.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W55 | `ERR not accepted`; row "Off" | same |
+| W56 | row "Receiving now"; 3 assets + manifest, 849 KB, 7.2-7.4 KB/s, every CRC `OK`; the new page opened afterwards | row "Receiving now"; 912 KB, 10.7-11.0 KB/s, every CRC `OK` |
+| W57 | log `accept closed: the sync it admitted ended`, row "Off" with no press; the next push `ERR not accepted` | same |
+| W58 | log `accept closed: a screen covers the list`; push `ERR wallet busy`; row "Off" after BACK | same |
+| W59 | `accept open`, then `accept closed: the rider closed it`; push `ERR not accepted` | same |
+| W54 | push ended about 143 s after the last press; `WALLETSTATUS unlocked=1` afterwards | push ended 120.5 s after the last press, list still up |
+
+**Re-run at `4729115e`** (the head after three review rounds), both boards
+reflashed and verified booting `app0`, archived as
+`2026-11-28-*-t2097-accept-r3-4-good` in the parent repo. Same sequence, plus
+W61:
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W55 | `ERR not accepted` | same |
+| W56 | 849 KB, every CRC `OK`, row "Receiving now" | 912 KB, every CRC `OK`, row "Receiving now" |
+| W57 | `accept closed: the sync it admitted ended`, row "Off" with no press; next push `ERR not accepted` | same, re-run once on its own: the first screenshot was taken about 100 ms before the repaint (see below) |
+| W58 | `accept closed: a screen covers the list`; `ERR wallet busy`; row "Off" after BACK | same |
+| W59 | open, then `closed: the rider closed it`; `ERR not accepted` | same |
+| W54 | push ended about 164 s after the last press; `WALLETSTATUS unlocked=1 idle_left_ms=115057` | push ended about 136 s after the last press; list still up, accept usable afterwards |
+| W61 | accept closed by Select 20 s into the push: blepush `ERR no session`; log `session ended under a transfer; dropping it`, `.part` dropped at 79,695 of 585,750 bytes; row "Off" | same, dropped at 196,980 of 259,232 bytes |
+| W60 | host only | host only |
+
+**The row repaints up to about 2 s after the close**, not at once: the close
+lands while the HALF refresh for the arrived manifest is still on the panel
+(S3, `accept closed` at 868.9 s, the "Off" frame at 870.7 s). A screenshot
+taken right after `blepush.py` returns can still show "Receiving now". Wait a
+few seconds before reading the row.
+
+W54's margin is not a margin: `service()` touches the key on every loop while a
+transfer is in flight, so the 120 s counts from the end of the push, not from
+the last press. What the row proves is that a push longer than 120 s from the
+last press finishes with the wallet still open.
+
+**The laptop's USB hub dropped mid-push, twice.** Both times the whole
+external hub re-enumerated with every board on it (kernel `usb 3-1: USB
+disconnect`), and a serial capture died with `device reports readiness to read
+but returned no data`. The boards did not reset (uptime continued) and the
+pushes finished. Host side, cause not found; a capture across a long push
+needs to survive a port that vanishes.
 
 ## What no scenario here reaches
 

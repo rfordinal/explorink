@@ -30,12 +30,13 @@ class GfxRenderer;
 // lock is never held across a call into the receiver, because the receiver
 // answers through sealTrampoline(), which takes the lock again.
 //
-// ## Not here yet: the explicit accept
+// ## The explicit accept (T-2097)
 //
-// T-2097 rule 1 says a document lands only after the rider accepts it on this
-// screen. That act is T-2097's. Until it exists, a paired phone may push while
-// the unlocked wallet list (or the pairing screen) is open, and the 120 s idle
-// lock ends that by leaving the screen.
+// A paired phone gets a sync session only while the rider has opened the
+// accept on the wallet list: off at start, opened by a deliberate Select,
+// closed by the end of the sync it admitted, by any screen covering the list,
+// and by the screen going away. WalletAcceptDecide.h has the rules and why
+// there is no timer of its own. Pairing needs no accept -- it is its own act.
 class WalletSyncLink {
  public:
   explicit WalletSyncLink(const GfxRenderer* renderer);
@@ -54,9 +55,24 @@ class WalletSyncLink {
   void service();
 
   // A viewer or code screen covers the list: refuse new handshakes and frames
-  // until it is back, so nothing rewrites the manifest under a document being
-  // read.
-  void setAccepting(bool accepting) { accepting_ = accepting; }
+  // ("wallet busy") until it is back, so nothing rewrites the manifest under a
+  // document being read. Covering also closes the accept: coming back is not a
+  // new "yes".
+  void setCovered(bool covered);
+
+  // The rider's "receiving now". openAccept() is the only way a sync session
+  // can start (WalletAcceptDecide.h). closeAccept() also ends a sync session
+  // already running, so no sealed frame outlives the accept; the receiver then
+  // drops its .part on the phone's next frame or its disconnect, whichever
+  // comes first, as for any cut link.
+  bool openAccept();
+  void closeAccept(const char* why);
+  bool acceptOpen() const { return acceptOpen_; }
+
+  // Leaving the pairing screen: a pairing whose handshake finished but whose
+  // PAIRED frame has not arrived must not complete from the list. Ends any
+  // session that is not a sync session.
+  void endPairing();
 
   bool issueCode(uint32_t nowMs);
   bool codeAlive(uint32_t nowMs);
@@ -84,7 +100,19 @@ class WalletSyncLink {
   syncchannel::Channel channel_;
   SemaphoreHandle_t lock_ = nullptr;
   bool running_ = false;
-  std::atomic<bool> accepting_{true};
+  std::atomic<bool> covered_{false};
+  // Written under lock_ only, so a frame's gate check and the channel step it
+  // guards see one value. Atomic because the activity reads it unlocked to
+  // repaint the row.
+  std::atomic<bool> acceptOpen_{false};
+  // An OPEN went through while the accept was open: the end of that session --
+  // a disconnect, or the session dying on a live link -- closes the accept, and
+  // a second OPEN under the same accept is refused. Under lock_.
+  bool admittedSync_ = false;
+  // Mirror of channel_.sessionOpen(), written under lock_ after every channel
+  // step, read unlocked by service(): a receiver left "active" by a session
+  // that already ended must not hold the idle lock off.
+  std::atomic<bool> sessionLive_{false};
   // The opened inner frame, copied out of the channel so the lock can be
   // released before the receiver runs. Host task only.
   uint8_t inner_[syncchannel::kMaxInnerLen] = {};
