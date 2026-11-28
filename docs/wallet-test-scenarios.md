@@ -216,6 +216,7 @@ a second Select. The row sits between the last document and Pair a phone.
 | W57 | Right after W56, the same push again, no Select | `ERR not accepted`; the row reads "Off" again without a button press | It closes on its own when the sync it admitted ends |
 | W58 | Accept open, open a document, push | `ERR wallet busy`; after BACK the row reads "Off" | Busy outranks not-accepted, and covering the list closes the accept |
 | W59 | Accept open, select the row again, push | Row reads "Off"; `ERR not accepted` | The rider can take the yes back |
+| W61 | Accept open, push, select the row again 20 s into it | `blepush.py` `ERR no session`; log `session ended under a transfer; dropping it`; the `.part` is dropped; row "Off" | A closed accept ends the sync now, not when the phone chooses to disconnect |
 | W60 | A second OPEN under one accept, on a link that stays up | `ERR not accepted` | One accept, one sync, against a phone that never disconnects. **Host only** (`WalletAcceptTest`): `blepush.py` opens one session per connection, so no bench tool sends this yet |
 
 ## D. Reading (T-2094 and earlier)
@@ -379,8 +380,10 @@ boards" and the two "Found on the board" sections.
 
 ### T-2097 on both chip families, 2026-11-28
 
-X3 (`env:default`, C3) and `t5s3pro-b` (`env:t5s3pro`, S3), branch
-`t2097-accept`, both verified booting `app0` by `tools/flash.py`. The X3 was
+**First run at `1cc5f4c4`**, before the review fixes. The table below is that
+run; the re-run at the fixed head follows it. X3 (`env:default`, C3) and
+`t5s3pro-b` (`env:t5s3pro`, S3), branch `t2097-accept`, both verified booting
+`app0` by `tools/flash.py`. The X3 was
 opened by `CMD:WALLETUNLOCK`, the S3 by its pattern walked with `CMD:BUTTON`.
 Every row read off both the `blepush.py` reply and the `[WALLETLINK]` log, and
 the row state off a screenshot of the panel.
@@ -393,6 +396,28 @@ the row state off a screenshot of the panel.
 | W58 | log `accept closed: a screen covers the list`; push `ERR wallet busy`; row "Off" after BACK | same |
 | W59 | `accept open`, then `accept closed: the rider closed it`; push `ERR not accepted` | same |
 | W54 | push ended about 143 s after the last press; `WALLETSTATUS unlocked=1` afterwards | push ended 120.5 s after the last press, list still up |
+
+**Re-run at `4729115e`** (the head after three review rounds), both boards
+reflashed and verified booting `app0`, archived as
+`2026-11-28-*-t2097-accept-r3-4-good` in the parent repo. Same sequence, plus
+W61:
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W55 | `ERR not accepted` | same |
+| W56 | 849 KB, every CRC `OK`, row "Receiving now" | 912 KB, every CRC `OK`, row "Receiving now" |
+| W57 | `accept closed: the sync it admitted ended`, row "Off" with no press; next push `ERR not accepted` | same, re-run once on its own: the first screenshot was taken about 100 ms before the repaint (see below) |
+| W58 | `accept closed: a screen covers the list`; `ERR wallet busy`; row "Off" after BACK | same |
+| W59 | open, then `closed: the rider closed it`; `ERR not accepted` | same |
+| W54 | push ended about 164 s after the last press; `WALLETSTATUS unlocked=1 idle_left_ms=115057` | push ended about 136 s after the last press; list still up, accept usable afterwards |
+| W61 | accept closed by Select 20 s into the push: blepush `ERR no session`; log `session ended under a transfer; dropping it`, `.part` dropped at 79,695 of 585,750 bytes; row "Off" | same, dropped at 196,980 of 259,232 bytes |
+| W60 | host only | host only |
+
+**The row repaints up to about 2 s after the close**, not at once: the close
+lands while the HALF refresh for the arrived manifest is still on the panel
+(S3, `accept closed` at 868.9 s, the "Off" frame at 870.7 s). A screenshot
+taken right after `blepush.py` returns can still show "Receiving now". Wait a
+few seconds before reading the row.
 
 W54's margin is not a margin: `service()` touches the key on every loop while a
 transfer is in flight, so the 120 s counts from the end of the push, not from

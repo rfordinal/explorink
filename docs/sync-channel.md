@@ -610,8 +610,9 @@ further.
 
 - **The phone.** T-174. Until then the laptop is the only sender, and the
   current app's wallet push is refused.
-- **The explicit accept** (T-2097): built and run on an X3 and a T5 S3 Pro,
-  W54-W59 (`wallet-test-scenarios.md`, "T-2097 on both chip families").
+- **The explicit accept** (T-2097): built and run on an X3 and a T5 S3 Pro at
+  `4729115e`, W54-W61 (`wallet-test-scenarios.md`, "T-2097 on both chip
+  families").
   `env:x4pro` built, not run on a board.
 - **A sniff.** "Nothing readable on the air" is shown by the host (every byte
   after message 1 is AEAD) and by the device opening only what the tag allows,
