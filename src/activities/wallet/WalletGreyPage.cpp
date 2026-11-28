@@ -72,8 +72,9 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
     return GreyOutcome::Missing;
   }
 
-  uint8_t raw[kAssetHeaderBytes];
-  if (file_.read(raw, sizeof(raw)) != static_cast<int>(sizeof(raw))) {
+  uint8_t raw[kAssetHeaderMaxBytes];
+  size_t rawLen = 0;
+  if (!readAssetHeaderBytes(file_, raw, rawLen)) {
     LOG_ERR(kLogTag, "short grey header %s", path);
     file_.close();
     return GreyOutcome::BadAsset;
@@ -84,7 +85,7 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
   // same rule as every other asset: grey is not a second crypto path, it is more
   // rows of the same one (docs/wallet-crypto.md).
   const bool haveKey = Session::instance().hasKey();
-  const AssetCheck check = checkGreyPlanes(raw, sizeof(raw), page, live, header_, haveKey);
+  const AssetCheck check = checkGreyPlanes(raw, rawLen, page, live, header_, haveKey);
   if (check != AssetCheck::Ok) {
     LOG_ERR(kLogTag, "grey asset %s refused: type %u depth %u %ux%u rawLen %lu vs manifest %ux%u/%u B row, rawLen %lu",
             path, static_cast<unsigned>(header_.assetType), static_cast<unsigned>(header_.bitDepth),
@@ -104,8 +105,7 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
   }
 
   encrypted_ = (header_.flags & kFlagEncrypted) != 0;
-  if (encrypted_ && !buildAssetIvForAsset(header_.flags, page.assetId, header_.sha256Prefix,
-                                          sizeof(header_.sha256Prefix), header_.version, iv_)) {
+  if (encrypted_ && !buildAssetIvForAsset(header_, page.assetId, iv_)) {
     LOG_ERR(kLogTag, "grey asset %s has no usable IV", page.assetId);
     file_.close();
     return GreyOutcome::BadAsset;
@@ -163,8 +163,8 @@ GreyOutcome GreyPageReader::readPlaneRows(const GreyPlane plane, const uint32_t 
   // row's card read (WalletStore.h). A wallet locked between rows ends the page.
   if (encrypted_ && !Session::instance().hasKey()) return GreyOutcome::Locked;
   Error error = Error::None;
-  if (!readPlaneWindow(file_, encrypted_, iv_, greyPlaneOffset(spec_, plane), spec_.rowBytes, xByte, y, rows, dest,
-                       destRowBytes, error)) {
+  if (!readPlaneWindow(file_, encrypted_, iv_, header_.headerBytes, greyPlaneOffset(spec_, plane), spec_.rowBytes,
+                       xByte, y, rows, dest, destRowBytes, error)) {
     if (error == Error::Locked) return GreyOutcome::Locked;
     return error == Error::AssetDecrypt ? GreyOutcome::DecryptFailed : GreyOutcome::ShortRead;
   }

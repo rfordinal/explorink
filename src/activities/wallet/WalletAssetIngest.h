@@ -18,26 +18,31 @@
 //
 // ## Why one pass, and why that is possible at all
 //
-// The 32-byte header arrives first and **already carries the IV**:
-// `sha256_prefix` is the first 8 bytes of the plaintext payload's hash, which
-// is exactly what buildAssetIvFromHash() needs (WalletCrypto.h, "The IV follows
-// the bytes"). So the IV is known before the first payload byte lands, and
-// every later byte can be encrypted where it arrives. No staging file, no
-// second write of 585 KB, no 48 KB buffer.
+// The IV is **the device's own**: 12 random bytes drawn when the 32-byte header
+// is whole, written into the 48-byte EWA2 header this device stores
+// (WalletAsset.h, kAssetMagicSealed). So the IV is known before the first
+// payload byte lands, and every later byte can be encrypted where it arrives.
+// No staging file, no second write of 585 KB, no 48 KB buffer.
 //
-// The format is unchanged by this -- same 32-byte cleartext header, same
-// AES-256-CTR payload (parent repo docs/wallet-format.md section 11). The
-// device simply becomes a second writer of a format the generator already
-// writes.
+// **Never from the sender's header.** Until T-2114 the IV was the sender's
+// claimed hash prefix plus its version, checked against the payload only at
+// the end -- by which time every block was on the card. A sender that copied a
+// victim asset's cleartext prefix and version got its own known plaintext
+// encrypted under the victim's keystream, and the `.part` it left behind is
+// carvable after FAT frees it. The test that ran that attack is
+// `WalletIngest.AForgedPrefixDoesNotReplayTheVictimsKeystream`.
 //
-// ## The two checks that pay for trusting a prefix nobody verified
+// What crosses the wire is unchanged: the sender still writes EWA1, 32 bytes,
+// plaintext (parent repo docs/wallet-format.md section 11). Only what lands on
+// the card changed.
+//
+// ## The two checks at the end
 //
 // 1. **Hash the plaintext as it streams** and compare with the header's prefix
-//    at the end. Without this the device would build a keystream out of a
-//    number it never checked, and a wrong prefix is not an error anywhere --
-//    it is an asset that decrypts to noise on the panel for ever, with every
-//    structural check passing. The hash is the only thing that can catch it,
-//    and it has to be checked **before the rename**.
+//    at the end. The prefix no longer feeds the keystream, but it is still
+//    stored, and the machine-code check trusts it where a manifest has no full
+//    hash (WalletAsset.h, AssetHeader::sha256Prefix). A wrong one stored would
+//    fail a good barcode for ever. Checked **before the rename**.
 // 2. **CRC the plaintext as it streams**, because the answer the sender is
 //    waiting for is about the bytes it sent. The old path read the finished
 //    file back off the card and returned *that* CRC; after this the file on the
@@ -48,7 +53,8 @@
 //
 // ## Two offsets, never one
 //
-// The file offset counts the 32-byte header; the CTR offset does not. This
+// The file offset counts the header (48 bytes as stored, 32 as sent); the CTR
+// offset counts neither. This
 // already bit the read path once (docs/wallet-crypto.md, "Assets: CTR, because
 // a window has to be seekable"), so the payload offset is a separate member
 // here and is the only thing ever handed to the cipher.
@@ -90,6 +96,13 @@ using Crc32Update = uint32_t (*)(uint32_t crc, const uint8_t* data, size_t len);
 // Writes `len` bytes to wherever the asset is being assembled -- the `.part`
 // file on the device, a vector in the tests. False is a short write.
 using IngestWrite = bool (*)(void* ctx, const uint8_t* data, size_t len);
+
+// Fills `out` with fresh random bytes -- the hardware RNG on the device
+// (wallet::randomBytes), a test's own source on the host. The asset sealer
+// draws its nonce from it and the manifest sealer (WalletManifestIngest.h) its
+// GCM nonce. Fresh is the requirement: one key, one nonce, two plaintexts is
+// the failure both exist to prevent.
+using RandomFill = void (*)(void* ctx, uint8_t* out, size_t len);
 
 // What an ingest step decided. Everything but Ok and Complete ends the
 // transfer; the caller turns it into an `ERR <reason>` and deletes the `.part`.
@@ -238,6 +251,10 @@ class AssetIngest {
     Crc32Update crc32 = nullptr;
     IngestWrite write = nullptr;
     void* writeCtx = nullptr;
+    // The nonce's source. Required: an asset with no fresh nonce has no IV
+    // this device chose, which is the defect T-2114 closed.
+    RandomFill random = nullptr;
+    void* randomCtx = nullptr;
   };
 
   // `totalLen` is the whole file the sender declared, header included;
@@ -253,7 +270,7 @@ class AssetIngest {
     // it is one line and it keeps the class safe to reuse. Review, 2026-11-27.
     active_ = false;
     if (totalLen <= kAssetHeaderBytes) return false;
-    if (cb.cipher == nullptr || cb.crc32 == nullptr || cb.write == nullptr) return false;
+    if (cb.cipher == nullptr || cb.crc32 == nullptr || cb.write == nullptr || cb.random == nullptr) return false;
     cb_ = cb;
     live_ = live;
     total_ = totalLen;
@@ -344,9 +361,15 @@ class AssetIngest {
 
  private:
   // Parses the arrived header, decides whether this board will take the asset,
-  // builds the IV, and writes the header **this device owns** -- the sender's
-  // bytes with the two crypto flags set.
+  // draws the nonce, and writes the header **this device owns**: EWA2, the
+  // sender's 32 bytes with the magic and the crypto flags changed, then the
+  // nonce.
   IngestStatus openHeader() {
+    // Only an EWA1 header is something a sender writes. An EWA2 one -- a sealed
+    // asset pushed back, carrying a nonce the sender chose -- is refused here
+    // because parseAssetHeader() will not read an EWA2 header out of 32 bytes,
+    // and 32 is all a sender's header gets. Test:
+    // WalletIngest.ASealedAssetPushedBackIsRefused.
     if (!parseAssetHeader(headerBuf_, kAssetHeaderBytes, header_)) return IngestStatus::Malformed;
     // A sender that encrypted it already used a key this board does not have,
     // and encrypting again would bury the payload under two keystreams. There
@@ -356,20 +379,23 @@ class AssetIngest {
     const IngestStatus gate = checkAssetForIngest(header_, live_, total_ - static_cast<uint32_t>(kAssetHeaderBytes));
     if (gate != IngestStatus::Ok) return gate;
 
-    // The prefix is taken on trust here and checked at the end -- it has to be,
-    // because the keystream is needed before the payload it hashes has arrived.
-    // verify() is what closes that loop.
-    if (!buildAssetIvFromHash(header_.sha256Prefix, sizeof(header_.sha256Prefix), header_.version, iv_)) {
-      return IngestStatus::Malformed;
-    }
-
-    // Byte 20 is `flags` (WalletAsset.h, parseAssetHeader). Both bits, always:
-    // the payload below is now ciphertext, and its IV came from the content
-    // hash rather than from the assetId, which is the only thing that tells the
-    // read path which IV to rebuild.
-    headerBuf_[20] = static_cast<uint8_t>(header_.flags | kFlagEncrypted | kFlagContentIv);
-    header_.flags = headerBuf_[20];
-    if (!cb_.write(cb_.writeCtx, headerBuf_, kAssetHeaderBytes)) return IngestStatus::WriteFailed;
+    // **The keystream comes from here and from nothing the sender wrote.**
+    // Not the prefix (checked only at the end, after every block is on the
+    // card), not the version, not the assetId: each is the sender's to choose,
+    // and a sender that chooses a victim's values gets the victim's keystream.
+    uint8_t sealed[kSealedAssetHeaderBytes] = {0};
+    std::memcpy(sealed, headerBuf_, kAssetHeaderBytes);
+    cb_.random(cb_.randomCtx, sealed + kAssetNonceOffset, kAssetNonceLen);
+    std::memcpy(sealed, kAssetMagicSealed, sizeof(kAssetMagicSealed));
+    // Byte 20 is `flags`. Encrypted and nonce IV, and the content-IV bit
+    // cleared even if the sender set it: one IV rule per asset, and
+    // parseAssetHeader() refuses an EWA2 that names two.
+    sealed[20] = static_cast<uint8_t>((header_.flags & ~kFlagContentIv) | kFlagEncrypted | kFlagNonceIv);
+    // Re-read through the same parse every reader uses, so the header this
+    // device writes is by construction one it can open.
+    if (!parseAssetHeader(sealed, sizeof(sealed), header_)) return IngestStatus::Malformed;
+    if (!buildAssetIvForAsset(header_, nullptr, iv_)) return IngestStatus::Malformed;
+    if (!cb_.write(cb_.writeCtx, sealed, sizeof(sealed))) return IngestStatus::WriteFailed;
     headerDone_ = true;
     return IngestStatus::Ok;
   }

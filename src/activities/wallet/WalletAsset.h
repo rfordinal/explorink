@@ -24,8 +24,40 @@ namespace wallet {
 // Bytes on the card before the payload starts.
 inline constexpr size_t kAssetHeaderBytes = 32;
 
-// "EWA1" -- ExplorInk Wallet Asset, format 1.
+// "EWA1" -- ExplorInk Wallet Asset, format 1. What every sender writes and
+// what crosses the wire: a 32-byte header, then the payload.
 inline constexpr uint8_t kAssetMagic[4] = {'E', 'W', 'A', '1'};
+
+// "EWA2" -- an asset **this device sealed** (T-2114). The EWA1 header with
+// the magic changed, then 16 more bytes: a 12-byte nonce from the sealer's own
+// RNG and 4 reserved zero bytes. The IV is that nonce and nothing else
+// (WalletCrypto.h, buildAssetIvFromNonce).
+//
+// **Why the header grew rather than reusing a field.** The keystream must not
+// be derived from anything the sender supplies: a sender who copies a victim
+// asset's cleartext prefix and version into its own header otherwise gets its
+// known plaintext encrypted under the victim's keystream, and the `.part` it
+// leaves on the card -- clusters FAT frees without zeroing -- XORs back to the
+// victim document with no key. The 32-byte header has 2 free bytes; the 8-byte
+// hash prefix is still needed by the machine-code check and by the header scan.
+// So the nonce gets bytes of its own.
+//
+// **Why a new magic and not only a flag.** Firmware older than this reads
+// EWA1 and does not know the header is longer; a flag it has never heard of
+// would let it decrypt from the wrong offset with the wrong IV and draw noise
+// with no error. A magic it does not know is refused as a bad asset. Downgrading
+// a board after it sealed EWA2 assets therefore shows "bad asset", never a
+// garbage document.
+//
+// The attack is run, not argued, in test/wallet/WalletIngestTest.cpp,
+// `AForgedPrefixDoesNotReplayTheVictimsKeystream`: against the EWA1 sealer it
+// recovered all 3,000 blocks of a 48 KB tile, 2026-11-28.
+inline constexpr uint8_t kAssetMagicSealed[4] = {'E', 'W', 'A', '2'};
+inline constexpr size_t kSealedAssetHeaderBytes = 48;
+// The bigger of the two, for a reader's stack buffer.
+inline constexpr size_t kAssetHeaderMaxBytes = kSealedAssetHeaderBytes;
+inline constexpr size_t kAssetNonceLen = 12;
+inline constexpr size_t kAssetNonceOffset = 32;
 
 // An assetId is 16 lowercase hex characters; the file lives in a directory
 // named by its first two.
@@ -89,6 +121,16 @@ struct AssetHeader {
   // (docs/wallet-viewer.md, "Why the hash is checked here and nowhere else").
   // The manifest's full hash wins where it has one; this prefix is the fallback.
   uint8_t sha256Prefix[kSha256PrefixBytes] = {0};
+  // EWA2 only: the sealer's nonce. All zero and unused on an EWA1 asset.
+  uint8_t nonce[kAssetNonceLen] = {0};
+  // Where the payload starts in the file: 32 for EWA1, 48 for EWA2. Every
+  // seek into the payload goes through this, never through a constant -- a
+  // reader that added 32 to an EWA2 offset would decrypt 16 bytes off and draw
+  // a shifted, noisy page with every check passing.
+  uint8_t headerBytes = kAssetHeaderBytes;
+
+  size_t payloadOffset() const { return headerBytes; }
+  bool sealedByDevice() const { return headerBytes == kSealedAssetHeaderBytes; }
 };
 
 // flags bit 0: payload is encrypted. Always 0 in P1; a set bit is refused
@@ -116,6 +158,12 @@ inline constexpr uint8_t kFlagEncrypted = 0x01;
 // The payload's hash is already in this header, in clear, so the IV costs
 // nothing new and changes whenever the bytes do.
 inline constexpr uint8_t kFlagContentIv = 0x02;
+
+// flags bit 2: the CTR IV is the header's own nonce (EWA2, T-2114). Set on
+// every EWA2 asset and on nothing else; parseAssetHeader() refuses either half
+// of that pairing without the other, so the magic (which says how long the
+// header is) and the flag (which says which IV) cannot disagree.
+inline constexpr uint8_t kFlagNonceIv = 0x04;
 
 // 1 bpp is every document tile and every 1bpp page image. bitDepth 2 means the
 // asset describes the panel's four grey levels -- assetType 6 stores them 2 bits
@@ -234,9 +282,22 @@ inline void writeLe32(uint8_t* p, const uint32_t value) {
 // panel is a separate question the reader asks against the live framebuffer
 // size, because the panel is not the same on every device in the line
 // (BoardConfig.h:670,685-690 is the X4's 800x480; X3 is its own).
+//
+// `len` is how many header bytes the caller has. An EWA2 header needs 48; a
+// caller that read 32 asks assetHeaderBytesFor() how many more to read.
 inline bool parseAssetHeader(const uint8_t* bytes, size_t len, AssetHeader& out) {
   if (bytes == nullptr || len < kAssetHeaderBytes) return false;
-  if (std::memcmp(bytes, kAssetMagic, sizeof(kAssetMagic)) != 0) return false;
+  const bool sealed = std::memcmp(bytes, kAssetMagicSealed, sizeof(kAssetMagicSealed)) == 0;
+  if (!sealed && std::memcmp(bytes, kAssetMagic, sizeof(kAssetMagic)) != 0) return false;
+  if (sealed && len < kSealedAssetHeaderBytes) return false;
+  // The magic says how long the header is, bit 2 says which IV. They are one
+  // fact stated twice, so a header where they disagree is not one any writer
+  // produced. bit 1 (the content IV) never rides along on EWA2: one IV rule
+  // per asset, or a reader picks the wrong one and draws noise.
+  const uint8_t flags = bytes[20];
+  const bool nonceIv = (flags & kFlagNonceIv) != 0;
+  if (sealed != nonceIv) return false;
+  if (sealed && ((flags & kFlagEncrypted) == 0 || (flags & kFlagContentIv) != 0)) return false;
 
   out.assetType = static_cast<AssetType>(bytes[4]);
   out.bitDepth = bytes[5];
@@ -250,7 +311,25 @@ inline bool parseAssetHeader(const uint8_t* bytes, size_t len, AssetHeader& out)
   out.presentation = bytes[21];
   // bytes[22..23] reserved.
   std::memcpy(out.sha256Prefix, bytes + 24, sizeof(out.sha256Prefix));
+  if (sealed) {
+    std::memcpy(out.nonce, bytes + kAssetNonceOffset, sizeof(out.nonce));
+    // bytes[44..47] reserved.
+  } else {
+    std::memset(out.nonce, 0, sizeof(out.nonce));
+  }
+  out.headerBytes = static_cast<uint8_t>(sealed ? kSealedAssetHeaderBytes : kAssetHeaderBytes);
   return true;
+}
+
+// How long the header that starts with these bytes is: 32 (EWA1), 48 (EWA2),
+// or 0 for neither. Needs only the 4 magic bytes, so a reader reads 32, asks,
+// and reads the rest -- one rule for every call site instead of each one
+// knowing the layout.
+inline size_t assetHeaderBytesFor(const uint8_t* bytes, size_t len) {
+  if (bytes == nullptr || len < sizeof(kAssetMagic)) return 0;
+  if (std::memcmp(bytes, kAssetMagic, sizeof(kAssetMagic)) == 0) return kAssetHeaderBytes;
+  if (std::memcmp(bytes, kAssetMagicSealed, sizeof(kAssetMagicSealed)) == 0) return kSealedAssetHeaderBytes;
+  return 0;
 }
 
 inline bool isHexDigit(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }

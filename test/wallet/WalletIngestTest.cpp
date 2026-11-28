@@ -68,6 +68,20 @@ bool flakyCipher(void* ctx, const uint8_t* iv, uint32_t payloadOffset, uint8_t* 
   return true;
 }
 
+// The nonce source. `ctx` null draws a fresh nonce per call from a counter --
+// what the hardware RNG gives the device, as far as any test here can tell.
+// A non-null ctx points at a fixed seed, so a test that compares two seals of
+// the same file byte for byte can ask for the same nonce on both.
+uint32_t g_nonceCounter = 0;
+
+void hostRandom(void* ctx, uint8_t* out, size_t len) {
+  uint32_t state = ctx != nullptr ? *static_cast<const uint32_t*>(ctx) : ++g_nonceCounter * 0x9E3779B9u;
+  for (size_t i = 0; i < len; ++i) {
+    state = state * 1103515245u + 12345u;
+    out[i] = static_cast<uint8_t>(state >> 16);
+  }
+}
+
 bool hostSink(void* ctx, const uint8_t* data, size_t len) {
   auto* out = static_cast<std::vector<uint8_t>*>(ctx);
   out->insert(out->end(), data, data + len);
@@ -156,7 +170,7 @@ struct SealRun {
 };
 
 SealRun seal(const std::vector<uint8_t>& file, size_t chunkBytes, uint32_t declaredCrc,
-             const wallet::PanelGeometry& panel = wallet::kPanelX4) {
+             const wallet::PanelGeometry& panel = wallet::kPanelX4, const uint32_t* nonceSeed = nullptr) {
   SealRun run;
   wallet::AssetIngest ingest;
   wallet::AssetIngest::Callbacks cb;
@@ -164,7 +178,9 @@ SealRun seal(const std::vector<uint8_t>& file, size_t chunkBytes, uint32_t decla
   cb.cipherCtx = const_cast<uint8_t*>(kKey);
   cb.crc32 = crc32Bitwise;
   cb.write = hostSink;
+  cb.random = hostRandom;
   cb.writeCtx = &run.sealed;
+  cb.randomCtx = const_cast<uint32_t*>(nonceSeed);
   run.began = ingest.begin(static_cast<uint32_t>(file.size()), declaredCrc, panel, cb);
   if (!run.began) return run;
 
@@ -194,25 +210,32 @@ TEST(WalletIngest, SealsAnAssetThatDecryptsBackToThePlaintext) {
 
   ASSERT_TRUE(run.began);
   ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
-  // Same number of bytes sealed as in the clear: the format does not grow.
-  ASSERT_EQ(run.sealed.size(), file.size());
+  // The stored header is 16 bytes longer than the sent one: EWA2 carries the
+  // device's nonce (T-2114).
+  ASSERT_EQ(run.sealed.size(), file.size() + (wallet::kSealedAssetHeaderBytes - wallet::kAssetHeaderBytes));
+  EXPECT_EQ(0, std::memcmp(run.sealed.data(), wallet::kAssetMagicSealed, 4));
 
-  // The header is the sender's, with the two crypto flags set and nothing else
-  // touched -- geometry, version, presentation and the hash prefix all survive.
-  EXPECT_EQ(run.sealed[20], wallet::kFlagEncrypted | wallet::kFlagContentIv);
+  // The rest of the sender's header survives -- geometry, version,
+  // presentation and the hash prefix. Only the magic and the flags change.
+  EXPECT_EQ(run.sealed[20], wallet::kFlagEncrypted | wallet::kFlagNonceIv);
   std::vector<uint8_t> headerWithoutFlags(run.sealed.begin(), run.sealed.begin() + wallet::kAssetHeaderBytes);
   headerWithoutFlags[20] = 0;
+  std::memcpy(headerWithoutFlags.data(), wallet::kAssetMagic, 4);
   EXPECT_EQ(0, std::memcmp(headerWithoutFlags.data(), file.data(), wallet::kAssetHeaderBytes));
+  for (size_t i = wallet::kAssetNonceOffset + wallet::kAssetNonceLen; i < wallet::kSealedAssetHeaderBytes; ++i) {
+    EXPECT_EQ(run.sealed[i], 0) << "reserved byte " << i;
+  }
 
   // And the payload decrypts with the IV the read path would rebuild from the
   // flags it just read -- which is the only thing that proves the IV was right,
   // because a wrong IV produces noise and no error.
   wallet::AssetHeader header;
-  ASSERT_TRUE(wallet::parseAssetHeader(run.sealed.data(), wallet::kAssetHeaderBytes, header));
+  ASSERT_TRUE(wallet::parseAssetHeader(run.sealed.data(), run.sealed.size(), header));
+  ASSERT_EQ(header.payloadOffset(), wallet::kSealedAssetHeaderBytes);
   uint8_t iv[wallet::kAssetIvLen];
-  ASSERT_TRUE(wallet::buildAssetIvForAsset(header.flags, "0123456789abcdef", header.sha256Prefix,
-                                           sizeof(header.sha256Prefix), header.version, iv));
-  std::vector<uint8_t> payload(run.sealed.begin() + wallet::kAssetHeaderBytes, run.sealed.end());
+  ASSERT_TRUE(wallet::buildAssetIvForAsset(header, "0123456789abcdef", iv));
+  EXPECT_EQ(0, std::memcmp(iv, run.sealed.data() + wallet::kAssetNonceOffset, wallet::kAssetNonceLen));
+  std::vector<uint8_t> payload(run.sealed.begin() + header.payloadOffset(), run.sealed.end());
   wallet::host::ctrXor(kKey, iv, 0, payload.data(), payload.size());
   EXPECT_EQ(0, std::memcmp(payload.data(), file.data() + wallet::kAssetHeaderBytes, payload.size()));
 
@@ -228,13 +251,17 @@ TEST(WalletIngest, ChunkSizeDoesNotChangeTheCiphertext) {
   // scratch slice -- would still produce a plausible file. This is the test
   // that catches it: 15 bytes is a 23-byte MTU, 509 is the largest BLE payload,
   // 4096 is bigger than one scratch slice, and all three must agree.
+  //
+  // One fixed nonce for all of them: the nonce is fresh per seal on purpose,
+  // and this test is about the counter, not the nonce.
   const std::vector<uint8_t> file = buildX4Tile();
   const uint32_t declared = crc32Of(file);
-  const SealRun reference = seal(file, 180, declared);
+  const uint32_t seed = 77;
+  const SealRun reference = seal(file, 180, declared, wallet::kPanelX4, &seed);
   ASSERT_EQ(reference.status, wallet::IngestStatus::Complete);
 
   for (const size_t chunk : {size_t{1}, size_t{15}, size_t{31}, size_t{32}, size_t{33}, size_t{509}, size_t{4096}}) {
-    const SealRun run = seal(file, chunk, declared);
+    const SealRun run = seal(file, chunk, declared, wallet::kPanelX4, &seed);
     EXPECT_EQ(run.status, wallet::IngestStatus::Complete) << "chunk " << chunk;
     EXPECT_EQ(run.sealed, reference.sealed) << "chunk " << chunk;
     EXPECT_EQ(run.plaintextCrc, declared) << "chunk " << chunk;
@@ -260,6 +287,7 @@ TEST(WalletIngest, NothingIsDecidedUntilTheHeaderIsWhole) {
   cb.cipherCtx = const_cast<uint8_t*>(kKey);
   cb.crc32 = crc32Bitwise;
   cb.write = hostSink;
+  cb.random = hostRandom;
   cb.writeCtx = &sink;
   ASSERT_TRUE(ingest.begin(static_cast<uint32_t>(file.size()), crc32Of(file), wallet::kPanelX4, cb));
 
@@ -347,6 +375,7 @@ TEST(WalletIngest, TooShortToBeAnAssetIsRefusedAtBegin) {
   cb.cipherCtx = const_cast<uint8_t*>(kKey);
   cb.crc32 = crc32Bitwise;
   cb.write = hostSink;
+  cb.random = hostRandom;
   cb.writeCtx = &sink;
   EXPECT_FALSE(ingest.begin(wallet::kAssetHeaderBytes, 0, wallet::kPanelX4, cb));
   EXPECT_FALSE(ingest.begin(0, 0, wallet::kPanelX4, cb));
@@ -365,6 +394,7 @@ TEST(WalletIngest, OverrunIsRefused) {
   cb.cipherCtx = const_cast<uint8_t*>(kKey);
   cb.crc32 = crc32Bitwise;
   cb.write = hostSink;
+  cb.random = hostRandom;
   cb.writeCtx = &sink;
   // The declared length is honest -- a dishonest one is BadLength, which the
   // header gate catches before a byte of payload moves. This is the other case:
@@ -394,6 +424,7 @@ TEST(WalletIngest, ShortWriteEndsTheTransfer) {
   cb.cipherCtx = const_cast<uint8_t*>(kKey);
   cb.crc32 = crc32Bitwise;
   cb.write = limitedSink;
+  cb.random = hostRandom;
   cb.writeCtx = &sink;
   ASSERT_TRUE(ingest.begin(static_cast<uint32_t>(file.size()), crc32Of(file), wallet::kPanelX4, cb));
   size_t at = 0;
@@ -509,6 +540,7 @@ TEST(WalletIngest, ACipherThatFailsMidTransferEndsIt) {
   cb.cipherCtx = &cipher;
   cb.crc32 = crc32Bitwise;
   cb.write = hostSink;
+  cb.random = hostRandom;
   cb.writeCtx = &sink;
   ASSERT_TRUE(ingest.begin(static_cast<uint32_t>(file.size()), crc32Of(file), wallet::kPanelX4, cb));
   size_t at = 0;
@@ -559,6 +591,7 @@ TEST(WalletIngest, AWalletLockedMidTransferEndsWithCipherFailed) {
   cb.cipherCtx = &cipher;
   cb.crc32 = crc32Bitwise;
   cb.write = hostSink;
+  cb.random = hostRandom;
   cb.writeCtx = &sink;
   ASSERT_TRUE(ingest.begin(static_cast<uint32_t>(file.size()), crc32Of(file), wallet::kPanelX4, cb));
   size_t at = 0;
@@ -571,7 +604,7 @@ TEST(WalletIngest, AWalletLockedMidTransferEndsWithCipherFailed) {
   EXPECT_EQ(status, wallet::IngestStatus::CipherFailed);
   // It got far enough for the lock to land mid-payload, not at begin.
   EXPECT_EQ(cipher.chunks, cipher.clearBefore + 1);
-  ASSERT_GT(sink.size(), wallet::kAssetHeaderBytes);
+  ASSERT_GT(sink.size(), wallet::kSealedAssetHeaderBytes);
   ASSERT_LT(sink.size(), file.size());
 
   // What did reach the sink decrypts back to the sender's bytes under the real
@@ -579,8 +612,8 @@ TEST(WalletIngest, AWalletLockedMidTransferEndsWithCipherFailed) {
   uint8_t iv[wallet::kAssetIvLen];
   wallet::AssetHeader header;
   ASSERT_TRUE(wallet::parseAssetHeader(sink.data(), sink.size(), header));
-  ASSERT_TRUE(wallet::buildAssetIvFromHash(header.sha256Prefix, sizeof(header.sha256Prefix), header.version, iv));
-  std::vector<uint8_t> payload(sink.begin() + wallet::kAssetHeaderBytes, sink.end());
+  ASSERT_TRUE(wallet::buildAssetIvForAsset(header, nullptr, iv));
+  std::vector<uint8_t> payload(sink.begin() + header.payloadOffset(), sink.end());
   wallet::host::ctrXor(kKey, iv, 0, payload.data(), payload.size());
   EXPECT_TRUE(std::equal(payload.begin(), payload.end(), file.begin() + wallet::kAssetHeaderBytes));
 }
@@ -627,6 +660,7 @@ TEST(WalletIngest, ADifferentKeyMidTransferEndsWithCipherFailed) {
   cb.cipherCtx = &cipher;
   cb.crc32 = crc32Bitwise;
   cb.write = hostSink;
+  cb.random = hostRandom;
   cb.writeCtx = &sink;
   ASSERT_TRUE(ingest.begin(static_cast<uint32_t>(file.size()), crc32Of(file), wallet::kPanelX4, cb));
   size_t at = 0;
@@ -685,19 +719,141 @@ TEST(WalletIngest, TheGateFoldsCaseBecauseTheFilesystemDoes) {
 
 // --- the version is part of the keystream ----------------------------------
 
-TEST(WalletIngest, VersionChangesTheKeystream) {
-  // The IV is sha256_prefix || version, so two versions of the same bytes do
-  // not share a keystream. Same plaintext, same key, different version: the
-  // ciphertext must differ (WalletCrypto.h, buildAssetIvFromHash).
-  const std::vector<uint8_t> v1 = buildX4Tile(1);
-  const std::vector<uint8_t> v2 = buildX4Tile(2);
-  const SealRun a = seal(v1, 180, crc32Of(v1));
-  const SealRun b = seal(v2, 180, crc32Of(v2));
+TEST(WalletIngest, TheSameFileSealedTwiceGetsTwoKeystreams) {
+  // Same plaintext, same header, same key, same version: everything the sender
+  // controls is identical, and the ciphertext must still differ. Under the
+  // content IV it was identical, which is the property T-2114's attack rode.
+  const std::vector<uint8_t> file = buildX4Tile(1);
+  const SealRun a = seal(file, 180, crc32Of(file));
+  const SealRun b = seal(file, 180, crc32Of(file));
   ASSERT_EQ(a.status, wallet::IngestStatus::Complete);
   ASSERT_EQ(b.status, wallet::IngestStatus::Complete);
-  const std::vector<uint8_t> aBody(a.sealed.begin() + wallet::kAssetHeaderBytes, a.sealed.end());
-  const std::vector<uint8_t> bBody(b.sealed.begin() + wallet::kAssetHeaderBytes, b.sealed.end());
+  EXPECT_NE(0, std::memcmp(a.sealed.data() + wallet::kAssetNonceOffset, b.sealed.data() + wallet::kAssetNonceOffset,
+                           wallet::kAssetNonceLen));
+  const std::vector<uint8_t> aBody(a.sealed.begin() + wallet::kSealedAssetHeaderBytes, a.sealed.end());
+  const std::vector<uint8_t> bBody(b.sealed.begin() + wallet::kSealedAssetHeaderBytes, b.sealed.end());
   EXPECT_NE(aBody, bBody);
 }
 
+TEST(WalletIngest, ASealedAssetPushedBackIsRefused) {
+  // EWA2 is what this device writes, never what a sender sends. A sealed asset
+  // pushed back would arrive carrying a nonce -- a sender choosing the IV
+  // again, by another door.
+  const std::vector<uint8_t> plain = buildX4Tile();
+  const SealRun sealedOnce = seal(plain, 180, crc32Of(plain));
+  ASSERT_EQ(sealedOnce.status, wallet::IngestStatus::Complete);
+  const SealRun again = seal(sealedOnce.sealed, 180, crc32Of(sealedOnce.sealed));
+  EXPECT_EQ(again.status, wallet::IngestStatus::Malformed);
+  EXPECT_TRUE(again.sealed.empty()) << "nothing may reach the card";
+
+  // And a plaintext EWA2 header -- flags clear, so no "already encrypted" to
+  // catch it -- is refused before a byte is written too.
+  std::vector<uint8_t> forged = plain;
+  std::memcpy(forged.data(), wallet::kAssetMagicSealed, 4);
+  const SealRun forgedRun = seal(forged, 180, crc32Of(forged));
+  EXPECT_EQ(forgedRun.status, wallet::IngestStatus::Malformed);
+  EXPECT_TRUE(forgedRun.sealed.empty());
+}
+
+TEST(WalletIngest, ASendersIvBitsDoNotReachTheCard) {
+  // A sender that sets the content-IV bit on a cleartext asset gets the
+  // device's IV anyway, and an EWA1 header claiming a nonce is not one any
+  // writer produces.
+  {
+    std::vector<uint8_t> file = buildX4Tile();
+    file[20] = wallet::kFlagContentIv;
+    const SealRun run = seal(file, 180, crc32Of(file));
+    ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+    EXPECT_EQ(run.sealed[20], wallet::kFlagEncrypted | wallet::kFlagNonceIv);
+  }
+  {
+    std::vector<uint8_t> file = buildX4Tile();
+    file[20] = wallet::kFlagNonceIv;
+    const SealRun run = seal(file, 180, crc32Of(file));
+    EXPECT_EQ(run.status, wallet::IngestStatus::Malformed);
+    EXPECT_TRUE(run.sealed.empty());
+  }
+}
+
+TEST(WalletIngest, NoRandomSourceRefusesToBegin) {
+  // The nonce is the fix. A sealer wired without one must not fall back to
+  // anything the sender wrote.
+  const std::vector<uint8_t> file = buildX4Tile();
+  wallet::AssetIngest ingest;
+  wallet::AssetIngest::Callbacks cb;
+  std::vector<uint8_t> sink;
+  cb.cipher = hostCipher;
+  cb.cipherCtx = const_cast<uint8_t*>(kKey);
+  cb.crc32 = crc32Bitwise;
+  cb.write = hostSink;
+  cb.writeCtx = &sink;
+  EXPECT_FALSE(ingest.begin(static_cast<uint32_t>(file.size()), crc32Of(file), wallet::kPanelX4, cb));
+}
+
 }  // namespace
+
+// --- T-2114: the sender must not choose a keystream ------------------------
+
+namespace {
+
+// The attack, run rather than argued. A victim asset is sealed honestly. The
+// attacker has read its cleartext header off the card (it is cleartext by
+// design), so it knows the prefix and the version. It pushes a KNOWN plaintext
+// under a header carrying exactly those two values. Every payload block is
+// encrypted and written before the hash check at the end refuses the transfer,
+// so the sink -- the `.part`, whose clusters FAT frees without zeroing -- holds
+// `known XOR victim keystream`. XOR that against the victim's ciphertext and
+// the known plaintext, and out comes the victim document with no key.
+//
+// Returns the bytes that recovery yields. The test then demands they are NOT
+// the victim's plaintext.
+std::vector<uint8_t> recoverVictimByForgedPrefix(const std::vector<uint8_t>& victimFile) {
+  const SealRun victim = seal(victimFile, 180, crc32Of(victimFile));
+  EXPECT_EQ(victim.status, wallet::IngestStatus::Complete);
+
+  // What the attacker reads off the card: the stored header.
+  wallet::AssetHeader stored;
+  EXPECT_TRUE(wallet::parseAssetHeader(victim.sealed.data(), victim.sealed.size(), stored));
+  const size_t victimBody = stored.payloadOffset();
+
+  // The attacker's known plaintext, under a forged plaintext header that
+  // carries the victim's prefix and version.
+  const std::vector<uint8_t> known = fakePayload(wallet::kPanelX4.bufferBytes, 99);
+  std::vector<uint8_t> forged = buildPlainAsset(known, wallet::AssetType::Fit, wallet::kBitDepth1,
+                                                wallet::kPanelX4.width, wallet::kPanelX4.height, stored.version);
+  std::memcpy(forged.data() + 24, stored.sha256Prefix, wallet::kSha256PrefixBytes);
+
+  const SealRun attack = seal(forged, 180, crc32Of(forged));
+  // The transfer is refused at the end -- which is too late.
+  EXPECT_EQ(attack.status, wallet::IngestStatus::HashMismatch);
+
+  wallet::AssetHeader attackHeader;
+  EXPECT_TRUE(wallet::parseAssetHeader(attack.sealed.data(), attack.sealed.size(), attackHeader));
+  const size_t attackBody = attackHeader.payloadOffset();
+  const size_t n = known.size();
+  EXPECT_GE(attack.sealed.size(), attackBody + n);
+  EXPECT_GE(victim.sealed.size(), victimBody + n);
+
+  std::vector<uint8_t> recovered(n);
+  for (size_t i = 0; i < n; ++i) {
+    recovered[i] = static_cast<uint8_t>(victim.sealed[victimBody + i] ^ attack.sealed[attackBody + i] ^ known[i]);
+  }
+  return recovered;
+}
+
+}  // namespace
+
+TEST(WalletIngest, AForgedPrefixDoesNotReplayTheVictimsKeystream) {
+  const std::vector<uint8_t> victimFile = buildX4Tile(7, 42);
+  const std::vector<uint8_t> victimPlain(victimFile.begin() + wallet::kAssetHeaderBytes, victimFile.end());
+  const std::vector<uint8_t> recovered = recoverVictimByForgedPrefix(victimFile);
+  // Before T-2114 this was equal: the whole document came back.
+  EXPECT_NE(recovered, victimPlain);
+  // Not even a stretch of it: any matching 16-byte block would be one CTR
+  // block run under the victim's keystream.
+  size_t matchingBlocks = 0;
+  for (size_t at = 0; at + 16 <= victimPlain.size(); at += 16) {
+    if (std::memcmp(recovered.data() + at, victimPlain.data() + at, 16) == 0) ++matchingBlocks;
+  }
+  EXPECT_EQ(matchingBlocks, 0u);
+}

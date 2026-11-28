@@ -101,13 +101,37 @@ inline bool buildAssetIvFromHash(const uint8_t* sha256Prefix, size_t prefixLen, 
   return true;
 }
 
-// Picks the IV form the asset's own flags ask for. Every call site goes through
-// this rather than choosing for itself -- a call site that picked the legacy form
-// for a content-IV asset would decrypt to noise, with no error anywhere.
-inline bool buildAssetIvForAsset(uint8_t flags, const char* assetId, const uint8_t* sha256Prefix, size_t prefixLen,
-                                 uint32_t version, uint8_t iv[kAssetIvLen]) {
-  if ((flags & kFlagContentIv) != 0) return buildAssetIvFromHash(sha256Prefix, prefixLen, version, iv);
-  return buildAssetIv(assetId, version, iv);
+// IV = nonce (12) || u32 zero. **The sealed form, EWA2, flags bit 2.**
+//
+// The only IV form whose input the sender cannot choose. The two above are both
+// built from header fields the sender writes -- the content form from a hash
+// prefix that is verified only after every block is on the card -- so a sender
+// that copies a victim asset's prefix and version gets the victim's keystream
+// run over its own known bytes (T-2114). Here the device draws the nonce from
+// its own RNG when it seals, writes it in the clear, and reads it back from
+// nowhere else.
+//
+// 96 random bits: a collision between two assets under one key is a birthday
+// bound at 2^48 seals, far past any card. The trailing word is the block
+// counter, same as the other two forms.
+inline bool buildAssetIvFromNonce(const uint8_t* nonce, size_t nonceLen, uint8_t iv[kAssetIvLen]) {
+  if (iv == nullptr || nonce == nullptr || nonceLen != kAssetNonceLen) return false;
+  std::memset(iv, 0, kAssetIvLen);
+  std::memcpy(iv, nonce, kAssetNonceLen);
+  return true;
+}
+
+// Picks the IV form the asset's own header asks for. Every call site goes
+// through this rather than choosing for itself -- a call site that picked the
+// wrong form would decrypt to noise, with no error anywhere. Takes the parsed
+// header rather than loose fields, so a new form cannot be missed by a caller
+// that forgot to pass one more argument.
+inline bool buildAssetIvForAsset(const AssetHeader& header, const char* assetId, uint8_t iv[kAssetIvLen]) {
+  if ((header.flags & kFlagNonceIv) != 0) return buildAssetIvFromNonce(header.nonce, sizeof(header.nonce), iv);
+  if ((header.flags & kFlagContentIv) != 0) {
+    return buildAssetIvFromHash(header.sha256Prefix, sizeof(header.sha256Prefix), header.version, iv);
+  }
+  return buildAssetIv(assetId, header.version, iv);
 }
 
 // Where a decrypt has to start to reach payload byte `offset`.

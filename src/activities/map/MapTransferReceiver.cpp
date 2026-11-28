@@ -671,6 +671,8 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
     // Stable for the life of this object, and nothing is written through it
     // until the first chunk arrives -- by which time the file below is open.
     cb.writeCtx = &file_;
+    // The asset's IV comes from here, never from the sender's header (T-2114).
+    cb.random = walletRandom;
     if (!ingest->begin(total, crc, wallet::livePanel(*renderer_), cb)) {
       refuse("bad length");
       return;
