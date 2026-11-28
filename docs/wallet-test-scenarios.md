@@ -474,6 +474,17 @@ exist.
 | W65 | a pulled `EWA2` file pushed back: `ERR bad asset`, log `wallet ingest refused ...: bad asset` | not run (same header-only code) |
 | W64 | a known plaintext under the card copy's prefix and version: `ERR hash mismatch`; the victim document still opened; the shard held one file of 52,320 B, no `.part` | not run |
 
+**Re-run after four review rounds, 2026-11-29**, at `b5cb97f4` (the rounds
+moved `readAssetHeaderBytes()` into a header-only template and routed both page
+readers through `payloadOffset()`; nothing else in device behaviour). Archived
+`2026-11-29-x3-t2114-final-x3-3-good` and `2026-11-29-t5s3pro-b-t2114-final-s3-b-good`.
+X3: W67 fit framebuffer byte-identical to the 52,272 B sent; W62 three assets
+`EWA2`, decrypted byte-identical. S3: fit, and 1:1 window 960,469,
+byte-identical to the plaintext. **The build identity did not move**:
+`esp_app_desc` still named the older describe and link time after an
+incremental build, so the binary was identified by its `elf_sha256` and by the
+round's new log strings in the ELF.
+
 **A trap the S3 run paid for.** After the second push the S3 ignored every
 `CMD:` while its `[MEM]` heartbeat kept printing -- the "reads like a hung main
 loop and is not one" state (`power-management.md`). `esptool --no-stub chip-id`
