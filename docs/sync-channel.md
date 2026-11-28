@@ -1,8 +1,10 @@
 # The sync channel: who may push a document to the device
 
-T-2098, step 1. **Status: proposed 2026-11-28, waiting for the maintainer's
-call.** Nothing here is built. The plan is `../../../docs/tasks/T-2098.md` in
-the parent repo; this file is where the decision lives once it is made.
+T-2098. **Step 1, the decision: accepted 2026-11-28** (QR in place of a compared
+number, with the three conditions below). **Step 2, the device half: built
+2026-11-28, host-verified, not yet run on a board** -- "Step 2: the device half,
+as built" at the end of this file. The plan is `../../../docs/tasks/T-2098.md`
+in the parent repo.
 
 ## The problem in one paragraph
 
@@ -164,9 +166,9 @@ Each sync gets two fresh ephemerals, so:
 
 1. On the wallet screen the rider chooses "pair a phone". The device makes a
    random 32-byte secret, keeps it in RAM only, and draws a QR code holding:
-   format version, the device's static public key (32 bytes), the secret.
-   About 70 bytes, well inside one QR. The device already draws QR codes
-   (`src/util/QrUtils.h`, `drawQrCode()`).
+   `EXPLORINK1:` (the format version) and Base45 of the device's static public
+   key (32 bytes) and the secret (32 bytes): 107 characters, a version 5 code at
+   error correction M, 37x37 modules (`SyncChannel.h`, "The QR payload").
 2. The phone scans it. The app already decodes QR with zxing
    (`android`, `wallet/CodeReader.kt`); a still from the system camera intent is
    enough, no camera library added.
@@ -370,6 +372,202 @@ older or plainer mode. There is no unencrypted fallback (invariant 2).
 
 ## Verification status
 
-Everything in this file is **read off the code or the sdkconfig**, 2026-11-28,
-or stated from protocol knowledge where marked. Nothing measured, nothing built.
-Platform claims marked `[open]` need a check before step 2 relies on them.
+Steps 1's sections are **read off the code or the sdkconfig**, 2026-11-28, or
+stated from protocol knowledge where marked. Step 2's section below is **built
+and host-tested** (vectors, a second implementation, mutants); nothing in it has
+run on a board yet. Platform claims marked `[open]` stay open.
+
+## Step 2: the device half, as built
+
+Branch `t2098-device-half`, off `wallet-viewer`, 2026-11-28.
+
+### The files
+
+| file | what |
+|---|---|
+| `src/activities/wallet/SyncNoise.h` | Noise IK and IKpsk2: the spec's CipherState, SymmetricState, HandshakeState, two token sequences. Primitives injected. |
+| `src/activities/wallet/SyncChannel.h` | The channel: frame dispatch, pairing code lifecycle, phone table, sealed in and out. Pure. The wire format is its header comment. |
+| `src/activities/wallet/SyncCryptoDevice.cpp` | The primitives on mbedtls. `CMD:SYNCSELFTEST`. |
+| `src/activities/wallet/SyncPairingStore.cpp` | NVS namespace `cpsync`: `dev_sk`, `phones`. |
+| `src/activities/wallet/WalletPairActivity.cpp` | The QR screen, opened from the last row of the wallet list. |
+| `src/activities/wallet/WalletSyncLink.cpp` | The wallet screen's BLE owner: server, channel, sealed-only receiver. |
+| `src/activities/map/MapTransferDecide.h` | `decideWalletGates`: a wallet target outside a sealed session is refused `not paired`. |
+| `test/sync_channel/` | Host suite (OpenSSL), and `sync_channel_host` for the script below. |
+| `scripts/sync_channel_phone.py` | A phone on Python `noiseprotocol`, driving `sync_channel_host`. |
+
+### How the handshake was checked, since it is not a library
+
+The plan allowed "a named implementation or a transcript-checked one". noise-c is
+a framework (every pattern, three curves, its own crypto backends); we need two
+token sequences over primitives already linked. So `SyncNoise.h` is the
+transcript-checked option, and three independent things agree with it:
+
+1. **The published vectors.** cacophony's `vectors/cacophony.txt` (Haskell,
+   public domain) has exactly one vector each for `Noise_IK_25519_AESGCM_SHA256`
+   and `Noise_IKpsk2_25519_AESGCM_SHA256`. Both match byte for byte, both roles,
+   handshake hash and four transport messages
+   (`test/sync_channel/SyncNoiseTest.cpp`). snow's and noise-c's vector files have
+   no IKpsk2 over AESGCM/SHA256 (checked 2026-11-28).
+2. **A second implementation, live.** `scripts/sync_channel_phone.py` pairs and
+   syncs against the device's own `Channel` using Python `noiseprotocol` 0.3.1
+   (MIT). Five scenarios, all pass.
+3. **A mutant.** Dropping the psk-mode `MixKey(e)` -- the one line that makes
+   IKpsk2 differ from IK at message 1 -- fails the IKpsk2 vector and one
+   property test.
+
+### Decisions step 2 had to make
+
+1. **The pairing is stored on the first sealed frame, not on message 1.** In
+   IKpsk2 the psk enters at message 2, so a valid message 1 proves nothing about
+   the QR. The first transport message from the phone is the first thing keyed by
+   the psk. The phone sends one inner byte, `0x30 PAIRED`; the device stores the
+   key, answers `OK paired` sealed, and **closes the session** -- a sync is a
+   separate `OPEN`, so pairing never leaves a transfer-capable session behind
+   (three acts stay three).
+2. **The code is spent by the first PAIR frame, malformed or not.** Otherwise a
+   stranger could probe for free. It lives `kCodeLifetimeMs` = 90 s (a judgment;
+   revisit after the first pairing on a real phone), dies when the screen closes,
+   and `issueCode()` always draws a new secret.
+3. **A frame that does not open ends the session.** A forgery, a replay, a
+   desynchronised counter: on one ordered link with write-with-response there is
+   no benign cause.
+4. **`not paired` comes before `wallet locked`** in the receiver's ladder, so a
+   stranger cannot learn whether the wallet is open.
+5. **Four phones per device.** Full means no code is issued at all -- a code
+   that can only end in "table full" is a secret on the panel for nothing.
+6. **Forgetting.** On the pairing screen, LEFT twice forgets every phone, on the
+   device alone. `KeyStore::forgetWrap()` forgets the table and the static key
+   (invariant 5). Nothing calls `forgetWrap()` yet; T-2099 is the forget-the-wallet
+   flow that will.
+7. **When the phone cannot scan: refuse, plainly.** Phase 1 needs a camera. No
+   J-PAKE fallback is built, for the arithmetic in "Phase 1 is the QR, not a typed
+   PIN": a short typed code needs a PAKE, and the PAKE's phone half is an
+   untested interop. If the field shows glare or a refused camera permission to be
+   a real problem, the fallback is a later phase with its own plan. The app must
+   say "pairing needs the camera" rather than offer a typed code that would be
+   offline-guessable.
+8. **Status lines grew to 128 bytes** (`BlePositionServer`, `kPendingStatusBytes`):
+   a sealed line is `NXS ` plus base64 of up to 79 bytes, 112 characters.
+   +128 B DRAM, two parking slots.
+
+### What is wired and what is not
+
+**Wired, 2026-11-28 (maintainer's call that day: the wallet screen brings BLE
+up, so a laptop can deliver documents before the phone half exists).**
+
+- **`WalletSyncLink`** (`src/activities/wallet/WalletSyncLink.cpp`) owns the BLE
+  server while the **unlocked** wallet list is up. Every frame goes through
+  `Channel::onFrame` first; a frame that opens inside a session reaches a
+  `MapTransferReceiver` attached with `attachSealed()`, and every status line
+  the receiver writes goes back through `Channel::sealLine()`, never plain.
+  The pairing screen uses the same link, so a PAIR frame reaches the Channel
+  that drew the code.
+- **Plain frames on the wallet screen**: `ERR sealed frames only`. Tiles have
+  their own screens.
+- **A viewer or code screen on top**: `ERR wallet busy`, so nothing rewrites the
+  list under a document being read.
+- **The map and tile sync**: the receiver is attached plain (`attach()`),
+  `sealedSession` is false, and a wallet file is `ERR not paired`. Tiles and
+  other files are unchanged.
+- **The idle lock** is held off by a transfer in flight
+  (`WalletSyncLink::service()` touches the session), on every screen that calls
+  `service()`.
+- **Not wired: the explicit accept.** T-2097 rule 1 asks the rider to accept a
+  transfer on the wallet screen. Until T-2097 builds that act, a paired peer may
+  push while the unlocked list or the pairing screen is up.
+- **The laptop is a phone.** `tools/blepush.py --pair` and `--wallet-tree` in
+  the parent repo speak this channel (`tools/syncchannel.py`, Python
+  `noiseprotocol`). The Android app does not yet (T-174), so **the current app
+  cannot push documents on this branch**.
+
+### Found on the board: the first code was too dense
+
+The first build drew `EXPLORINK-PAIR:1:` plus 128 hex characters, 145 in all,
+through `QrUtils::drawQrCode()`, whose length ladder jumps from version 4 to
+version 10 at 115 characters: 57x57 modules, edge to edge on the panel. It
+scanned, and the maintainer judged it too big and too busy (2026-11-28, X3).
+Two causes, both ours: hex spends 5.5 bits of QR on 4 bits of key, and the
+ladder overshoots. Now Base45 (RFC 9285), a short prefix, the version taken
+from ISO/IEC 18004's level-M capacity table (`qrVersionForAlphanumericM`), and
+modules capped at 8 px (`WalletPairActivity.cpp`): version 5, 37x37, about 300
+px square. Nothing was taken out of the payload.
+
+**A table and not a try-and-see loop**, because the QR library does not refuse
+an overflow: `qrcode_initBytes()` computes its padding unsigned and draws a
+corrupt code with no error (`QRCode/src/qrcode.c`).
+
+### Found on the board: AES-GCM refuses NULL even at length 0
+
+The first pairing on an X3 failed `ERR handshake`, every time, after about 1.4 s
+-- the whole handshake's worth of X25519, so message 1 had opened and message 2
+failed. Cause: ESP-IDF's hardware GCM returns `MBEDTLS_ERR_GCM_BAD_INPUT` when
+`input` is NULL **before** it looks at the length
+(`components/mbedtls/port/aes/esp_aes_gcm.c`, `esp_aes_gcm_update`), and message
+2 carries an empty payload, so `SyncNoise.h` handed it NULL. OpenSSL accepts
+NULL at length 0, so the host passed, and `CMD:SYNCSELFTEST` passed too because
+the published vector's message 2 is not empty.
+
+Fixed in `CipherState::encryptWithAd` (a one-byte dummy for an empty payload),
+and **the host binding now refuses NULL the same way** (`SyncCryptoHost.h`) --
+which failed 21 host tests before the fix. The lesson is the binding, not the
+line: a host primitive more permissive than the device's hides a class of bug.
+
+### On the boards, 2026-11-28
+
+X3 (`env:default`, C3) and `t5s3pro-b` (`env:t5s3pro`, S3), branch
+`t2098-device-half`. Archived in the parent repo,
+`docs/firmware-builds/2026-11-28-*-t2098-*`. The laptop played the phone with
+`tools/blepush.py` over BlueZ.
+
+| | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| `CMD:SYNCSELFTEST` (IK vector through mbedtls) | `OK`, 695-700 ms, heap dip 2.3 KB, four runs | not built in (`ENABLE_WALLET_TEST_CMDS` is C3-only) |
+| Device half of a real handshake, BLE up (`[WALLETLINK]` log) | 1.37-1.39 s | 1.68 s |
+| Heap with the wallet link up | 45 KB free, 41 KB largest block | 109 KB free, 65 KB largest block |
+| Pairing from the QR (`--pair-image`) | `OK paired`; survived a reboot (NVS) | `OK paired` |
+| Sealed wallet tree (`--wallet-tree`) | 3 assets + manifest, 849 KB, every CRC confirmed, 7.3 KB/s at MTU 256 | 3 assets + manifest, 912 KB, 10.6-11.0 KB/s at MTU 517 |
+| The document opens and draws afterwards | yes | yes |
+| Plain push on the wallet screen | `ERR sealed frames only` | -- |
+| Sealed push with a document open | `ERR wallet busy` | -- |
+| Wallet file pushed on the map | `ERR not paired`; a plain file on the map still lands | -- |
+| Pairing code drawn | version 5, 37x37, 296 px, decodes | same |
+
+**The sealed path is faster than the plain one was**: 7.3 KB/s on the X3
+against the 2.6-3.9 KB/s measured for plain pushes over BlueZ
+(`docs/ble-map-transfer-protocol.md` in the parent repo). Not explained, and
+not the channel's doing in any obvious way; the wallet screen requests no
+relaxed connection parameters while a transfer runs. **[open]** -- compare on
+one board, one MTU, plain against sealed.
+
+The handshake costs about twice the self-test on a C3 (1.38 s against 0.70 s).
+The self-test runs right after a `CMD:`, which lifts the CPU out of power
+saving; the handshake runs on the NimBLE host task with BLE up. Not measured
+further.
+
+### What is still open
+
+- **The phone.** T-174. Until then the laptop is the only sender, and the
+  current app's wallet push is refused.
+- **The explicit accept** (T-2097).
+- **A sniff.** "Nothing readable on the air" is shown by the host (every byte
+  after message 1 is AEAD) and by the device opening only what the tag allows,
+  not by a capture. No BLE sniffer on the desk.
+- **Scanning with a real phone camera off the glass.** The code was decoded
+  from the framebuffer (`CMD:SCREENSHOT`) by `zxing-cpp`, which proves the
+  drawing, not glare or distance.
+
+### Running it
+
+```
+cmake -S test -B test/build && cmake --build test/build --target SyncChannelTest sync_channel_host
+test/build/sync_channel/SyncChannelTest
+pip install noiseprotocol
+python3 scripts/sync_channel_phone.py test/build/sync_channel/sync_channel_host
+```
+
+On a board (parent repo, the board unlocked and on Wallet > Pair a phone):
+
+```
+python3 tools/blepush.py --pair-image <screenshot.bmp> --address <board>   # or --pair '<QR text>'
+python3 tools/blepush.py --wallet-tree <walletgen --out dir> --address <board>
+```

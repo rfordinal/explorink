@@ -1,0 +1,48 @@
+#pragma once
+
+#include <cstdint>
+
+#include "activities/Activity.h"
+
+class WalletSyncLink;
+
+// Pairing a phone with this device's wallet: the QR code (T-2098, step 2).
+//
+// The first of the three acts in docs/sync-channel.md ("Three acts, and they stay
+// three"): pairing a phone, opening the gate, accepting a transfer. This screen
+// is behind the gate already (it opens from the wallet list), and pairing here
+// unlocks nothing and accepts nothing -- it only teaches the device one phone's
+// public key.
+//
+// ## The channel is the wallet list's
+//
+// WalletActivity owns the BLE link (WalletSyncLink) and keeps it up while this
+// screen covers it, so a PAIR frame sent while the code is on the panel reaches
+// the same Channel that issued it. `link` is nullptr when BLE did not come up,
+// and the screen says pairing is unavailable.
+//
+// ## Buttons
+//
+//   CONFIRM   a new code (always a new secret -- a code is never shown twice)
+//   LEFT      forget every paired phone; a second press confirms
+//   BACK      back to the wallet list; the code dies with the screen
+class WalletPairActivity final : public Activity {
+ public:
+  WalletPairActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, WalletSyncLink* link);
+
+  void onEnter() override;
+  void onExit() override;
+  void loop() override;
+
+ private:
+  void issue();
+  void renderScreen(HalDisplay::RefreshMode mode);
+
+  WalletSyncLink* link_;
+  // The count when the screen last drew, so a pairing that lands while the
+  // code is up repaints with the new number.
+  uint8_t shownPaired_ = 0;
+  // What the panel shows now, so loop() repaints only when the code dies.
+  bool showingCode_ = false;
+  bool forgetArmed_ = false;
+};
