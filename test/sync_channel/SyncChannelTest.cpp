@@ -45,6 +45,20 @@ std::vector<uint8_t> unb64(const std::string& s) {
   return out;
 }
 
+// RFC 9285 decode, for the phone. The device only encodes.
+std::vector<uint8_t> unb45(const std::string& s) {
+  static const std::string kAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+  std::vector<uint8_t> out;
+  for (size_t i = 0; i < s.size(); i += 3) {
+    const size_t take = std::min<size_t>(3, s.size() - i);
+    uint32_t n = 0;
+    for (size_t k = take; k-- > 0;) n = n * 45 + static_cast<uint32_t>(kAlphabet.find(s[i + k]));
+    if (take == 3) out.push_back(static_cast<uint8_t>(n >> 8));
+    out.push_back(static_cast<uint8_t>(n & 0xFF));
+  }
+  return out;
+}
+
 std::vector<uint8_t> fromHex(const std::string& s) {
   std::vector<uint8_t> out;
   for (size_t i = 0; i + 1 < s.size(); i += 2)
@@ -81,11 +95,11 @@ struct Phone {
 
   bool scan(const std::string& qr) {
     const std::string prefix = kQrPrefix;
-    if (qr.rfind(prefix, 0) != 0 || qr.size() != prefix.size() + 128) return false;
-    auto pubBytes = fromHex(qr.substr(prefix.size(), 64));
-    auto pskBytes = fromHex(qr.substr(prefix.size() + 64, 64));
-    memcpy(devicePub, pubBytes.data(), 32);
-    memcpy(psk, pskBytes.data(), 32);
+    if (qr.rfind(prefix, 0) != 0 || qr.size() != kQrTextLen) return false;
+    auto raw = unb45(qr.substr(prefix.size()));
+    if (raw.size() != 64) return false;
+    memcpy(devicePub, raw.data(), 32);
+    memcpy(psk, raw.data() + 32, 32);
     return true;
   }
 
@@ -236,8 +250,9 @@ TEST(SyncChannelPairing, EveryCodeIsANewSecret) {
   const std::string a = r.qr();
   ASSERT_TRUE(r.ch.issueCode(r.now));
   const std::string b = r.qr();
-  EXPECT_EQ(a.substr(0, sizeof(kQrPrefix) - 1 + 64), b.substr(0, sizeof(kQrPrefix) - 1 + 64));  // same device key
-  EXPECT_NE(a, b);                                                                              // different psk
+  // 32 bytes of key are the first 48 Base45 characters: same device key...
+  EXPECT_EQ(a.substr(0, sizeof(kQrPrefix) - 1 + 48), b.substr(0, sizeof(kQrPrefix) - 1 + 48));
+  EXPECT_NE(a, b);  // different psk
 }
 
 // A stranger who reads the device's public key (it is not secret) but not the
@@ -477,6 +492,29 @@ TEST(SyncChannelFormat, Base64Rfc4648Vectors) {
     ASSERT_TRUE(base64Encode(reinterpret_cast<const uint8_t*>(in[i]), strlen(in[i]), buf, sizeof(buf)));
     EXPECT_STREQ(buf, out[i]);
   }
+}
+
+TEST(SyncChannelFormat, Base45Rfc9285Vectors) {
+  const struct {
+    const char* in;
+    const char* out;
+  } v[] = {{"AB", "BB8"}, {"Hello!!", "%69 VD92EX0"}, {"base-45", "UJCLQE7W581"}, {"ietf!", "QED8WEX0"}};
+  for (const auto& t : v) {
+    char buf[32];
+    base45Encode(reinterpret_cast<const uint8_t*>(t.in), strlen(t.in), buf);
+    EXPECT_STREQ(buf, t.out);
+    EXPECT_EQ(unb45(t.out), std::vector<uint8_t>(t.in, t.in + strlen(t.in)));
+  }
+}
+
+// The size the pairing code draws at. Version 5 is 37x37 modules; the hex code
+// before it drew version 10, 57x57 (docs/sync-channel.md).
+TEST(SyncChannelFormat, PairingCodeIsVersionFiveAtLevelM) {
+  EXPECT_EQ(kQrTextLen, 107u);
+  EXPECT_EQ(qrVersionForAlphanumericM(kQrTextLen), 5);
+  EXPECT_EQ(qrVersionForAlphanumericM(90), 4);
+  EXPECT_EQ(qrVersionForAlphanumericM(91), 5);
+  EXPECT_EQ(qrVersionForAlphanumericM(312), 0);
 }
 
 }  // namespace

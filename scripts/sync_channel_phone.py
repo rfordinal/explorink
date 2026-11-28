@@ -30,11 +30,21 @@ except ImportError:
     sys.exit("needs `pip install noiseprotocol`")
 
 PROLOGUE = b"explorink-sync/1"
-QR_PREFIX = "EXPLORINK-PAIR:1:"
+QR_PREFIX = "EXPLORINK1:"
+B45 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
 OP_PAIR, OP_OPEN, OP_SEALED, INNER_PAIRED = 0x10, 0x11, 0x12, 0x30
 VERSION = 1
 # A begin frame for a tile: opcode, u32 total, u32 crc, u8 pathLen, path.
 BEGIN = bytes([0x01, 5, 0, 0, 0, 1, 2, 3, 4, 3]) + b"a/b"
+
+
+def b45decode(text):
+    """RFC 9285, the QR's encoding (SyncChannel.h, "The QR payload")."""
+    out = bytearray()
+    for i in range(0, len(text), 3):
+        n = sum(B45.index(c) * 45 ** k for k, c in enumerate(text[i:i + 3]))
+        out += bytes([n >> 8, n & 0xFF]) if len(text[i:i + 3]) == 3 else bytes([n])
+    return bytes(out)
 
 
 class Device:
@@ -65,8 +75,8 @@ class Phone:
         self.priv = os.urandom(32)
 
     def scan(self, qr):
-        assert qr.startswith(QR_PREFIX) and len(qr) == len(QR_PREFIX) + 128, qr
-        body = bytes.fromhex(qr[len(QR_PREFIX):])
+        assert qr.startswith(QR_PREFIX) and len(qr) == len(QR_PREFIX) + 96, qr
+        body = b45decode(qr[len(QR_PREFIX):])
         self.device_pub, self.psk = body[:32], body[32:]
 
     def hello(self, pairing):

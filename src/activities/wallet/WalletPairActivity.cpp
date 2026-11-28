@@ -4,6 +4,7 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <qrcode.h>  // ECC_MEDIUM
 
 #include <cstdio>
 #include <string>
@@ -117,17 +118,23 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   } else if (showingCode_ && link_->qrText(millis(), qr, sizeof(qr))) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_SCAN), true, EpdFontFamily::BOLD);
     y += lineHeight + metrics.verticalSpacing;
-    // As large as the width allows and no larger than the space above the
-    // hints: a phone camera at arm's length reads a big code first time, and
-    // e-ink glare costs contrast that module size buys back.
+    // Version and level from the payload's real size (SyncChannel.h,
+    // qrVersionForAlphanumericM): 107 characters is version 5 at level M, 37x37
+    // modules. Modules capped at kModulePx so the code reads as a small, plain
+    // square rather than filling the panel -- the first version drew 57x57
+    // modules edge to edge and looked too dense to the maintainer (2026-11-28).
+    // A 4-module quiet zone of white comes from the margin around it.
+    constexpr int kModulePx = 8;
+    const uint8_t version = syncchannel::qrVersionForAlphanumericM(syncchannel::kQrTextLen);
+    const int modules = 4 * version + 17;
     const int bottom = pageHeight - metrics.buttonHintsHeight - metrics.verticalSpacing * 2 - lineHeight * 2;
-    int side = pageWidth - metrics.contentSidePadding * 2;
+    int side = modules * kModulePx;
+    if (side > pageWidth - metrics.contentSidePadding * 2) side = pageWidth - metrics.contentSidePadding * 2;
     if (side > bottom - y) side = bottom - y;
-    // QrUtils takes a std::string, so the secret makes one heap copy that is
-    // freed unwiped. Accepted: the same secret sits in the framebuffer for the
-    // code's whole life anyway, and the framebuffer is what CMD:SCREENSHOT
-    // reads. Wiping the stack copy is still free.
-    QrUtils::drawQrCode(renderer, Rect((pageWidth - side) / 2, y, side, side), std::string(qr));
+    if (version == 0 || !QrUtils::drawQrCodeAt(renderer, Rect((pageWidth - side) / 2, y, side, side), qr, version,
+                                               ECC_MEDIUM, kModulePx)) {
+      LOG_ERR(kLogTag, "pairing code did not draw (version %u)", static_cast<unsigned>(version));
+    }
     syncnoise::wipe(qr, sizeof(qr));
     y += side + metrics.verticalSpacing;
     snprintf(line, sizeof(line), tr(STR_SYNC_PAIR_ONCE), static_cast<int>(syncchannel::kCodeLifetimeMs / 1000));

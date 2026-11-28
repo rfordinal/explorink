@@ -166,9 +166,9 @@ Each sync gets two fresh ephemerals, so:
 
 1. On the wallet screen the rider chooses "pair a phone". The device makes a
    random 32-byte secret, keeps it in RAM only, and draws a QR code holding:
-   format version, the device's static public key (32 bytes), the secret.
-   About 70 bytes, well inside one QR. The device already draws QR codes
-   (`src/util/QrUtils.h`, `drawQrCode()`).
+   `EXPLORINK1:` (the format version) and Base45 of the device's static public
+   key (32 bytes) and the secret (32 bytes): 107 characters, a version 5 code at
+   error correction M, 37x37 modules (`SyncChannel.h`, "The QR payload").
 2. The phone scans it. The app already decodes QR with zxing
    (`android`, `wallet/CodeReader.kt`); a still from the system camera intent is
    enough, no camera library added.
@@ -479,6 +479,22 @@ up, so a laptop can deliver documents before the phone half exists).**
   the parent repo speak this channel (`tools/syncchannel.py`, Python
   `noiseprotocol`). The Android app does not yet (T-174), so **the current app
   cannot push documents on this branch**.
+
+### Found on the board: the first code was too dense
+
+The first build drew `EXPLORINK-PAIR:1:` plus 128 hex characters, 145 in all,
+through `QrUtils::drawQrCode()`, whose length ladder jumps from version 4 to
+version 10 at 115 characters: 57x57 modules, edge to edge on the panel. It
+scanned, and the maintainer judged it too big and too busy (2026-11-28, X3).
+Two causes, both ours: hex spends 5.5 bits of QR on 4 bits of key, and the
+ladder overshoots. Now Base45 (RFC 9285), a short prefix, the version taken
+from ISO/IEC 18004's level-M capacity table (`qrVersionForAlphanumericM`), and
+modules capped at 8 px (`WalletPairActivity.cpp`): version 5, 37x37, about 300
+px square. Nothing was taken out of the payload.
+
+**A table and not a try-and-see loop**, because the QR library does not refuse
+an overflow: `qrcode_initBytes()` computes its padding unsigned and draws a
+corrupt code with no error (`QRCode/src/qrcode.c`).
 
 ### Found on the board: AES-GCM refuses NULL even at length 0
 

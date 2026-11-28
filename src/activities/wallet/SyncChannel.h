@@ -100,9 +100,11 @@ inline constexpr uint32_t kCodeLifetimeMs = 90u * 1000u;
 // table is 4 x 32 bytes of NVS. Full means the rider forgets one first.
 inline constexpr size_t kMaxPhones = 4;
 
-// The largest BLE write the device can take: ATT_MTU 517 minus 3. A SEALED frame
-// larger than this is not a frame we sent.
-inline constexpr size_t kMaxFrameLen = 514;
+// The largest BLE write the device can take: NimBLE caps a characteristic's
+// value at BLE_ATT_ATTR_MAX_LEN = 512 (NimBLE-Arduino src/NimBLEAttValue.h),
+// below the 514 an ATT MTU of 517 would allow. A sender that fills the MTU
+// gets "Invalid Attribute Value Length" from the stack, before this code runs.
+inline constexpr size_t kMaxFrameLen = 512;
 inline constexpr size_t kMaxInnerLen = kMaxFrameLen - 1 - syncnoise::kTagLen;
 
 // A status line from the receiver is at most this long, without its newline
@@ -200,31 +202,72 @@ struct PairedPhones {
 
 // --- The QR payload ------------------------------------------------------------
 //
-// `EXPLORINK-PAIR:1:<64 hex: device static public key><64 hex: psk>`, hex in
-// upper case so the whole string stays inside QR's alphanumeric mode (0-9, A-Z,
-// and ` $%*+-./:`), which packs 5.5 bits a character instead of 8. 145
-// characters. The version is in the clear so a phone of another vintage can say
-// "update the app" instead of failing a handshake.
+// `EXPLORINK1:` then Base45 (RFC 9285) of 64 bytes: the device's static public
+// key, then the one-time psk. 107 characters, all inside QR's alphanumeric set
+// (0-9, A-Z and ` $%*+-./:`), which packs 5.5 bits a character instead of 8.
+//
+// **Why Base45 and not hex.** The first version was hex behind a longer prefix,
+// 145 characters, and with the old QrUtils version ladder it drew a version 10
+// code: 57x57 modules, too dense to read comfortably off the panel (maintainer,
+// 2026-11-28, looking at an X3). Hex spends 5.5 bits of QR on every 4 bits of
+// key; Base45 spends 16.5 on every 16. It is the encoding the EU COVID
+// certificate used for exactly this reason. Nothing is shortened: the full key
+// and the full 256-bit secret are still in the code, so the "needs no PAKE"
+// argument in docs/sync-channel.md stands.
+//
+// The prefix carries the version in the clear, so a phone of another vintage can
+// say "update the app" instead of failing a handshake.
 
-inline constexpr char kQrPrefix[] = "EXPLORINK-PAIR:1:";
-inline constexpr size_t kQrTextLen = sizeof(kQrPrefix) - 1 + 128;
+inline constexpr char kQrPrefix[] = "EXPLORINK1:";
+inline constexpr size_t kQrPayloadBytes = syncnoise::kDhLen + syncnoise::kKeyLen;
+inline constexpr size_t kQrTextLen = sizeof(kQrPrefix) - 1 + (kQrPayloadBytes / 2) * 3 + (kQrPayloadBytes % 2) * 2;
+
+// RFC 9285: every two bytes as three characters, a trailing byte as two.
+inline size_t base45Encode(const uint8_t* in, size_t len, char* out) {
+  static constexpr char kAlphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+  size_t o = 0;
+  for (size_t i = 0; i + 1 < len; i += 2) {
+    uint32_t n = static_cast<uint32_t>(in[i]) * 256u + in[i + 1];
+    out[o++] = kAlphabet[n % 45];
+    n /= 45;
+    out[o++] = kAlphabet[n % 45];
+    out[o++] = kAlphabet[n / 45];
+  }
+  if (len % 2 != 0) {
+    const uint32_t n = in[len - 1];
+    out[o++] = kAlphabet[n % 45];
+    out[o++] = kAlphabet[n / 45];
+  }
+  out[o] = '\0';
+  return o;
+}
 
 inline bool buildQrText(const uint8_t devicePub[syncnoise::kDhLen], const uint8_t psk[syncnoise::kKeyLen], char* out,
                         size_t cap) {
-  static constexpr char kHex[] = "0123456789ABCDEF";
   if (cap < kQrTextLen + 1) return false;
-  size_t o = 0;
-  for (size_t i = 0; kQrPrefix[i] != '\0'; ++i) out[o++] = kQrPrefix[i];
-  for (size_t i = 0; i < syncnoise::kDhLen; ++i) {
-    out[o++] = kHex[devicePub[i] >> 4];
-    out[o++] = kHex[devicePub[i] & 15];
-  }
-  for (size_t i = 0; i < syncnoise::kKeyLen; ++i) {
-    out[o++] = kHex[psk[i] >> 4];
-    out[o++] = kHex[psk[i] & 15];
-  }
-  out[o] = '\0';
+  uint8_t raw[kQrPayloadBytes];
+  std::memcpy(raw, devicePub, syncnoise::kDhLen);
+  std::memcpy(raw + syncnoise::kDhLen, psk, syncnoise::kKeyLen);
+  const size_t p = sizeof(kQrPrefix) - 1;
+  std::memcpy(out, kQrPrefix, p);
+  base45Encode(raw, sizeof(raw), out + p);
+  syncnoise::wipe(raw, sizeof(raw));
   return true;
+}
+
+// The smallest QR version (1..10) whose alphanumeric capacity at error
+// correction level M holds `len` characters, or 0 when none does. ISO/IEC
+// 18004 table 7, level M. A table, not a try-and-see loop, because the QR
+// library does not refuse an overflow: qrcode_initBytes() computes its padding
+// unsigned and draws a corrupt code without an error (.pio libdeps QRCode,
+// src/qrcode.c, qrcode_initBytes). Level M rather than L: e-ink under sun loses
+// contrast, and M recovers 15 % of the code where L recovers 7 %.
+inline uint8_t qrVersionForAlphanumericM(size_t len) {
+  static constexpr uint16_t kCapacity[] = {20, 38, 61, 90, 122, 154, 178, 221, 262, 311};
+  for (uint8_t v = 0; v < sizeof(kCapacity) / sizeof(kCapacity[0]); ++v) {
+    if (len <= kCapacity[v]) return static_cast<uint8_t>(v + 1);
+  }
+  return 0;
 }
 
 // --- The channel ---------------------------------------------------------------
