@@ -461,7 +461,7 @@ up, so a laptop can deliver documents before the phone half exists).**
   `MapTransferReceiver` attached with `attachSealed()`, and every status line
   the receiver writes goes back through `Channel::sealLine()`, never plain.
   The pairing screen uses the same link, so a PAIR frame reaches the Channel
-  that drew the code.
+  that drew the code. It takes no transfer: opening it closes the accept.
 - **Plain frames on the wallet screen**: `ERR sealed frames only`. Tiles have
   their own screens.
 - **A viewer or code screen on top**: `ERR wallet busy`, so nothing rewrites the
@@ -472,13 +472,55 @@ up, so a laptop can deliver documents before the phone half exists).**
 - **The idle lock** is held off by a transfer in flight
   (`WalletSyncLink::service()` touches the session), on every screen that calls
   `service()`.
-- **Not wired: the explicit accept.** T-2097 rule 1 asks the rider to accept a
-  transfer on the wallet screen. Until T-2097 builds that act, a paired peer may
-  push while the unlocked list or the pairing screen is up.
+- **The explicit accept (T-2097).** See the next section.
 - **The laptop is a phone.** `tools/blepush.py --pair` and `--wallet-tree` in
   the parent repo speak this channel (`tools/syncchannel.py`, Python
   `noiseprotocol`). The Android app does not yet (T-174), so **the current app
   cannot push documents on this branch**.
+
+### The explicit accept (T-2097)
+
+Act 3 of the three. A paired phone on an unlocked wallet still gets no sync
+until the rider selects **Receive documents** on the wallet list. Rules in
+`src/activities/wallet/WalletAcceptDecide.h`, host-tested in
+`test/wallet/WalletAcceptTest.cpp`, wired in `WalletSyncLink.cpp`.
+
+- **Off at start.** Every visit to the wallet list begins closed.
+- **What is gated is OPEN**, the sync handshake. No session, no transfer frame.
+  An OPEN with the accept closed answers `ERR not accepted`, plain. It is not
+  `ERR wallet busy`: a sender must tell "ask the rider" from "the rider is
+  reading something, wait". With a document or a code screen on top, `busy`
+  wins, because the rider cannot see the row from there.
+- **PAIR needs no accept.** Pairing is its own act, and the channel already
+  refuses a PAIR with no live code on the panel.
+- **Closes on its own** when the sync it admitted ends -- the BLE link that
+  carried that OPEN disconnects. One accept, one sync. A link that connected
+  and opened nothing (a scan, a pairing) leaves it open.
+- **Also closes** when a document, a code or the pairing screen covers the
+  list, when the rider selects the row again, and with the screen. Closing ends
+  a sync session already running (`closeAccept()`), so the next sealed frame
+  reads `ERR no session`. The receiver drops its `.part` when the phone then
+  disconnects, the same as any cut link. At most one frame already opened on
+  the host task can land after the close: the inner frame is handed to the
+  receiver after the channel lock is released.
+- **No timer of its own.** An accept nobody uses ends with the wallet's idle
+  lock (120 s), which leaves the screen and takes the link down. A transfer in
+  flight holds that lock off (`WalletSyncLink::service()`), so the accept
+  cannot expire under a transfer. A second timer would be a second thing that
+  could.
+- **The window is as long as the sync.** At the rates measured below, a 912 KB tree is about 85 s on the
+  S3 and an 849 KB one about 2 minutes on the C3 (section "On the boards"). Do not sell the
+  accept as a narrow window: it is consent, not a defence. Anyone holding a
+  paired phone's key can push for as long as the rider leaves it open.
+- **The row says which state it is in**: "Off. Select: allow one sync",
+  "Receiving now, until the sync ends", "Pair a phone first" (no phone paired,
+  Select does nothing), or "Bluetooth did not start". The panel repaints when
+  the sync closes the accept, so an "on" row never outlives it.
+
+**Row order on the list**: the documents, then **Receive documents**, then
+**Pair a phone**. A `CMD:GOTO_WALLET` item index still names the same document.
+A `press.py` recipe that reached Pair a phone by counting rows needs one more
+`down` than it did before T-2097.
 
 ### Found on the board: the first code was too dense
 
@@ -548,7 +590,8 @@ further.
 
 - **The phone.** T-174. Until then the laptop is the only sender, and the
   current app's wallet push is refused.
-- **The explicit accept** (T-2097).
+- **The explicit accept** (T-2097): built, see its section; on a board only
+  once that section's table says so.
 - **A sniff.** "Nothing readable on the air" is shown by the host (every byte
   after message 1 is AEAD) and by the device opening only what the tag allows,
   not by a capture. No BLE sniffer on the desk.
@@ -565,9 +608,16 @@ pip install noiseprotocol
 python3 scripts/sync_channel_phone.py test/build/sync_channel/sync_channel_host
 ```
 
-On a board (parent repo, the board unlocked and on Wallet > Pair a phone):
+On a board (parent repo). Pairing, the board unlocked and on Wallet > Pair a
+phone:
 
 ```
 python3 tools/blepush.py --pair-image <screenshot.bmp> --address <board>   # or --pair '<QR text>'
+```
+
+Then back to the list, select **Receive documents** (the row says "Receiving
+now"), and push. Without that step the push stops at `ERR not accepted`:
+
+```
 python3 tools/blepush.py --wallet-tree <walletgen --out dir> --address <board>
 ```

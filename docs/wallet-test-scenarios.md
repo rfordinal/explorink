@@ -194,6 +194,10 @@ Pairing and sealed transfer. The decision and the wire format are
 `scripts/sync_channel_phone.py` (an independent Noise implementation). On a
 board the laptop is the phone: `tools/blepush.py --pair-image` / `--pair`,
 then `--sealed` or `--wallet-tree`, from the parent repo.
+**Every push needs the accept open first** (T-2097): back on the list, select
+**Receive documents**. It closes when the push disconnects, so a second push is
+a second Select. The row sits between the last document and Pair a phone.
+`WalletAcceptTest` covers the rules on the host.
 
 | # | Scenario | Expected | Why it is here |
 |---|---|---|---|
@@ -201,12 +205,17 @@ then `--sealed` or `--wallet-tree`, from the parent repo.
 | W46 | Wallet > Pair a phone, scan the code, `--pair` | `OK paired`, the row says one more phone, and it survives a reboot | The rung. NVS `cpsync` |
 | W47 | `--pair` with a code taken before **New code** was pressed | `ERR no pairing code` | One attempt per code; a new code is a new secret |
 | W48 | Wait 90 s on the pairing screen, then `--pair` | The QR leaves the panel; `ERR no pairing code` | The code dies on the clock |
-| W49 | `--wallet-tree` from a paired laptop, wallet list up | Every file `OK <bytes> <crc32>`, the list reloads, the document opens | The rung for transfers |
+| W49 | `--wallet-tree` from a paired laptop, wallet list up, accept open | Every file `OK <bytes> <crc32>`, the list reloads, the document opens | The rung for transfers |
 | W50 | The same push from a laptop that never paired (move `~/.config/explorink/sync-channel.json` aside) | `blepush: not paired with this device`, or `ERR not paired` with a fresh key | A stranger gets no session |
 | W51 | A plain `blepush.py` of a wallet asset on the wallet screen | `ERR sealed frames only` | No unsealed path to the wallet |
 | W52 | A sealed push while a document is open | `ERR wallet busy` | Nothing rewrites the list under a document being read |
 | W53 | A plain wallet asset pushed on the map | `ERR not paired`; a plain non-wallet file on the map still lands | T-2097 rule 1 for the map; tiles untouched |
-| W54 | A push of more than 120 s with the **pairing** screen on top | Completes; the wallet is still unlocked afterwards | **Regression.** A 585 KB push died with the key there before `service()` touched the session |
+| W54 | A push of more than 120 s, accept open, no button pressed during it | Completes; the wallet is still unlocked afterwards, and the accept is closed | **Regression.** A 585 KB push died with the key on the pairing screen before `service()` touched the session. Since T-2097 the pairing screen takes no push, so the case moved to the list |
+| W55 | Accept closed (fresh visit to the list), `--wallet-tree` | `ERR not accepted`, nothing on the card changes | T-2097: unlocking is not accepting |
+| W56 | Select **Receive documents**, then `--wallet-tree` | Row reads "Receiving now"; every file `OK` | The accept is a deliberate act and it works |
+| W57 | Right after W56, the same push again, no Select | `ERR not accepted`; the row reads "Off" again without a button press | It closes on its own when the sync it admitted ends |
+| W58 | Accept open, open a document, push | `ERR wallet busy`; after BACK the row reads "Off" | Busy outranks not-accepted, and covering the list closes the accept |
+| W59 | Accept open, select the row again, push | Row reads "Off"; `ERR not accepted` | The rider can take the yes back |
 
 ## D. Reading (T-2094 and earlier)
 
