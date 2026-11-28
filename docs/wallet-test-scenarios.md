@@ -376,6 +376,30 @@ boards" and the two "Found on the board" sections.
 | W54 | failed on the build before the fix (the reason it exists) | passed: last press at 206 s, push done at 318 s, still unlocked at 329 s |
 | W47, W48, W50 | not run on a board; host-tested (`SyncChannelTest`) | not run |
 
+### T-2097 on both chip families, 2026-11-28
+
+X3 (`env:default`, C3) and `t5s3pro-b` (`env:t5s3pro`, S3), branch
+`t2097-accept`, both verified booting `app0` by `tools/flash.py`. The X3 was
+opened by `CMD:WALLETUNLOCK`, the S3 by its pattern walked with `CMD:BUTTON`.
+Every row read off both the `blepush.py` reply and the `[WALLETLINK]` log, and
+the row state off a screenshot of the panel.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W55 | `ERR not accepted`; row "Off" | same |
+| W56 | row "Receiving now"; 3 assets + manifest, 849 KB, 7.2-7.4 KB/s, every CRC `OK`; the new page opened afterwards | row "Receiving now"; 912 KB, 10.7-11.0 KB/s, every CRC `OK` |
+| W57 | log `accept closed: the sync it admitted ended`, row "Off" with no press; the next push `ERR not accepted` | same |
+| W58 | log `accept closed: a screen covers the list`; push `ERR wallet busy`; row "Off" after BACK | same |
+| W59 | `accept open`, then `accept closed: the rider closed it`; push `ERR not accepted` | same |
+| W54 | push ended about 143 s after the last press; `WALLETSTATUS unlocked=1` afterwards | push ended 120.5 s after the last press, list still up -- past the limit, but only just |
+
+**The laptop's USB hub dropped mid-push, twice.** Both times the whole
+external hub re-enumerated with every board on it (kernel `usb 3-1: USB
+disconnect`), and a serial capture died with `device reports readiness to read
+but returned no data`. The boards did not reset (uptime continued) and the
+pushes finished. Host side, cause not found; a capture across a long push
+needs to survive a port that vanishes.
+
 ## What no scenario here reaches
 
 Say so in a report rather than implying coverage:
