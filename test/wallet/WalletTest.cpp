@@ -3034,3 +3034,60 @@ TEST(WalletGreyCapture, AnEncryptedPageCapturesBandByBandAtEachRowsOwnOffset) {
     }
   }
 }
+
+namespace {
+// An in-memory file with HalFile's read() shape, so the host drives the very
+// readAssetHeaderBytes() every device reader calls.
+struct MemFile {
+  std::vector<uint8_t> bytes;
+  size_t pos = 0;
+  int read(void* buf, size_t count) {
+    const size_t n = std::min(count, bytes.size() - pos);
+    std::memcpy(buf, bytes.data() + pos, n);
+    pos += n;
+    return static_cast<int>(n);
+  }
+};
+}  // namespace
+
+TEST(WalletAssetHeader, AssetHeaderReadsTheRightLength) {
+  // EWA2: all 48 bytes, and the file left on the first payload byte -- the
+  // whole-screen read reads straight on from there with no seek.
+  MemFile sealed;
+  sealed.bytes.assign(kSealedAssetHeaderBytes + 100, 0);
+  std::memcpy(sealed.bytes.data(), kAssetMagicSealed, 4);
+  sealed.bytes[20] = static_cast<uint8_t>(kFlagEncrypted | kFlagNonceIv);
+  for (size_t i = 0; i < kAssetNonceLen; ++i) sealed.bytes[kAssetNonceOffset + i] = static_cast<uint8_t>(0x40 + i);
+  sealed.bytes[kSealedAssetHeaderBytes] = 0xEE;  // first payload byte
+  uint8_t raw[kAssetHeaderMaxBytes];
+  size_t len = 0;
+  ASSERT_TRUE(readAssetHeaderBytes(sealed, raw, len));
+  EXPECT_EQ(len, kSealedAssetHeaderBytes);
+  EXPECT_EQ(sealed.pos, kSealedAssetHeaderBytes);
+  AssetHeader header;
+  ASSERT_TRUE(parseAssetHeader(raw, len, header));
+  EXPECT_EQ(header.nonce[0], 0x40);
+  EXPECT_EQ(header.nonce[kAssetNonceLen - 1], 0x40 + kAssetNonceLen - 1);
+  uint8_t next = 0;
+  ASSERT_EQ(sealed.read(&next, 1), 1);
+  EXPECT_EQ(next, 0xEE);
+
+  // EWA1: 32 bytes and no more, so the payload's first 16 bytes are not eaten.
+  MemFile old;
+  old.bytes.assign(kAssetHeaderBytes + 100, 0x11);
+  std::memcpy(old.bytes.data(), kAssetMagic, 4);
+  ASSERT_TRUE(readAssetHeaderBytes(old, raw, len));
+  EXPECT_EQ(len, kAssetHeaderBytes);
+  EXPECT_EQ(old.pos, kAssetHeaderBytes);
+
+  // An EWA2 cut short inside its nonce is refused, not half-read.
+  MemFile cut;
+  cut.bytes.assign(sealed.bytes.begin(), sealed.bytes.begin() + 40);
+  EXPECT_FALSE(readAssetHeaderBytes(cut, raw, len));
+  EXPECT_EQ(len, 0u);
+
+  // Neither magic.
+  MemFile junk;
+  junk.bytes.assign(64, 0x5A);
+  EXPECT_FALSE(readAssetHeaderBytes(junk, raw, len));
+}

@@ -106,12 +106,8 @@ bool verifyEncryptedManifestFile(const char* path, Error& error);
 // authority (brief 43).
 void countCardAssets(uint16_t& assets, uint16_t& codes);
 
-// Reads an asset's whole header -- 32 bytes for EWA1, 48 for a device-sealed
-// EWA2 -- into `raw` and sets `len` to how many it holds. False on a short read
-// or a magic that is neither. One function for every reader, so no call site
-// has to know the header can be two lengths (WalletAsset.h, kAssetMagicSealed).
-// Leaves the file positioned at the first payload byte.
-bool readAssetHeaderBytes(HalFile& file, uint8_t (&raw)[kAssetHeaderMaxBytes], size_t& len);
+// readAssetHeaderBytes() lives in WalletAsset.h, header-only, so the host test
+// reaches the same function every device reader calls.
 
 // One window of one 1bpp plane, row by row, straight into `dest`.
 //

@@ -74,6 +74,28 @@
       "WalletTest"
     ],
     "filter": "Wallet*",
-    "why": "a reader seeking 32 into an EWA2 asset decrypts 16 bytes out of phase"
+    "why": "payloadOffset() fixed at 32. Covers the tests and the host preview; the two page readers that pass it into readPlaneWindow (WalletStore.cpp, WalletGreyPage.cpp) are not in any host target, so those call sites are covered by the hardware pass (W67) alone"
+  },
+  {
+    "id": "header-read-stops-at-32",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "    if (file.read(raw + kAssetHeaderBytes, rest) != static_cast<int>(rest)) return false;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "Wallet*",
+    "why": "the device's header read returns 48 after reading 32: nonce taken from stale bytes, payload read 16 bytes early"
+  },
+  {
+    "id": "header-read-ignores-magic",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  if (want == 0) return false;\n  if (want > kAssetHeaderBytes) {",
+    "new": "  if (want > kAssetHeaderBytes) {",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "Wallet*",
+    "why": "a file with neither magic is read as a header anyway"
   }
 ]

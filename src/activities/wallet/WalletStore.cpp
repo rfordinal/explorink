@@ -506,19 +506,6 @@ bool Store::lookupCode(const int itemIndex, const int codeIndex, CodeLookup& out
   return true;
 }
 
-bool readAssetHeaderBytes(HalFile& file, uint8_t (&raw)[kAssetHeaderMaxBytes], size_t& len) {
-  len = 0;
-  if (file.read(raw, kAssetHeaderBytes) != static_cast<int>(kAssetHeaderBytes)) return false;
-  const size_t want = assetHeaderBytesFor(raw, kAssetHeaderBytes);
-  if (want == 0) return false;
-  if (want > kAssetHeaderBytes) {
-    const size_t rest = want - kAssetHeaderBytes;
-    if (file.read(raw + kAssetHeaderBytes, rest) != static_cast<int>(rest)) return false;
-  }
-  len = want;
-  return true;
-}
-
 bool readPlaneWindow(HalFile& file, const bool encrypted, const uint8_t iv[kAssetIvLen], const uint32_t headerBytes,
                      const uint32_t planeBase, const uint32_t srcRowBytes, const uint32_t xByte, const uint32_t y,
                      const uint32_t rows, uint8_t* const dest, const uint32_t destRowBytes, Error& error) {

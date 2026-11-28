@@ -14,6 +14,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -856,4 +858,35 @@ TEST(WalletIngest, AForgedPrefixDoesNotReplayTheVictimsKeystream) {
     if (std::memcmp(recovered.data() + at, victimPlain.data() + at, 16) == 0) ++matchingBlocks;
   }
   EXPECT_EQ(matchingBlocks, 0u);
+}
+
+// --- the device-sealed fixture the laptop tool decrypts --------------------
+
+// One X4 tile sealed by THIS sealer under the fixed test key and a fixed nonce
+// seed, committed as test/wallet/fixtures/ewa2/sealed-x4-tile.dat. The parent
+// repo's tools/tests/test_walletgen.py carries a byte-identical copy and
+// decrypts it with walletgen.py's own reader -- so the two implementations are
+// checked against each other's bytes, not each against its own copy of the
+// rule. Regenerate with WALLET_WRITE_EWA2_FIXTURE=1 and copy it across; a
+// change here that is not mirrored there fails the Python side.
+TEST(WalletIngest, TheDeviceSealedFixtureIsWhatThisSealerWrites) {
+  const std::vector<uint8_t> file = buildX4Tile(3, 2114);
+  const uint32_t seed = 2114;
+  const SealRun run = seal(file, 180, crc32Of(file), wallet::kPanelX4, &seed);
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+
+  const std::string path = std::string(WALLET_FIXTURES_DIR) + "/ewa2/sealed-x4-tile.dat";
+  if (std::getenv("WALLET_WRITE_EWA2_FIXTURE") != nullptr) {
+    FILE* out = std::fopen(path.c_str(), "wb");
+    ASSERT_NE(out, nullptr);
+    std::fwrite(run.sealed.data(), 1, run.sealed.size(), out);
+    std::fclose(out);
+  }
+  FILE* in = std::fopen(path.c_str(), "rb");
+  ASSERT_NE(in, nullptr) << path;
+  std::vector<uint8_t> committed(run.sealed.size() + 1);
+  const size_t got = std::fread(committed.data(), 1, committed.size(), in);
+  std::fclose(in);
+  committed.resize(got);
+  EXPECT_EQ(committed, run.sealed);
 }

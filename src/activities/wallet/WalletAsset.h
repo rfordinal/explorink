@@ -10,8 +10,9 @@
 // One wallet asset = one whole screen, already in panel-native byte order.
 //
 // The laptop-side generator rotates, scales, dithers and packs; the device
-// rotates nothing. So the whole display path for a screen is: open, seek past
-// this 32-byte header, read `rawLen` bytes straight into the framebuffer,
+// rotates nothing. So the whole display path for a screen is: open, read the
+// header (32 bytes, or 48 for an asset this device sealed -- kAssetMagicSealed),
+// read `rawLen` bytes straight into the framebuffer,
 // refresh. See ../../../docs/wallet-viewer.md.
 //
 // Header-only on purpose: the header parse and the assetId -> path mapping are
@@ -315,7 +316,9 @@ inline bool parseAssetHeader(const uint8_t* bytes, size_t len, AssetHeader& out)
   std::memcpy(out.sha256Prefix, bytes + 24, sizeof(out.sha256Prefix));
   if (sealed) {
     std::memcpy(out.nonce, bytes + kAssetNonceOffset, sizeof(out.nonce));
-    // bytes[44..47] reserved.
+    // bytes[44..47] reserved. Written as zero, deliberately NOT checked: a
+    // reader that refused non-zero here would make them unusable as a later
+    // version gate without breaking every card this build can read.
   } else {
     std::memset(out.nonce, 0, sizeof(out.nonce));
   }
@@ -332,6 +335,31 @@ inline size_t assetHeaderBytesFor(const uint8_t* bytes, size_t len) {
   if (std::memcmp(bytes, kAssetMagic, sizeof(kAssetMagic)) == 0) return kAssetHeaderBytes;
   if (std::memcmp(bytes, kAssetMagicSealed, sizeof(kAssetMagicSealed)) == 0) return kSealedAssetHeaderBytes;
   return 0;
+}
+
+// Reads an asset's whole header -- 32 bytes for EWA1, 48 for a device-sealed
+// EWA2 -- into `raw` and sets `len` to how many it holds. False on a short read
+// or a magic that is neither. One function for every reader, so no call site
+// has to know the header can be two lengths. Leaves the file positioned at the
+// first payload byte, which the whole-screen read relies on: it reads straight
+// on with no seek (WalletStore.cpp, loadAssetIntoFrameBuffer).
+//
+// A template over the file type, not a HalFile function, for one reason: the
+// host test (WalletTest, AssetHeaderReadsTheRightLength) drives this exact code
+// with an in-memory file. Before that, every device reader of the header was
+// covered by the hardware pass alone. One instantiation on the device.
+template <typename File>
+bool readAssetHeaderBytes(File& file, uint8_t (&raw)[kAssetHeaderMaxBytes], size_t& len) {
+  len = 0;
+  if (file.read(raw, kAssetHeaderBytes) != static_cast<int>(kAssetHeaderBytes)) return false;
+  const size_t want = assetHeaderBytesFor(raw, kAssetHeaderBytes);
+  if (want == 0) return false;
+  if (want > kAssetHeaderBytes) {
+    const size_t rest = want - kAssetHeaderBytes;
+    if (file.read(raw + kAssetHeaderBytes, rest) != static_cast<int>(rest)) return false;
+  }
+  len = want;
+  return true;
 }
 
 inline bool isHexDigit(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
@@ -534,7 +562,7 @@ struct CodeEntry {
 // disagreement about the header layout cannot hide on one side.
 enum class AssetCheck : uint8_t {
   Ok = 0,
-  Malformed,          // bad magic, or fewer than 32 bytes
+  Malformed,          // bad magic, or fewer header bytes than the magic needs (32, or 48 for EWA2)
   Encrypted,          // flags bit 0 -- a later phase's job
   BitDepth,           // not 1 bpp
   WrongPanel,         // rawLen / width / height is not this panel's, or the window does not fit
