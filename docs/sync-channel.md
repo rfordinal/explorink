@@ -492,17 +492,24 @@ until the rider selects **Receive documents** on the wallet list. Rules in
   reading something, wait". With a document or a code screen on top, `busy`
   wins, because the rider cannot see the row from there.
 - **PAIR needs no accept.** Pairing is its own act, and the channel already
-  refuses a PAIR with no live code on the panel.
+  refuses a PAIR with no live code on the panel. Leaving the pairing screen
+  ends a pairing whose PAIRED frame has not arrived yet (`endPairing()`), so a
+  pairing cannot complete from the list.
 - **Closes on its own** when the sync it admitted ends -- the BLE link that
-  carried that OPEN disconnects. One accept, one sync. A link that connected
+  carried that OPEN disconnects. **One accept, one sync**, enforced and not
+  only hoped for: a second OPEN under the same accept is refused even on a
+  link that never drops (`gateFrame`'s `admittedSync`). A link that connected
   and opened nothing (a scan, a pairing) leaves it open.
 - **Also closes** when a document, a code or the pairing screen covers the
   list, when the rider selects the row again, and with the screen. Closing ends
   a sync session already running (`closeAccept()`), so the next sealed frame
-  reads `ERR no session`. The receiver drops its `.part` when the phone then
-  disconnects, the same as any cut link. At most one frame already opened on
-  the host task can land after the close: the inner frame is handed to the
-  receiver after the channel lock is released.
+  reads `ERR no session`, and that frame also drops the transfer in flight and
+  its `.part` (`onFrame`, on the host task, like a cut link). Until a frame or
+  a disconnect arrives the receiver still reads active, so `service()` holds
+  the idle lock off only while the session is alive too -- otherwise a phone
+  that stops sending and stays connected would keep the wallet unlocked. At
+  most one frame already opened on the host task can land after the close: the
+  inner frame is handed to the receiver after the channel lock is released.
 - **No timer of its own.** An accept nobody uses ends with the wallet's idle
   lock (120 s), which leaves the screen and takes the link down. A transfer in
   flight holds that lock off (`WalletSyncLink::service()`), so the accept
@@ -514,7 +521,10 @@ until the rider selects **Receive documents** on the wallet list. Rules in
   paired phone's key can push for as long as the rider leaves it open.
 - **The row says which state it is in**: "Off. Select: allow one sync",
   "Receiving now, until the sync ends", "Pair a phone first" (no phone paired,
-  Select does nothing), or "Bluetooth did not start". The panel repaints when
+  Select does nothing), "Unavailable: no wallet key" (a cleartext wallet with
+  no pattern browses with no key, and nothing could seal what arrives), or
+  "Bluetooth did not start". A cursor on this row or on Pair a phone stays
+  there when a sync changes the document count. The panel repaints when
   the sync closes the accept, so an "on" row never outlives it.
 
 **Row order on the list**: the documents, then **Receive documents**, then

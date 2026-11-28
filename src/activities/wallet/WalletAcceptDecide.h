@@ -16,7 +16,9 @@
 // exists only after an OPEN, so refusing OPEN refuses every transfer -- and a
 // pairing (PAIR, then one sealed PAIRED) never needs the accept, because pairing
 // is a different act. Closing the accept ends a sync session already running
-// (WalletSyncLink::closeAccept), so no sealed frame outlives it.
+// (WalletSyncLink::closeAccept), so the next sealed frame reads "no session".
+// One frame the host task had already opened can still reach the receiver
+// after the close; it is part of a sync the rider did accept.
 namespace walletaccept {
 
 enum class FrameGate : uint8_t {
@@ -31,9 +33,15 @@ enum class FrameGate : uint8_t {
 
 // Busy before NotAccepted: a covered screen refuses everything, and saying "not
 // accepted" there would send the rider to a row they cannot see.
-inline FrameGate gateFrame(const bool openHandshake, const bool covered, const bool acceptOpen) {
+//
+// `admittedSync`: this accept already let one OPEN through. A second OPEN is
+// refused even on the same link, so "one accept, one sync" holds against a
+// phone that never disconnects -- otherwise it could sync again and again, and
+// every transfer would hold the idle lock off for ever.
+inline FrameGate gateFrame(const bool openHandshake, const bool covered, const bool acceptOpen,
+                           const bool admittedSync) {
   if (covered) return FrameGate::Busy;
-  if (openHandshake && !acceptOpen) return FrameGate::NotAccepted;
+  if (openHandshake && (!acceptOpen || admittedSync)) return FrameGate::NotAccepted;
   return FrameGate::Pass;
 }
 

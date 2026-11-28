@@ -99,7 +99,13 @@ void WalletSyncLink::service() {
   // each screen, because every screen that calls service() needs it -- the
   // pairing screen did not, and on an X3 2026-11-28 a 585 KB push died with
   // the key when the 120 s ran out under it.
-  if (active) wallet::Session::instance().touch();
+  //
+  // Only while the session that carries it is alive. Closing the accept ends
+  // the session but leaves the receiver active until the phone disconnects or
+  // sends another frame (onFrame abandons it then); a phone that does neither
+  // would otherwise keep the wallet unlocked for as long as it stays connected
+  // (review, 2026-11-28).
+  if (active && sessionLive_) wallet::Session::instance().touch();
   ble.serviceAdvertising(active);
   ble.flushTransferStatus();
 }
@@ -118,6 +124,7 @@ void WalletSyncLink::disconnectTrampoline(void* ctx) {
       LOG_INF(kLogTag, "accept closed: the sync it admitted ended");
     }
     self->admittedSync_ = false;
+    self->sessionLive_ = false;
   }
   self->receiver_.linkDown();
 }
@@ -156,7 +163,8 @@ void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
     Lock l(lock_);
     // Under the lock, so closeAccept() on the activity task cannot land between
     // this check and the session it would have refused.
-    const walletaccept::FrameGate g = walletaccept::gateFrame(op == syncchannel::kOpOpen, covered_, acceptOpen_);
+    const walletaccept::FrameGate g =
+        walletaccept::gateFrame(op == syncchannel::kOpOpen, covered_, acceptOpen_, admittedSync_);
     if (g != walletaccept::FrameGate::Pass) {
       const char* why = walletaccept::refusalLine(g);
       LOG_INF(kLogTag, "frame 0x%02x refused: %s", static_cast<unsigned>(op), why);
@@ -171,6 +179,7 @@ void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
                 channel_.line()[0] == 'N' ? "ok" : channel_.line(), static_cast<unsigned long>(took));
       }
       if (op == syncchannel::kOpOpen && channel_.sessionOpen()) admittedSync_ = true;
+      sessionLive_ = channel_.sessionOpen();
       if (o == syncchannel::Outcome::Reply) {
         std::strncpy(out, channel_.line(), sizeof(out) - 1);
         out[sizeof(out) - 1] = '\0';
@@ -184,12 +193,30 @@ void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
     if (std::strncmp(out, "ERR ", 4) == 0) LOG_ERR(kLogTag, "channel refused: %s", out + 4);
     ble.sendTransferStatus(out);
   }
-  if (innerLen > 0) receiver_.deliverFrame(inner_, innerLen);
+  if (innerLen > 0) {
+    receiver_.deliverFrame(inner_, innerLen);
+  } else if (!sessionLive_ && receiver_.status().active) {
+    // The session is gone (the accept closed, or a bad frame ended it) and a
+    // transfer was still in flight. Drop it now, on this task -- the receiver's
+    // link-down belongs to the host task (MapTransferReceiver.cpp,
+    // disconnectTrampoline) -- rather than leave it active until the phone
+    // disconnects or the 30 s stale reclaim.
+    LOG_INF(kLogTag, "session ended under a transfer; dropping it");
+    receiver_.linkDown();
+  }
 }
 
 void WalletSyncLink::setCovered(const bool covered) {
-  if (covered) closeAccept("a screen covers the list");
+  // Covered first, then the close: a frame in between must already read busy.
   covered_ = covered;
+  if (covered) closeAccept("a screen covers the list");
+}
+
+void WalletSyncLink::endPairing() {
+  if (!running_) return;
+  Lock l(lock_);
+  channel_.killCode();
+  if (!channel_.sessionOpen()) channel_.onDisconnect();
 }
 
 bool WalletSyncLink::openAccept() {
@@ -217,6 +244,7 @@ void WalletSyncLink::closeAccept(const char* why) {
   // the host task (MapTransferReceiver::disconnectTrampoline), and the phone
   // disconnects once its frames are refused.
   if (channel_.sessionOpen()) channel_.onDisconnect();
+  sessionLive_ = false;
   LOG_INF(kLogTag, "accept closed: %s", why);
 }
 

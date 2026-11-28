@@ -216,6 +216,7 @@ a second Select. The row sits between the last document and Pair a phone.
 | W57 | Right after W56, the same push again, no Select | `ERR not accepted`; the row reads "Off" again without a button press | It closes on its own when the sync it admitted ends |
 | W58 | Accept open, open a document, push | `ERR wallet busy`; after BACK the row reads "Off" | Busy outranks not-accepted, and covering the list closes the accept |
 | W59 | Accept open, select the row again, push | Row reads "Off"; `ERR not accepted` | The rider can take the yes back |
+| W60 | A second OPEN under one accept, on a link that stays up | `ERR not accepted` | One accept, one sync, against a phone that never disconnects. **Host only** (`WalletAcceptTest`): `blepush.py` opens one session per connection, so no bench tool sends this yet |
 
 ## D. Reading (T-2094 and earlier)
 

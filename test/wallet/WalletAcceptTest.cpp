@@ -8,8 +8,8 @@
 using walletaccept::FrameGate;
 
 namespace {
-FrameGate gate(const bool open, const bool covered, const bool accept) {
-  return walletaccept::gateFrame(open, covered, accept);
+FrameGate gate(const bool open, const bool covered, const bool accept, const bool admitted = false) {
+  return walletaccept::gateFrame(open, covered, accept, admitted);
 }
 }  // namespace
 
@@ -24,6 +24,13 @@ TEST(WalletAccept, AnOpenWithTheAcceptOpenPasses) {
   EXPECT_EQ(gate(true, false, true), FrameGate::Pass);
 }
 
+TEST(WalletAccept, ASecondOpenUnderOneAcceptIsRefused) {
+  // One accept, one sync, even on a link that never drops (review, 2026-11-28).
+  EXPECT_EQ(gate(true, false, true, true), FrameGate::NotAccepted);
+  // Transfer frames of the admitted sync still pass.
+  EXPECT_EQ(gate(false, false, true, true), FrameGate::Pass);
+}
+
 TEST(WalletAccept, PairingNeverNeedsTheAccept) {
   // PAIR and the sealed PAIRED after it: a different act. The channel itself
   // refuses a PAIR with no live code, so this opens nothing by itself.
@@ -32,8 +39,8 @@ TEST(WalletAccept, PairingNeverNeedsTheAccept) {
 
 TEST(WalletAccept, ACoveredScreenIsBusyWhateverTheAccept) {
   // Busy outranks "not accepted": the rider cannot see the row under a document.
-  for (int i = 0; i < 4; ++i) {
-    EXPECT_EQ(gate(i & 1, true, i & 2), FrameGate::Busy) << i;
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(gate(i & 1, true, i & 2, i & 4), FrameGate::Busy) << i;
   }
   EXPECT_STREQ(walletaccept::refusalLine(FrameGate::Busy), "ERR wallet busy");
 }

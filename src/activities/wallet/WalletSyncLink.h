@@ -68,6 +68,11 @@ class WalletSyncLink {
   void closeAccept(const char* why);
   bool acceptOpen() const { return acceptOpen_; }
 
+  // Leaving the pairing screen: a pairing whose handshake finished but whose
+  // PAIRED frame has not arrived must not complete from the list. Ends any
+  // session that is not a sync session.
+  void endPairing();
+
   bool issueCode(uint32_t nowMs);
   bool codeAlive(uint32_t nowMs);
   bool qrText(uint32_t nowMs, char* out, size_t cap);
@@ -102,6 +107,10 @@ class WalletSyncLink {
   // An OPEN went through while the accept was open: the disconnect that ends
   // this link closes the accept. Under lock_.
   bool admittedSync_ = false;
+  // Mirror of channel_.sessionOpen(), written under lock_ after every channel
+  // step, read unlocked by service(): a receiver left "active" by a session
+  // that already ended must not hold the idle lock off.
+  std::atomic<bool> sessionLive_{false};
   // The opened inner frame, copied out of the channel so the lock can be
   // released before the receiver runs. Host task only.
   uint8_t inner_[syncchannel::kMaxInnerLen] = {};

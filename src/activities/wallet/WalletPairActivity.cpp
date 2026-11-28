@@ -35,8 +35,10 @@ void WalletPairActivity::onEnter() {
 void WalletPairActivity::onExit() {
   // The code dies with this screen, not at the link's leisure: a code that
   // outlives its screen is a code nobody is watching (SyncChannel.h, "The code
-  // is one attempt, short-lived").
-  if (link_ != nullptr) link_->killCode();
+  // is one attempt, short-lived"). A pairing whose handshake finished but
+  // whose PAIRED has not arrived ends here too: pairing is this screen's act,
+  // and must not complete from the list (review, 2026-11-28).
+  if (link_ != nullptr) link_->endPairing();
   Activity::onExit();
 }
 

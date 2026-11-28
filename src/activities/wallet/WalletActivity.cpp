@@ -34,12 +34,19 @@ WalletActivity::WalletActivity(GfxRenderer& renderer, MappedInputManager& mapped
 
 void WalletActivity::reloadList() {
   if (!entries_) return;
+  // A cursor on a trailing row (Receive, Pair) stays on that row when the
+  // document count changes. As a plain index it would land on a document after
+  // a sync, and the next Select would open it instead of the row the rider was
+  // on (review, 2026-11-28).
+  const int oldStored = static_cast<int>(stored_);
+  const int trailing = selected_ >= oldStored ? selected_ - oldStored : -1;
   stored_ = 0;
   seen_ = 0;
   error_ = wallet::Error::None;
   if (!wallet::Store::listItems(entries_.get(), kMaxItems, renderer, stored_, seen_, declared_, error_)) {
     LOG_INF(kLogTag, "no list: error %u", static_cast<unsigned>(error_));
   }
+  if (trailing >= 0) selected_ = static_cast<int>(stored_) + trailing;
   if (selected_ >= rowCount()) selected_ = rowCount() - 1;
 }
 
@@ -486,7 +493,12 @@ void WalletActivity::drawReceiveRow(const int y, const bool ink) {
   // The second line says what Select will do, or why it will do nothing. Under
   // forty characters, the same limit the status line above learned the hard way.
   const char* detail;
-  if (!link_) {
+  if (!wallet::Session::instance().hasKey()) {
+    // A cleartext wallet on a board with no wrap browses with no key, and the
+    // link is never started then: nothing could seal what arrives. Not a
+    // Bluetooth failure, so it must not say one.
+    detail = tr(STR_SYNC_RECEIVE_NO_KEY);
+  } else if (!link_) {
     detail = tr(STR_SYNC_RECEIVE_NO_LINK);
   } else if (link_->acceptOpen()) {
     detail = tr(STR_SYNC_RECEIVE_ON);
