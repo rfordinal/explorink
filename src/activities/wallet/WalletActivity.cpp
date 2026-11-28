@@ -10,6 +10,7 @@
 
 #include "MappedInputManager.h"
 #include "SyncPairingStore.h"
+#include "WalletAcceptDecide.h"
 #include "WalletCodeActivity.h"
 #include "WalletCryptoDevice.h"
 #include "WalletPairActivity.h"
@@ -108,7 +109,13 @@ void WalletActivity::loop() {
       seenCompleted_ = t.completed;
       LOG_INF(kLogTag, "a document landed; reading the list again");
       reloadList();
+      shownAccept_ = link_->acceptOpen();
       renderScreen(HalDisplay::HALF_REFRESH);
+    } else if (link_->acceptOpen() != shownAccept_) {
+      // The sync ended and took the accept with it. Say so on the panel: an
+      // "on" row that is no longer on is the one lie this row must not tell.
+      shownAccept_ = link_->acceptOpen();
+      renderScreen(HalDisplay::FAST_REFRESH);
     }
   }
   if (session.expireIfIdle()) {
@@ -157,8 +164,27 @@ void WalletActivity::loop() {
   }
 }
 
+void WalletActivity::toggleAccept() {
+  if (!link_) {
+    LOG_INF(kLogTag, "receive: no sync link on this visit");
+    return;
+  }
+  if (link_->acceptOpen()) {
+    link_->closeAccept("the rider closed it");
+  } else if (!link_->openAccept()) {
+    // No phone paired. The row already says so; a press does nothing more.
+    return;
+  }
+  shownAccept_ = link_->acceptOpen();
+  renderScreen(HalDisplay::FAST_REFRESH);
+}
+
 void WalletActivity::openPairing() {
   LOG_INF(kLogTag, "open pairing");
+  // Pairing is its own act. A sync admitted by an accept opened before would
+  // otherwise run under the pairing screen.
+  if (link_) link_->closeAccept("pairing screen opened");
+  shownAccept_ = false;
   startActivityForResult(std::make_unique<WalletPairActivity>(renderer, mappedInput, link_.get()),
                          [this](const ActivityResult&) {
                            syncchannel::PairedPhones table;
@@ -173,6 +199,10 @@ void WalletActivity::openSelected() {
     openPairing();
     return;
   }
+  if (receiveRowSelected()) {
+    toggleAccept();
+    return;
+  }
   if (stored_ == 0) return;
   if (selected_ < 0 || selected_ >= static_cast<int>(stored_)) return;
 
@@ -184,11 +214,12 @@ void WalletActivity::openSelected() {
   // does not override render() and the automatic post-pop update would leave the
   // document on the panel.
   // A document is being read: nothing may rewrite the list under it.
-  if (link_) link_->setAccepting(false);
+  if (link_) link_->setCovered(true);
+  shownAccept_ = false;
   startActivityForResult(
       std::make_unique<WalletViewActivity>(renderer, mappedInput, itemIndex, entries_[itemIndex].title, pageCount),
       [this](const ActivityResult&) {
-        if (link_) link_->setAccepting(true);
+        if (link_) link_->setCovered(false);
         renderScreen(HalDisplay::HALF_REFRESH);
       });
 }
@@ -214,11 +245,12 @@ void WalletActivity::openCodeStep(const int delta) {
 bool WalletActivity::openCodeAt(const int codeIndex, const uint16_t codeCount) {
   if (codeIndex < 0 || codeIndex >= static_cast<int>(codeCount)) return false;
   LOG_INF(kLogTag, "open item %d code %d of %u", selected_, codeIndex, static_cast<unsigned>(codeCount));
-  if (link_) link_->setAccepting(false);
+  if (link_) link_->setCovered(true);
+  shownAccept_ = false;
   startActivityForResult(
       std::make_unique<WalletCodeActivity>(renderer, mappedInput, selected_, entries_[selected_].title, codeIndex),
       [this](const ActivityResult&) {
-        if (link_) link_->setAccepting(true);
+        if (link_) link_->setCovered(false);
         renderScreen(HalDisplay::HALF_REFRESH);
       });
   return true;
@@ -409,6 +441,10 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
   const bool ink = !highlighted;
 
   if (index == static_cast<int>(stored_)) {
+    drawReceiveRow(y, ink);
+    return;
+  }
+  if (index == static_cast<int>(stored_) + 1) {
     char paired[48];
     snprintf(paired, sizeof(paired), tr(STR_SYNC_PAIRED_COUNT), static_cast<int>(pairedPhones_));
     renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y, tr(STR_SYNC_PAIR_ROW), ink,
@@ -439,5 +475,27 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
 
   const char* title = entry.title[0] != '\0' ? entry.title : tr(STR_WALLET_UNTITLED);
   renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y, title, ink, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + lineHeight, detail, ink);
+}
+
+void WalletActivity::drawReceiveRow(const int y, const bool ink) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  int lx, ly, lw, lh;
+  listRect(lx, ly, lw, lh);
+  const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+  // The second line says what Select will do, or why it will do nothing. Under
+  // forty characters, the same limit the status line above learned the hard way.
+  const char* detail;
+  if (!link_) {
+    detail = tr(STR_SYNC_RECEIVE_NO_LINK);
+  } else if (link_->acceptOpen()) {
+    detail = tr(STR_SYNC_RECEIVE_ON);
+  } else if (!walletaccept::canOpen(true, pairedPhones_)) {
+    detail = tr(STR_SYNC_RECEIVE_PAIR_FIRST);
+  } else {
+    detail = tr(STR_SYNC_RECEIVE_OFF);
+  }
+  renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y, tr(STR_SYNC_RECEIVE_ROW), ink,
+                    EpdFontFamily::BOLD);
   renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + lineHeight, detail, ink);
 }

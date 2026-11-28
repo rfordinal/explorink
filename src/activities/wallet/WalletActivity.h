@@ -47,12 +47,18 @@ class WalletActivity final : public Activity {
   void listRect(int& x, int& y, int& w, int& h) const;
   int visibleRowCount() const;
   int firstVisibleRow() const;
-  // The documents, then one more row: "Pair a phone" (T-2098). Last, so a
-  // CMD:GOTO_WALLET item index still names the same document it always did, and
-  // present even with no documents -- pairing needs no manifest.
-  int rowCount() const { return static_cast<int>(stored_) + 1; }
-  bool pairRowSelected() const { return selected_ == static_cast<int>(stored_); }
+  // The documents, then two more rows: "Receive documents" (T-2097) and "Pair
+  // a phone" (T-2098). After the documents, so a CMD:GOTO_WALLET item index
+  // still names the same document it always did, and present even with no
+  // documents -- the first sync lands on an empty wallet. Receive before Pair:
+  // it is the row used on every sync, Pair once per phone.
+  int rowCount() const { return static_cast<int>(stored_) + 2; }
+  bool receiveRowSelected() const { return selected_ == static_cast<int>(stored_); }
+  bool pairRowSelected() const { return selected_ == static_cast<int>(stored_) + 1; }
   void openPairing();
+  // Select on the receive row: opens the accept, or closes it if open.
+  void toggleAccept();
+  void drawReceiveRow(int y, bool ink);
   void openSelected();
   // Steps the code ring from the browse list: `delta` +1 opens the selected item's
   // first code, -1 its last. wallet::walkCodeIndex() decides where that lands.
@@ -80,6 +86,9 @@ class WalletActivity final : public Activity {
   // The receiver's completed count at the last list read, so a document that
   // lands while the list is up reloads it.
   uint32_t seenCompleted_ = 0;
+  // The accept state the panel shows. The link closes the accept on its own
+  // (the sync ended, on the NimBLE host task), so loop() compares and repaints.
+  bool shownAccept_ = false;
   void reloadList();
   uint32_t seen_ = 0;
   wallet::Error error_ = wallet::Error::None;
