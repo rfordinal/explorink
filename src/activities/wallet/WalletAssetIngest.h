@@ -366,10 +366,11 @@ class AssetIngest {
   // nonce.
   IngestStatus openHeader() {
     // Only an EWA1 header is something a sender writes. An EWA2 one -- a sealed
-    // asset pushed back, carrying a nonce the sender chose -- is refused twice:
-    // here, because parseAssetHeader() will not read an EWA2 header out of 32
-    // bytes and 32 is all a sender's header gets, and below by the Encrypted
-    // gate, because every valid EWA2 has bit 0 set. Tests:
+    // asset pushed back, carrying a nonce the sender chose -- is refused by more
+    // than one gate: here, because parseAssetHeader() will not read an EWA2
+    // header out of 32 bytes and 32 is all a sender's header gets (and refuses
+    // an EWA2 whose flags do not pair with it), and below by the Encrypted gate,
+    // because every valid EWA2 has bit 0 set. Tests:
     // WalletIngest.ASealedAssetPushedBackIsRefused for the whole refusal,
     // WalletAssetHeader.TheMagicAndTheNonceBitAreOneFact for the length gate.
     if (!parseAssetHeader(headerBuf_, kAssetHeaderBytes, header_)) return IngestStatus::Malformed;

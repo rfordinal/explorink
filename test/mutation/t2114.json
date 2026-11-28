@@ -63,7 +63,7 @@
       "WalletTest"
     ],
     "filter": "Wallet*",
-    "why": "a sender pushes a header naming its own nonce. The ingest refuses that twice (this length gate and the Encrypted gate), so the kill must come from WalletAssetHeader.TheMagicAndTheNonceBitAreOneFact, not from an ingest test"
+    "why": "a sender pushes a header naming its own nonce. The ingest refuses that at more than one gate (this length gate, the magic/flag pairing, the Encrypted gate), so the kill must come from WalletAssetHeader.TheMagicAndTheNonceBitAreOneFact, not from an ingest test"
   },
   {
     "id": "payload-offset-constant",

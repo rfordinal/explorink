@@ -719,7 +719,7 @@ TEST(WalletIngest, TheGateFoldsCaseBecauseTheFilesystemDoes) {
   EXPECT_FALSE(wallet::pathIsWalletAsset("/explorink/wallet/ab/abcdef0123456789.datx"));
 }
 
-// --- the version is part of the keystream ----------------------------------
+// --- nothing the sender writes moves the keystream -------------------------
 
 TEST(WalletIngest, TheSameFileSealedTwiceGetsTwoKeystreams) {
   // Same plaintext, same header, same key, same version: everything the sender
@@ -867,8 +867,10 @@ TEST(WalletIngest, AForgedPrefixDoesNotReplayTheVictimsKeystream) {
 // repo's tools/tests/test_walletgen.py carries a byte-identical copy and
 // decrypts it with walletgen.py's own reader -- so the two implementations are
 // checked against each other's bytes, not each against its own copy of the
-// rule. Regenerate with WALLET_WRITE_EWA2_FIXTURE=1 and copy it across; a
-// change here that is not mirrored there fails the Python side.
+// rule. Both sides pin the file's sha256 (kEwa2FixtureSha256 here,
+// EWA2_FIXTURE_SHA256 there), so regenerating it with WALLET_WRITE_EWA2_FIXTURE=1
+// fails THIS test until the pin moves, and a pin moved here but not there fails
+// the Python side: the copy cannot go stale in silence.
 TEST(WalletIngest, TheDeviceSealedFixtureIsWhatThisSealerWrites) {
   const std::vector<uint8_t> file = buildX4Tile(3, 2114);
   const uint32_t seed = 2114;
@@ -889,4 +891,14 @@ TEST(WalletIngest, TheDeviceSealedFixtureIsWhatThisSealerWrites) {
   std::fclose(in);
   committed.resize(got);
   EXPECT_EQ(committed, run.sealed);
+
+  static const char* kEwa2FixtureSha256 = "7b59319470ab3e9fa32c0c140a1a7e2eac1c1a40bbeb6094f5b0986705c71689";
+  wallet::Sha256 sha;
+  sha.update(committed.data(), committed.size());
+  uint8_t digest[wallet::kSha256Bytes];
+  sha.finish(digest);
+  char hex[wallet::kSha256Bytes * 2 + 1];
+  for (size_t i = 0; i < wallet::kSha256Bytes; ++i) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
+  EXPECT_STREQ(hex, kEwa2FixtureSha256)
+      << "fixture regenerated: move the pin here AND in the parent's test_walletgen.py";
 }
