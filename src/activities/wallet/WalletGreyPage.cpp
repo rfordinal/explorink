@@ -75,7 +75,7 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
   uint8_t raw[kAssetHeaderMaxBytes];
   size_t rawLen = 0;
   if (!readAssetHeaderBytes(file_, raw, rawLen)) {
-    LOG_ERR(kLogTag, "short grey header %s", path);
+    LOG_ERR(kLogTag, "grey header short or neither EWA1 nor EWA2: %s", path);
     file_.close();
     return GreyOutcome::BadAsset;
   }

@@ -573,7 +573,7 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
   uint8_t raw[kAssetHeaderMaxBytes];
   size_t rawLen = 0;
   if (!readAssetHeaderBytes(file_, raw, rawLen)) {
-    LOG_ERR(kLogTag, "short page-image header %s", path);
+    LOG_ERR(kLogTag, "page-image header short or neither EWA1 nor EWA2: %s", path);
     file_.close();
     error = Error::BadAsset;
     return false;
@@ -713,7 +713,7 @@ bool readWholeScreen(const char* assetId, const Gate gate, GfxRenderer& renderer
   uint8_t raw[kAssetHeaderMaxBytes];
   size_t rawLen = 0;
   if (!readAssetHeaderBytes(file, raw, rawLen)) {
-    LOG_ERR(kLogTag, "short header %s", path);
+    LOG_ERR(kLogTag, "asset header short or neither EWA1 nor EWA2: %s", path);
     file.close();
     error = Error::BadAsset;
     return false;

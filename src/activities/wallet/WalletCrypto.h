@@ -18,7 +18,8 @@
 //
 // ## What is encrypted, and what that buys
 //
-//   assets    AES-256-CTR, key K, IV per (asset, version)
+//   assets    AES-256-CTR, key K; IV = a fresh 12-byte nonce per seal (EWA2,
+//             since T-2114), or the header-derived forms on older EWA1 assets
 //   manifest  AES-256-GCM, key K, fresh 12-byte nonce per write
 //
 // Card pulled out and read elsewhere: nothing readable. **Device in hand with a
