@@ -86,7 +86,9 @@ cmake --build build --target WalletTest PatternLockTest MapTransferTest -j8
 ./build/wallet/WalletTest && ./build/pattern_lock/PatternLockTest && ./build/map_transfer/MapTransferTest
 ```
 
-All three must be green before a board is touched. They cover the arithmetic,
+All three must be green before a board is touched. For a change to the IV or
+the header, also run `python3 scripts/mutation_check.py test/mutation/t2114.json
+--cpus 0,2` -- 7 mutants, all must die. They cover the arithmetic,
 the ingest state machine, the pattern rules and -- since T-2106 -- the transfer
 receiver's own decisions; they cover **no** panel, no card and no radio.
 
@@ -160,6 +162,24 @@ anywhere else, or unsealed, is refused (section S).
 | W21 | Push an asset that already carries the encrypted flag | Refused | It was sealed under a key this board does not have |
 | W22 | Push a map tile | Unchanged behaviour, read-back CRC included | **Regression.** The tile path must not notice the wallet exists |
 | W44 | Push a large wallet asset to an unlocked board and lock the wallet with `CMD:WALLETLOCK` while bytes are still arriving | `ERR encrypt failed`, the `.part` file gone, the previous good asset still on the card and still opening | T-2104, item 1. Before it, a lock mid-copy could seal the rest under a half-zeroed key, pass both plaintext checks and rename over the good file. **A regression check of a lock between chunks, not a proof of item 1.** A `CMD:WALLETLOCK` lands between chunks, milliseconds apart; the race item 1 closes is microseconds inside one AES call, and the build before T-2104 already re-read the key per chunk, so it passes this row too. Item 1 is host-only (`WalletKeySlot.*`, `WalletIngest.AWalletLockedMidTransferEndsWithCipherFailed`). Locking needs the console while the push runs. Whether opening the port resets the board depends on the tool (`debugging_monitor.py` resets on open, `mapcmd.py` does not, parent repo notes); a port held open for the whole run is the untried way in (T-2104 plan, step 3). **Runs on a C3 only** (`env:default`): `CMD:WALLETLOCK` is behind `ENABLE_WALLET_TEST_CMDS`, which no S3 environment sets. **Not the power button**: sleep clears the key and then resets the chip, and whether the `ERR` and the `.part` removal finish before that is not established -- either way the good file is never renamed over by one sealed under a wrong or missing key (a last chunk borrowed just before the clear completes correctly sealed under K, and that replace is legitimate), and a `.part` left behind is truncated only when the same asset is pushed again (`O_TRUNC`, `MapTransferReceiver.cpp`, "A leftover .part") |
+
+### C2. The device picks the nonce (T-2114)
+
+The device stores what it sealed as `EWA2`: 48-byte header, a 12-byte nonce
+from its own RNG, IV = that nonce (`wallet-crypto.md`, "The sealer picks the
+nonce"). Decrypt on the laptop with `tools/walletgen.py`'s `read_asset_file()`,
+which reads all three IV forms. W15 above now reads "decrypt with K and the
+**nonce**", and on a card written by this build its header is `EWA2`, not
+`flags=03`.
+
+| # | Scenario | Expected | Why it is here |
+|---|---|---|---|
+| W62 | Push one plaintext asset, pull the card's copy | Header `EWA2`, `flags=05`, bytes 4..31 except byte 20 identical to what was sent, 16 bytes longer than sent; decrypts byte-identical with K and the header's nonce | The rung, on a card. W15's shape for the new form |
+| W63 | Push the **same** file twice, pull both copies | Two different nonces, two different ciphertexts, both decrypt to the same plaintext | The nonce is fresh per seal. Under the content IV the two were byte-identical, which is what the attack rode |
+| W64 | **Negative.** Take a sealed asset's prefix and version off the card, push a known plaintext under them | `ERR hash mismatch` as before -- and the victim still opens. The proof that no keystream was replayed is host-only: `WalletIngest.AForgedPrefixDoesNotReplayTheVictimsKeystream`, because the `.part` is removed and carving the card's free space is not a bench tool | The attack itself. Run on the board only to see the refusal and that nothing good was harmed |
+| W65 | Push an `EWA2` file (a sealed asset pulled off the card) back | `ERR bad asset`, nothing on the card | A sender must not supply the nonce |
+| W66 | Open a document sealed **before** this build (`EWA1`, `flags=03`), on this build | Draws | Old cards keep their rule |
+| W67 | Open an `EWA2` document after a reboot and an unlock | Draws | The product path through the new offset and IV. On an S3 whose K was born on the device this is the proof, because the laptop cannot decrypt without K |
 
 ## CM. The manifest: the device seals the list (T-2096)
 
