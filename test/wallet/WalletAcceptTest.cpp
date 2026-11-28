@@ -62,6 +62,16 @@ TEST(WalletAccept, ALinkThatSyncedNothingLeavesTheAcceptOpen) {
   EXPECT_FALSE(walletaccept::closesOnDisconnect(false, true));
 }
 
+TEST(WalletAccept, TheAcceptClosesWhenTheAdmittedSessionEndsOnALiveLink) {
+  // A bad sealed frame ends the session and the link stays up.
+  EXPECT_TRUE(walletaccept::closesOnSessionEnd(true, true, false));
+  // Still running: stays open.
+  EXPECT_FALSE(walletaccept::closesOnSessionEnd(true, true, true));
+  // Nothing admitted yet (a refused OPEN, a pairing): stays open.
+  EXPECT_FALSE(walletaccept::closesOnSessionEnd(true, false, false));
+  EXPECT_FALSE(walletaccept::closesOnSessionEnd(false, true, false));
+}
+
 TEST(WalletAccept, NoPhoneOrNoLinkMeansNoAccept) {
   EXPECT_FALSE(walletaccept::canOpen(true, 0));
   EXPECT_FALSE(walletaccept::canOpen(false, 3));

@@ -180,6 +180,11 @@ void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
       }
       if (op == syncchannel::kOpOpen && channel_.sessionOpen()) admittedSync_ = true;
       sessionLive_ = channel_.sessionOpen();
+      if (walletaccept::closesOnSessionEnd(acceptOpen_, admittedSync_, sessionLive_)) {
+        acceptOpen_ = false;
+        admittedSync_ = false;
+        LOG_INF(kLogTag, "accept closed: the sync it admitted ended on a live link");
+      }
       if (o == syncchannel::Outcome::Reply) {
         std::strncpy(out, channel_.line(), sizeof(out) - 1);
         out[sizeof(out) - 1] = '\0';
@@ -286,5 +291,11 @@ bool WalletSyncLink::forgetAllPhones() {
   if (!running_) return false;
   Lock l(lock_);
   while (channel_.table().count > 0) channel_.forgetPhone(0);
+  // forgetPhone() ends any session. Only reachable from the pairing screen,
+  // which closed the accept on the way in; kept consistent anyway so moving
+  // the forget elsewhere cannot leave a stale mirror behind.
+  sessionLive_ = false;
+  acceptOpen_ = false;
+  admittedSync_ = false;
   return syncstore::saveTable(channel_.table());
 }

@@ -392,7 +392,12 @@ the row state off a screenshot of the panel.
 | W57 | log `accept closed: the sync it admitted ended`, row "Off" with no press; the next push `ERR not accepted` | same |
 | W58 | log `accept closed: a screen covers the list`; push `ERR wallet busy`; row "Off" after BACK | same |
 | W59 | `accept open`, then `accept closed: the rider closed it`; push `ERR not accepted` | same |
-| W54 | push ended about 143 s after the last press; `WALLETSTATUS unlocked=1` afterwards | push ended 120.5 s after the last press, list still up -- past the limit, but only just |
+| W54 | push ended about 143 s after the last press; `WALLETSTATUS unlocked=1` afterwards | push ended 120.5 s after the last press, list still up |
+
+W54's margin is not a margin: `service()` touches the key on every loop while a
+transfer is in flight, so the 120 s counts from the end of the push, not from
+the last press. What the row proves is that a push longer than 120 s from the
+last press finishes with the wallet still open.
 
 **The laptop's USB hub dropped mid-push, twice.** Both times the whole
 external hub re-enumerated with every board on it (kernel `usb 3-1: USB

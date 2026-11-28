@@ -495,8 +495,9 @@ until the rider selects **Receive documents** on the wallet list. Rules in
   refuses a PAIR with no live code on the panel. Leaving the pairing screen
   ends a pairing whose PAIRED frame has not arrived yet (`endPairing()`), so a
   pairing cannot complete from the list.
-- **Closes on its own** when the sync it admitted ends -- the BLE link that
-  carried that OPEN disconnects. **One accept, one sync**, enforced and not
+- **Closes on its own** when the sync it admitted ends -- the session that
+  OPEN started ends: the BLE link drops, or the session dies on a live link (a
+  bad sealed frame, a PAIR, a forgotten phone). **One accept, one sync**, enforced and not
   only hoped for: a second OPEN under the same accept is refused even on a
   link that never drops (`gateFrame`'s `admittedSync`). A link that connected
   and opened nothing (a scan, a pairing) leaves it open.
@@ -515,6 +516,15 @@ until the rider selects **Receive documents** on the wallet list. Rules in
   flight holds that lock off (`WalletSyncLink::service()`), so the accept
   cannot expire under a transfer. A second timer would be a second thing that
   could.
+- **"The sync" is one session, and only the sender ends it.** Inside one
+  session a paired phone may send transfer after transfer, and each one holds
+  the idle lock off. So the accept closes on its own only for a sender that
+  disconnects when it is done -- `blepush.py` does, one connection per push. A
+  phone that keeps the link up and keeps sending keeps the accept open and the
+  wallet unlocked with no button pressed. Bounding that needs a decision this
+  task did not take: an end-of-sync marker on the wire, closing after the
+  manifest lands, or a cap on how long the key may live without a press
+  (`docs/TODO.md` in the parent repo, T-2097).
 - **The window is as long as the sync.** At the rates measured below, a 912 KB tree is about 85 s on the
   S3 and an 849 KB one about 2 minutes on the C3 (section "On the boards"). Do not sell the
   accept as a narrow window: it is consent, not a defence. Anyone holding a

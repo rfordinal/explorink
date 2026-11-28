@@ -72,6 +72,14 @@ inline const char* refusalLine(const FrameGate g) {
 // can expire under a transfer.
 inline bool closesOnDisconnect(const bool acceptOpen, const bool admittedSync) { return acceptOpen && admittedSync; }
 
+// The same rule when the link stays up: the admitted session ended without a
+// disconnect -- a bad sealed frame, a PAIR on the same link, a forgotten
+// phone. The accept is spent then too, and must say so: an "on" row that
+// refuses every OPEN is the lie the row exists to avoid (review, 2026-11-28).
+inline bool closesOnSessionEnd(const bool acceptOpen, const bool admittedSync, const bool sessionOpen) {
+  return acceptOpen && admittedSync && !sessionOpen;
+}
+
 // The row's Select. Opening with no phone paired is refused: nobody could use
 // it, and an "on" row that nothing can reach reads as a broken sync.
 inline bool canOpen(const bool linkUp, const uint8_t pairedPhones) { return linkUp && pairedPhones > 0; }
