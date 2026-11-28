@@ -246,8 +246,8 @@ void WalletSyncLink::closeAccept(const char* why) {
   // A sync session running now ends here: its next sealed frame reads "no
   // session". Only a sync session -- a pairing in progress is not the accept's
   // to end. The receiver is not touched from this task: its link-down runs on
-  // the host task (MapTransferReceiver::disconnectTrampoline), and the phone
-  // disconnects once its frames are refused.
+  // the host task, on the phone's next frame (onFrame, "session ended under a
+  // transfer") or on its disconnect (MapTransferReceiver::disconnectTrampoline).
   if (channel_.sessionOpen()) channel_.onDisconnect();
   sessionLive_ = false;
   LOG_INF(kLogTag, "accept closed: %s", why);

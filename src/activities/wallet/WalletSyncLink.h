@@ -63,7 +63,8 @@ class WalletSyncLink {
   // The rider's "receiving now". openAccept() is the only way a sync session
   // can start (WalletAcceptDecide.h). closeAccept() also ends a sync session
   // already running, so no sealed frame outlives the accept; the receiver then
-  // drops its .part when the phone disconnects, as for any cut link.
+  // drops its .part on the phone's next frame or its disconnect, whichever
+  // comes first, as for any cut link.
   bool openAccept();
   void closeAccept(const char* why);
   bool acceptOpen() const { return acceptOpen_; }
@@ -104,8 +105,9 @@ class WalletSyncLink {
   // guards see one value. Atomic because the activity reads it unlocked to
   // repaint the row.
   std::atomic<bool> acceptOpen_{false};
-  // An OPEN went through while the accept was open: the disconnect that ends
-  // this link closes the accept. Under lock_.
+  // An OPEN went through while the accept was open: the end of that session --
+  // a disconnect, or the session dying on a live link -- closes the accept, and
+  // a second OPEN under the same accept is refused. Under lock_.
   bool admittedSync_ = false;
   // Mirror of channel_.sessionOpen(), written under lock_ after every channel
   // step, read unlocked by service(): a receiver left "active" by a session
