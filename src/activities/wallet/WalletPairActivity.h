@@ -1,10 +1,10 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
 
-#include "SyncChannel.h"
 #include "activities/Activity.h"
+
+class WalletSyncLink;
 
 // Pairing a phone with this device's wallet: the QR code (T-2098, step 2).
 //
@@ -14,13 +14,12 @@
 // unlocks nothing and accepts nothing -- it only teaches the device one phone's
 // public key.
 //
-// ## Not usable end to end yet
+// ## The channel is the wallet list's
 //
-// The screen draws a real code from a real Channel, and the code is a real
-// secret. But no BLE frame reaches this Channel: the wallet screens do not own
-// the BLE server until T-2097 moves it there, and the phone half is T-174. So
-// today the code times out unused. T-2097 attaches the transfer characteristic's
-// frames to `channel_` while this screen is up; nothing else here changes.
+// WalletActivity owns the BLE link (WalletSyncLink) and keeps it up while this
+// screen covers it, so a PAIR frame sent while the code is on the panel reaches
+// the same Channel that issued it. `link` is nullptr when BLE did not come up,
+// and the screen says pairing is unavailable.
 //
 // ## Buttons
 //
@@ -29,7 +28,7 @@
 //   BACK      back to the wallet list; the code dies with the screen
 class WalletPairActivity final : public Activity {
  public:
-  WalletPairActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
+  WalletPairActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, WalletSyncLink* link);
 
   void onEnter() override;
   void onExit() override;
@@ -39,11 +38,10 @@ class WalletPairActivity final : public Activity {
   void issue();
   void renderScreen(HalDisplay::RefreshMode mode);
 
-  // ~1.4 KB: the handshake, both cipher states, one inner frame. On the heap for
-  // the life of this screen only -- the map never carries it
-  // (sync-channel.md, "Its state is owned by the wallet screen and dies with it").
-  std::unique_ptr<syncchannel::Channel> channel_;
-  bool ready_ = false;
+  WalletSyncLink* link_;
+  // The count when the screen last drew, so a pairing that lands while the
+  // code is up repaints with the new number.
+  uint8_t shownPaired_ = 0;
   // What the panel shows now, so loop() repaints only when the code dies.
   bool showingCode_ = false;
   bool forgetArmed_ = false;

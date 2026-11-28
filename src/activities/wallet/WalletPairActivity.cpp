@@ -9,9 +9,8 @@
 #include <string>
 
 #include "MappedInputManager.h"
-#include "SyncCryptoDevice.h"
-#include "SyncPairingStore.h"
 #include "WalletCryptoDevice.h"
+#include "WalletSyncLink.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/QrUtils.h"
@@ -22,42 +21,27 @@ constexpr const char* kLogTag = "WALLETPAIR";
 
 }  // namespace
 
-WalletPairActivity::WalletPairActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-    : Activity("WalletPair", renderer, mappedInput) {}
+WalletPairActivity::WalletPairActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, WalletSyncLink* link)
+    : Activity("WalletPair", renderer, mappedInput), link_(link) {}
 
 void WalletPairActivity::onEnter() {
   Activity::onEnter();
-  channel_ = makeUniqueNoThrow<syncchannel::Channel>();
-  if (!channel_) {
-    LOG_ERR(kLogTag, "OOM: channel (%u bytes)", static_cast<unsigned>(sizeof(syncchannel::Channel)));
-  } else {
-    uint8_t key[syncnoise::kDhLen];
-    syncchannel::PairedPhones table;
-    syncstore::loadTable(table);
-    ready_ =
-        syncstore::loadOrCreateStaticKey(key) && channel_->begin(&syncdevice::crypto(), key, table, syncstore::sink());
-    syncnoise::wipe(key, sizeof(key));
-    if (!ready_) LOG_ERR(kLogTag, "channel did not start");
-  }
-  LOG_INF(kLogTag, "heap with the pairing screen up: %lu free, %lu largest block",
-          static_cast<unsigned long>(ESP.getFreeHeap()), static_cast<unsigned long>(ESP.getMaxAllocHeap()));
+  if (link_ == nullptr || !link_->running()) link_ = nullptr;
   issue();
   renderScreen(HalDisplay::HALF_REFRESH);
 }
 
 void WalletPairActivity::onExit() {
-  // The code, the static key and any half-done handshake die here, not at the
-  // next screen's leisure: a code that outlives its screen is a code nobody is
-  // watching (SyncChannel.h, "The code is one attempt, short-lived").
-  if (channel_) channel_->shutdown();
-  channel_.reset();
-  ready_ = false;
+  // The code dies with this screen, not at the link's leisure: a code that
+  // outlives its screen is a code nobody is watching (SyncChannel.h, "The code
+  // is one attempt, short-lived").
+  if (link_ != nullptr) link_->killCode();
   Activity::onExit();
 }
 
 void WalletPairActivity::issue() {
-  showingCode_ = ready_ && channel_->issueCode(millis());
-  if (ready_ && !showingCode_) LOG_INF(kLogTag, "no code: %u phones paired", channel_->table().count);
+  showingCode_ = link_ != nullptr && link_->issueCode(millis());
+  if (link_ != nullptr && !showingCode_) LOG_INF(kLogTag, "no code: %u phones paired", link_->pairedCount());
 }
 
 void WalletPairActivity::loop() {
@@ -80,15 +64,16 @@ void WalletPairActivity::loop() {
     renderScreen(HalDisplay::HALF_REFRESH);
     return;
   }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Left) && ready_ && channel_->table().count > 0) {
+  if (link_ != nullptr) link_->service();
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Left) && link_ != nullptr && link_->pairedCount() > 0) {
     if (!forgetArmed_) {
       forgetArmed_ = true;
       renderScreen(HalDisplay::FAST_REFRESH);
       return;
     }
     forgetArmed_ = false;
-    while (channel_->table().count > 0) channel_->forgetPhone(0);
-    if (!syncstore::saveTable(channel_->table())) LOG_ERR(kLogTag, "forget not stored");
+    if (!link_->forgetAllPhones()) LOG_ERR(kLogTag, "forget not stored");
     issue();
     renderScreen(HalDisplay::HALF_REFRESH);
     return;
@@ -98,10 +83,14 @@ void WalletPairActivity::loop() {
   // the panel. CMD:SCREENSHOT is ungated (T-2081), so a dead code left on the
   // glass is harmless but a live one is readable by any cable -- the reason the
   // lifetime is short at all.
-  if (showingCode_ && !channel_->codeAlive(millis())) {
+  if (showingCode_ && !link_->codeAlive(millis())) {
     showingCode_ = false;
     renderScreen(HalDisplay::HALF_REFRESH);
+    return;
   }
+  // A phone paired while the screen was up (the code is spent by then, so the
+  // branch above has usually already repainted; this catches the count).
+  if (link_ != nullptr && link_->pairedCount() != shownPaired_) renderScreen(HalDisplay::HALF_REFRESH);
 }
 
 void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
@@ -115,16 +104,17 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
                  nullptr);
   int y = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
 
-  const uint8_t paired = ready_ ? channel_->table().count : 0;
+  const uint8_t paired = link_ != nullptr ? link_->pairedCount() : 0;
+  shownPaired_ = paired;
   char line[96];
   snprintf(line, sizeof(line), tr(STR_SYNC_PAIRED_COUNT), static_cast<int>(paired));
   renderer.drawCenteredText(UI_10_FONT_ID, y, line, true);
   y += lineHeight + metrics.verticalSpacing;
 
   char qr[syncchannel::kQrTextLen + 1];
-  if (!ready_) {
+  if (link_ == nullptr) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_FAILED), true, EpdFontFamily::BOLD);
-  } else if (showingCode_ && channel_->qrText(millis(), qr, sizeof(qr))) {
+  } else if (showingCode_ && link_->qrText(millis(), qr, sizeof(qr))) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_SCAN), true, EpdFontFamily::BOLD);
     y += lineHeight + metrics.verticalSpacing;
     // As large as the width allows and no larger than the space above the

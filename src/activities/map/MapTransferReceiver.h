@@ -156,6 +156,26 @@ class MapTransferReceiver {
   // common case and not an error path.
   void detach();
 
+  // --- The sealed path (T-2098) -------------------------------------------
+  //
+  // The wallet screen does not hand this receiver the BLE hooks. It hands them
+  // to WalletSyncLink, which runs the sync channel and calls deliverFrame() with
+  // each transfer frame it opened inside a session, and linkDown() when the
+  // central goes away. Every status line then goes back through `sink`, which
+  // seals it -- a sealed transfer's answers are part of the session and never
+  // go out plain.
+  //
+  // In this mode every frame is sealed by construction, so `sealedSession` in
+  // the wallet gate is true; on the map and tile sync (attach()) it is false,
+  // and a wallet target is refused "not paired" there.
+  struct StatusSink {
+    void* ctx = nullptr;
+    void (*send)(void* ctx, const char* line) = nullptr;
+  };
+  void attachSealed(StatusSink sink);
+  void deliverFrame(const uint8_t* data, size_t len) { onFrame(data, len); }
+  void linkDown() { disconnectTrampoline(this); }
+
   // Counters for the map screen's debug readout. Activity task.
   struct Status {
     bool active = false;
@@ -258,6 +278,9 @@ class MapTransferReceiver {
   void abandon(const char* reason);
   // Refuses a frame without touching a transfer in flight.
   void refuse(const char* reason);
+  // Every status line leaves through here: plain on the transfer
+  // characteristic, or through statusSink_ when the frames are sealed.
+  void sendStatus(const char* line);
 
   // Reads the finished .part file back and returns its CRC32, or false if it
   // could not be read.
@@ -354,4 +377,8 @@ class MapTransferReceiver {
   // MapTransferGate.h, host-tested in test/map_transfer;
   // docs/transfer-receiver-threading.md has what it does not close.
   maptransfer::FrameGate gate_;
+
+  // Set once by attachSealed(), before the gate opens; read on the host task.
+  bool sealedOnly_ = false;
+  StatusSink statusSink_;
 };

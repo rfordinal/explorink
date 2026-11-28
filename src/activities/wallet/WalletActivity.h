@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "WalletStore.h"
+#include "WalletSyncLink.h"
 #include "activities/Activity.h"
 
 // Browse: one row per document in the wallet manifest.
@@ -73,6 +74,13 @@ class WalletActivity final : public Activity {
   // Shown on the pairing row. Read once per entry, and again after the pairing
   // screen closes, since that is the only place the count changes.
   uint8_t pairedPhones_ = 0;
+  // BLE, the sync channel and a sealed-only receiver while this screen is up
+  // (T-2098). nullptr when BLE did not come up; the wallet still browses.
+  std::unique_ptr<WalletSyncLink> link_;
+  // The receiver's completed count at the last list read, so a document that
+  // lands while the list is up reloads it.
+  uint32_t seenCompleted_ = 0;
+  void reloadList();
   uint32_t seen_ = 0;
   wallet::Error error_ = wallet::Error::None;
   int selected_ = 0;

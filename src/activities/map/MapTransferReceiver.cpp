@@ -298,6 +298,23 @@ void MapTransferReceiver::attach() {
   freeink::BlePositionServer::getInstance().setTransferHooks(hooks);
 }
 
+void MapTransferReceiver::attachSealed(const StatusSink sink) {
+  // No setTransferHooks(): WalletSyncLink holds the hooks and feeds this
+  // receiver through deliverFrame(). detach() still clears the hooks, which is
+  // harmless -- the link is closing too when it calls it.
+  sealedOnly_ = true;
+  statusSink_ = sink;
+  gate_.open();
+}
+
+void MapTransferReceiver::sendStatus(const char* line) {
+  if (sealedOnly_) {
+    if (statusSink_.send != nullptr) statusSink_.send(statusSink_.ctx, line);
+    return;
+  }
+  freeink::BlePositionServer::getInstance().sendTransferStatus(line);
+}
+
 void MapTransferReceiver::detach() {
   // Hooks off, then close the gate and wait. MapTransferGate.h has why the
   // order inside the gate is what makes this exclusive on two cores.
@@ -574,15 +591,12 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
       renderer_ != nullptr,
       total,
       static_cast<uint32_t>(wallet::kMaxManifestPlaintextBytes),
-      // No frame reaches this receiver through the sync channel yet: the
-      // channel belongs to the wallet screen, and the wallet screen does not
-      // own the BLE server until T-2097 moves it there (docs/sync-channel.md,
-      // "Where the channel lives"). So today every wallet transfer is refused
-      // "not paired", on the map and on tile sync alike -- which is T-2097's
-      // rule 1 for those two screens, arriving early. Tiles are untouched.
-      // T-2097 replaces this `false` with "this frame came out of
-      // SyncChannel::onFrame as DeliverInner".
-      false,
+      // True only on the wallet screen, where every frame reaching this
+      // receiver came out of SyncChannel::onFrame as DeliverInner
+      // (WalletSyncLink). On the map and tile sync it is false, so a wallet
+      // document is refused "not paired" there -- T-2097's rule 1 for those
+      // screens (docs/sync-channel.md, "Where the channel lives").
+      sealedOnly_,
   });
   if (walletGate.gate != maptransfer::WalletGate::None) {
     if (walletGate.gate == maptransfer::WalletGate::ManifestTooBig) {
@@ -724,7 +738,7 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
 
   char reply[48];
   snprintf(reply, sizeof(reply), "RDY %lu", static_cast<unsigned long>(total));
-  freeink::BlePositionServer::getInstance().sendTransferStatus(reply);
+  sendStatus(reply);
   LOG_INF(kLogTag, "begin %s, %lu bytes, crc %08lx", finalPath_, static_cast<unsigned long>(total),
           static_cast<unsigned long>(crc));
 }
@@ -1029,7 +1043,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
   char reply[48];
   snprintf(reply, sizeof(reply), "OK %lu %08lx", static_cast<unsigned long>(bytes),
            static_cast<unsigned long>(actualCrc));
-  freeink::BlePositionServer::getInstance().sendTransferStatus(reply);
+  sendStatus(reply);
   // The high-water mark is the measurement behind the decision to do SD I/O
   // on the NimBLE host task rather than hand chunks to a worker: if this ever
   // gets close to zero, that decision is the thing to revisit.
@@ -1097,7 +1111,7 @@ void MapTransferReceiver::abandon(const char* reason) {
   portEXIT_CRITICAL(&g_mux);
   char reply[64];
   snprintf(reply, sizeof(reply), "ERR %s", reason);
-  freeink::BlePositionServer::getInstance().sendTransferStatus(reply);
+  sendStatus(reply);
   LOG_ERR(kLogTag, "transfer failed: %s", reason);
 }
 
@@ -1133,7 +1147,7 @@ void MapTransferReceiver::refuse(const char* reason) {
   portEXIT_CRITICAL(&g_mux);
   char reply[64];
   snprintf(reply, sizeof(reply), "ERR %s", reason);
-  freeink::BlePositionServer::getInstance().sendTransferStatus(reply);
+  sendStatus(reply);
   LOG_ERR(kLogTag, "refused: %s", reason);
 }
 

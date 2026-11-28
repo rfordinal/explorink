@@ -31,6 +31,17 @@ WalletActivity::WalletActivity(GfxRenderer& renderer, MappedInputManager& mapped
                                const int openCode)
     : Activity("Wallet", renderer, mappedInput), openItem_(openItem), openCode_(openCode) {}
 
+void WalletActivity::reloadList() {
+  if (!entries_) return;
+  stored_ = 0;
+  seen_ = 0;
+  error_ = wallet::Error::None;
+  if (!wallet::Store::listItems(entries_.get(), kMaxItems, renderer, stored_, seen_, declared_, error_)) {
+    LOG_INF(kLogTag, "no list: error %u", static_cast<unsigned>(error_));
+  }
+  if (selected_ >= rowCount()) selected_ = rowCount() - 1;
+}
+
 void WalletActivity::onEnter() {
   Activity::onEnter();
 
@@ -49,6 +60,17 @@ void WalletActivity::onEnter() {
     syncstore::loadTable(table);
     pairedPhones_ = table.count;
   }
+  // The sync link. Only when the gate is really open: a wallet with no key
+  // cannot seal what arrives, and the receiver would refuse it anyway.
+  if (wallet::Session::instance().hasKey()) {
+    link_ = makeUniqueNoThrow<WalletSyncLink>(&renderer);
+    if (!link_ || !link_->start()) {
+      LOG_ERR(kLogTag, "no sync link; documents cannot arrive on this visit");
+      link_.reset();
+    } else {
+      seenCompleted_ = link_->transferStatus().completed;
+    }
+  }
   LOG_INF(kLogTag, "heap with the browse list up (%s manifest): %lu free, %lu largest block",
           wallet::treeIsEncrypted() ? "encrypted" : "cleartext", static_cast<unsigned long>(ESP.getFreeHeap()),
           static_cast<unsigned long>(ESP.getMaxAllocHeap()));
@@ -64,6 +86,8 @@ void WalletActivity::onEnter() {
 }
 
 void WalletActivity::onExit() {
+  if (link_) link_->stop();
+  link_.reset();
   Activity::onExit();
   entries_.reset();
   stored_ = 0;
@@ -77,6 +101,19 @@ void WalletActivity::loop() {
   // been open (docs/wallet-crypto.md, "The key's lifetime").
   auto& session = wallet::Session::instance();
   if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) session.touch();
+  if (link_) {
+    link_->service();
+    const MapTransferReceiver::Status t = link_->transferStatus();
+    // A transfer in flight counts as use: the idle lock must not drop the key
+    // between two chunks of a document a paired phone is sending.
+    if (t.active) session.touch();
+    if (!t.active && t.completed != seenCompleted_) {
+      seenCompleted_ = t.completed;
+      LOG_INF(kLogTag, "a document landed; reading the list again");
+      reloadList();
+      renderScreen(HalDisplay::HALF_REFRESH);
+    }
+  }
   if (session.expireIfIdle()) {
     onGoHome(HomeMenuItem::WALLET);
     return;
@@ -125,12 +162,13 @@ void WalletActivity::loop() {
 
 void WalletActivity::openPairing() {
   LOG_INF(kLogTag, "open pairing");
-  startActivityForResult(std::make_unique<WalletPairActivity>(renderer, mappedInput), [this](const ActivityResult&) {
-    syncchannel::PairedPhones table;
-    syncstore::loadTable(table);
-    pairedPhones_ = table.count;
-    renderScreen(HalDisplay::HALF_REFRESH);
-  });
+  startActivityForResult(std::make_unique<WalletPairActivity>(renderer, mappedInput, link_.get()),
+                         [this](const ActivityResult&) {
+                           syncchannel::PairedPhones table;
+                           syncstore::loadTable(table);
+                           pairedPhones_ = table.count;
+                           renderScreen(HalDisplay::HALF_REFRESH);
+                         });
 }
 
 void WalletActivity::openSelected() {
@@ -148,9 +186,14 @@ void WalletActivity::openSelected() {
   // reading the manifest again. The result handler repaints, because this screen
   // does not override render() and the automatic post-pop update would leave the
   // document on the panel.
+  // A document is being read: nothing may rewrite the list under it.
+  if (link_) link_->setAccepting(false);
   startActivityForResult(
       std::make_unique<WalletViewActivity>(renderer, mappedInput, itemIndex, entries_[itemIndex].title, pageCount),
-      [this](const ActivityResult&) { renderScreen(HalDisplay::HALF_REFRESH); });
+      [this](const ActivityResult&) {
+        if (link_) link_->setAccepting(true);
+        renderScreen(HalDisplay::HALF_REFRESH);
+      });
 }
 
 void WalletActivity::openCodeStep(const int delta) {
@@ -174,9 +217,13 @@ void WalletActivity::openCodeStep(const int delta) {
 bool WalletActivity::openCodeAt(const int codeIndex, const uint16_t codeCount) {
   if (codeIndex < 0 || codeIndex >= static_cast<int>(codeCount)) return false;
   LOG_INF(kLogTag, "open item %d code %d of %u", selected_, codeIndex, static_cast<unsigned>(codeCount));
+  if (link_) link_->setAccepting(false);
   startActivityForResult(
       std::make_unique<WalletCodeActivity>(renderer, mappedInput, selected_, entries_[selected_].title, codeIndex),
-      [this](const ActivityResult&) { renderScreen(HalDisplay::HALF_REFRESH); });
+      [this](const ActivityResult&) {
+        if (link_) link_->setAccepting(true);
+        renderScreen(HalDisplay::HALF_REFRESH);
+      });
   return true;
 }
 
