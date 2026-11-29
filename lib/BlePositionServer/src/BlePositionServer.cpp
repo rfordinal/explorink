@@ -392,7 +392,10 @@ bool BlePositionServer::begin(const char* deviceName) {
   }
   LOG_DBG("BLEPOS", "begin: NimBLEDevice::init done");
 
-#if !defined(CONFIG_FREERTOS_UNICORE) || !CONFIG_FREERTOS_UNICORE
+  // Keyed on the IPC config symbol, not on the chip: the simulator's stub
+  // FreeRTOS has neither it nor xTaskGetHandle, and the C3 has it but is
+  // single core, with no ipc0 to ask about.
+#if defined(CONFIG_ESP_IPC_TASK_STACK_SIZE) && !(defined(CONFIG_FREERTOS_UNICORE) && CONFIG_FREERTOS_UNICORE)
   // The controller allocates its interrupt from ipc0 (btdm_intr_alloc ->
   // esp_intr_alloc -> heap_caps_malloc), and a level-1 interrupt can stack its
   // frame on top of that. At ESP-IDF's generic 1024 B that overflowed on an X4
