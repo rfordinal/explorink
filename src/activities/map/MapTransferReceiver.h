@@ -85,6 +85,10 @@ class GfxRenderer;
 // back off the card, not accumulated from the arriving chunks: that checks
 // what the card holds, which is the thing MapTileReader will open.
 //
+// The rename itself replaces an existing file by moving it aside first and
+// deleting it only after the new one is in place, so a failed rename leaves the
+// previous file where it was (MapTransferReplace.h, T-2113).
+//
 // ## Threading
 //
 // Every frame, the disconnect notice and all SD I/O run on the NimBLE host

@@ -349,7 +349,8 @@ older or plainer mode. There is no unencrypted fallback (invariant 2).
   paired phone with a bug must not be able to do it either.
 - **T-2113 item 1**: a push while the map is open is refused outright once
   T-2097 lands; until then this channel does not touch the map. The idle-lock gap
-  itself stays a T-2113 fix.
+  itself is closed by T-2113: with no wallet screen up, the main loop runs the
+  same 120 s clock (`wallet-crypto.md`, "The key's lifetime").
 - **T-2103**: closed by the wallet-path refusal in item 5 above.
 
 ## Costs and risks to measure before building

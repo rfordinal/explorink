@@ -36,6 +36,18 @@ the device without asking"). **It is out of scope, and no product text may claim
 otherwise** -- not the site, not the user guide, not a release note. "Encrypted on
 the card" is true. "Encrypted on the device" is not.
 
+**The second case also covers everything a person who can run code reads**,
+because USB in hand is also a reflash: put any image on the board and it reads
+RAM, registers and flash at will. So these residues are inside the boundary and
+get no code (T-2113 item 5, decided 2026-11-29): the AES peripheral keeps the
+last key in its registers after a call; ESP-IDF's GCM and DMA code keep small
+keystream and stream blocks in their own frames and statics; the flash core dump
+keeps task stacks ("How a caller borrows K"). What the wallet does guard against
+inside the device is a copy that *outlives its use* where something else might
+write it out -- the card above all, because the card leaves the device. That is
+why K is borrowed per crypto call, why the C3 crash report carries no raw stack,
+and why the idle lock runs on every screen ("The key's lifetime").
+
 ## What is encrypted, and with what
 
 ```
@@ -951,10 +963,29 @@ and the wrap is AES-256-GCM over K under that KEK (`WalletKeyStore.cpp`).
   the pattern it is wrapping, so the two cannot disagree.
 - K is set on a successful unwrap and **cleared explicitly** on every one of:
   sleep (`enterDeepSleep()`, first thing it does), `CMD:WALLETLOCK`, a fresh
-  provisioning, and **120 seconds of idle** with a wallet screen up
-  (`Session::expireIfIdle()`, touched by any button so the timeout measures
-  idleness, not how long the screen has been open). Reboot needs no code: deep sleep
-  wake is a chip reset.
+  provisioning, and **120 seconds of idle on any screen** (touched by any
+  button on a wallet screen, and by a sealed transfer in flight, so the timeout
+  measures idleness, not how long a screen has been open). Reboot needs no code:
+  deep sleep wake is a chip reset.
+- **One idle clock, two callers, never both** (T-2113,
+  `src/activities/wallet/WalletIdleDecide.h`). While a wallet screen exists --
+  `WalletActivity` holds a `Session::ScreenClaim`, and the viewer, code and
+  pairing screens are pushed on top of it -- the screens run it
+  (`Session::expireIfIdle()`) and leave for Home when it fires. They have to be
+  the ones that see it: none of them checks `hasKey()` per frame, so a key
+  cleared under one leaves it drawing a wallet it cannot read. With no wallet
+  screen, `main.cpp`'s `loop()` runs the same clock after the activity loop
+  (`Session::expireIfIdleOffWalletScreens()`, log `wallet locked (idle, off the
+  wallet screens)`). Before T-2113 nothing ran it there: the map holds
+  auto-sleep off, so a device left with the map open held K for hours.
+- **The main loop cannot kill K under a transfer, and needs no check of its own
+  for that.** The only transfer that uses K is a sealed one, which runs only
+  through `WalletSyncLink`, which `WalletActivity` owns -- so it only exists
+  while a wallet screen holds the clock. There `WalletSyncLink::service()`
+  touches the session while a transfer is in flight and its session is live
+  (T-2098). The map and tile sync attach their receiver plain, and a wallet
+  file is `ERR not paired` there. A second timer would be a second thing that
+  could fire under a transfer.
 - The wipe is `secureWipe()`, a volatile write loop, not `memset` and not a
   destructor. A `memset` over a buffer that is about to die is a dead store and a
   release build may drop it, which is exactly how a key survives a "zeroize"; a
@@ -988,16 +1019,24 @@ Two reasons for that tightness, and one place it does not reach:
 
 - **Never across a transfer.** A `KeyCopy` held across a whole transfer would
   bring back the bug it replaced, one level up: a key that survives a lock.
-- **Never across a card read or write.** On a C3 a panic copies 1 KB of the
-  faulting task's stack into RTC memory, and the next boot writes it as hex to
-  `/crash_report.txt` on the card (`lib/hal/HalSystem.cpp`,
-  `__wrap_panic_print_backtrace` and `checkPanic()`). A destructor does not run on
-  a panic. A copy alive while a card fault panics is a key written to the card in
-  the clear, which is the one thing the wallet promises the card never holds.
-  Security review, 2026-11-28. The window cannot be zero: mbedtls's own AES
-  context holds the key on the stack for the length of the call, as it did before
-  T-2104. The S3 writes no stack to the card (`#if !__riscv`).
-- **The flash core dump is a different place, and it is inside the boundary.**
+- **Never across a card read or write.** A destructor does not run on a panic,
+  so a copy alive while a card fault panics is whatever the panic handler keeps.
+  Until T-2113 a C3 panic copied 1 KB of raw stack into RTC memory and the next
+  boot wrote it as hex to `/crash_report.txt` on the card: a key copy, mbedtls's
+  AES context (it holds the key on the stack for the length of every call), the
+  walked pattern and KDF buffers, and during a push NimBLE's 512-byte write
+  buffer, i.e. document plaintext. **Decided 2026-11-29 (T-2113 item 3): the card
+  report carries no raw stack.** It keeps the exception registers (`MEPC`, `RA`,
+  `SP`, `MCAUSE`, `MTVAL`) and the stack words that point into code -- the
+  backtrace candidates (`lib/hal/HalSystem.cpp`, the comment above `PanicRegs`).
+  A key word lands in the C3's code ranges about once in 500, so one 32-bit word
+  of K can still reach the card that way: 32 of 256 bits at an unknown offset,
+  which does not shorten a search for the rest. The rule "one copy, one crypto
+  call" stays: it keeps the key out of the flash core dump's *long-lived*
+  frames too. The S3 writes no stack and no registers to the card
+  (`#if !__riscv`). `crash-reporting.md` has what the report holds now.
+- **The flash core dump is a different place, and it is inside the boundary.
+  Decided, not overlooked (T-2113 item 6, 2026-11-29).**
   `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y` in ELF format (the framework's prebuilt
   `framework-arduinoespressif32-libs/<chip>/sdkconfig`, both `esp32c3` and
   `esp32s3`, read 2026-11-28; partition `coredump` at `0xFF0000`,
@@ -1006,6 +1045,10 @@ Two reasons for that tightness, and one place it does not reach:
   lands in flash. Flash is already declared readable with a cable in hand ("The
   threat boundary, first"), so this widens nothing the wallet promises; it is
   written here so nobody reads "never across a card read" as "never in a dump".
+  Turning the dump off would cost the only *where* a crash ever gives us
+  (`crash-reporting.md`) and buy nothing against a person who can already read
+  flash. The difference from the card report is the whole reason the two are
+  decided differently: **the card leaves the device, the flash does not.**
 
 Gates that only decide whether to start use `hasKey()`, which reads no bytes.
 The sealer remembers which key it started under with `keyGeneration()`, which
@@ -1017,7 +1060,7 @@ board (`env:x4pro`, `env:t5s3pro`: NimBLE on core 0, the Arduino task on core 1,
 `CONFIG_FREERTOS_UNICORE` unset) a sleep -- `clear("sleep")`, the only lock those
 builds can land during a transfer, because `CMD:WALLETLOCK` sits behind
 `ENABLE_WALLET_TEST_CMDS`, which only the single-core `env:default` sets, and the
-idle lock runs only on wallet screens -- could land between
+idle lock is held off by a transfer in flight -- could land between
 the null check and `mbedtls_aes_setkey_enc()`, or inside it. The asset sealer then
 enciphered the rest of the file under a half-zeroed key, the hash and the CRC
 passed because both are over the plaintext, and the file was renamed over the

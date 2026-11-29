@@ -7,7 +7,7 @@ different failure modes. Know which one you are looking at.
 |---|---|---|
 | written by | our code, `lib/hal/HalSystem.cpp:96` | ESP-IDF, in the panic handler |
 | lives on | SD card, `/crash_report.txt` | flash, partition `coredump` at `0xFF0000` |
-| holds | version, panic reason, last log lines, stack words | registers, every task's stack, full backtrace |
+| holds | version, panic reason, last log lines; on a C3 also the exception registers and the stack words that point into code (no raw stack since T-2113) | registers, every task's stack, full backtrace |
 | readable | open the card | needs the matching ELF and a gdb |
 | survives | until the next crash overwrites it | until the next **panic** overwrites it |
 | backtrace on Xtensa | **no, never** | yes |
@@ -24,20 +24,67 @@ was a panic boot it writes the file and the device later shows
 `CrashActivity` (`src/main.cpp:513`).
 
 The file holds `TRAILINK_VERSION`, the panic reason, the tail of the log ring
-buffer, and a stack dump. The log tail is the useful part: it is the last thing
+buffer, and on a C3 a `Registers:` block and a `Code addresses on the stack`
+block (below). The log tail is the useful part: it is the last thing
 the firmware said before it died, and the first lines of the *new* boot are
 appended to it, because the report is written after boot has started. The
 timestamp resetting to `[1]` is where the crash was.
 
+### No raw stack on the card, since T-2113
+
+Until 2026-11-29 a C3 panic copied the first 1 KB above the faulting task's
+stack pointer into RTC memory and the next boot wrote it, all of it, as a
+`Stack memory:` hex dump. That 1 KB holds whatever the crashing frame held, and
+the wallet keeps secrets on stacks for the length of a call: mbedtls's AES
+context with the key in it, the walked unlock pattern and KDF buffers, and
+during a wallet push NimBLE's 512-byte write buffer, which is document
+plaintext. The card leaves the device. So the report no longer carries raw
+stack words (`wallet-crypto.md`, "How a caller borrows K", has the decision).
+
+What it carries instead, filled by `__wrap_panic_print_backtrace()` in
+`lib/hal/HalSystem.cpp`:
+
+```text
+Registers:
+MEPC 0x42xxxxxx  RA 0x42xxxxxx  SP 0x3FCxxxxx
+MCAUSE 0x00000005  MTVAL 0x00000000
+
+Code addresses on the stack (sp+offset: value):
++0012: 0x42xxxxxx
+...
+```
+
+- `MEPC` is where it faulted, `RA` the caller. Feed both to `addr2line` with the
+  matching ELF -- the archived one, never a rebuild.
+- The list is every word in that same 1 KB that falls in the C3's code ranges
+  (`SOC_IROM_LOW..HIGH`, `SOC_IRAM_LOW..HIGH`, `soc/soc.h`), at most 32, with its
+  offset above `SP`. Those are the return-address candidates -- the part of the
+  old dump that turned into a backtrace. Some are stale words, not live frames;
+  read them as candidates, as before.
+- Plain range compares, not `esp_ptr_executable()`: that one is an out-of-line
+  flash function, and the panic handler may call IRAM code only.
+- A random word lands in those ranges about once in 500. A key word or a
+  plaintext word can therefore still appear as a "code address"; a single
+  32-bit fragment, not a secret.
+
+Anything a person needs beyond that -- locals, a pointer's target, another task
+-- is in the flash coredump, which keeps every stack whole and is inside the
+wallet's declared boundary (flash is readable with a cable in hand).
+
+**Not yet seen on a board.** The format above is read off the code; no C3 has
+panicked on this build.
+
 ### Gap 1: the stack dump is always empty on Xtensa
 
-`__wrap_panic_print_backtrace()` (`lib/hal/HalSystem.cpp:36`) only fills
-`panicStack` under `#if !__riscv` being false — line 42 returns early on
-anything that is not RISC-V. X4 is a C3 and gets a stack. **The T5 S3 Pro and
-every other S3 board get nothing**, always, on every crash.
+`__wrap_panic_print_backtrace()` (`lib/hal/HalSystem.cpp`) fills the
+registers and the code-address list only under `#if __riscv`; the `#if !__riscv`
+branch returns early on anything that is not RISC-V. The X4 and X3 are C3s and
+get them. **The T5 S3 Pro and every other S3 board get nothing**, always, on
+every crash.
 
-So on an S3, an empty `Stack memory:` block is not a fact about the crash. It
-is the tool not working. Do not read anything into it.
+So on an S3 the report has no `Registers:` block (and, before T-2113, an empty
+`Stack memory:` block). That is not a fact about the crash. It is the tool not
+filling it. Do not read anything into it.
 
 ### Gap 2: an empty panic reason means a CPU exception
 
