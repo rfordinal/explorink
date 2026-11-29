@@ -119,14 +119,19 @@ void WalletSyncLink::service() {
   {
     Lock l(lock_);
     if (!acceptOpen_) return;
-    const uint32_t now = millis();
+    // The host task's fields first, the clock last, so a frame that ends in
+    // between moves its anchor forward of nothing we hold; elapsedMs() covers
+    // what ordering alone cannot (an S3 runs both tasks at once).
     walletaccept::AcceptClock c;
     c.acceptOpen = true;
     c.admittedSync = admittedSync_;
     c.transferActive = active;
     c.frameInProgress = frameInProgress_;
-    c.msSinceRiderInput = now - riderInputMs_;
-    c.msSinceLastFrame = now - lastFrameEndMs_;
+    const uint32_t lastFrameEnd = lastFrameEndMs_;
+    const uint32_t riderInput = riderInputMs_;
+    const uint32_t now = millis();
+    c.msSinceRiderInput = walletaccept::elapsedMs(now, riderInput);
+    c.msSinceLastFrame = walletaccept::elapsedMs(now, lastFrameEnd);
     const walletaccept::Expiry e = walletaccept::checkExpiry(c);
     if (e == walletaccept::Expiry::Keep) return;
     LOG_INF(kLogTag, "accept expiry: %lu ms since the rider, %lu ms since the last frame, transfer %s",
@@ -136,7 +141,9 @@ void WalletSyncLink::service() {
     // the host task is inside a frame: the receiver may have sealed a status
     // line it has not sent yet, and a notice sealed after it but indicated
     // before it would reach the phone out of nonce order. Only the absolute
-    // ceiling can close mid-frame, and it then closes without a notice.
+    // ceiling can close mid-frame, and it then closes without a notice. A line
+    // the host task sealed earlier and PARKED (indication slot busy) is the
+    // other half of that order: sendTransferStatus() queues behind it.
     if (!c.frameInProgress && channel_.sessionOpen() && channel_.sealLine(walletaccept::expiryLine(e))) {
       std::strncpy(out, channel_.line(), sizeof(out) - 1);
       out[sizeof(out) - 1] = '\0';
@@ -238,7 +245,7 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
       // here, after the frame opened, because the opcode is inside the seal.
       bool capRefused = false;
       if (o == syncchannel::Outcome::DeliverInner && channel_.inner()[0] == maptransfer::kOpBegin &&
-          !walletaccept::newTransferAllowed(millis() - riderInputMs_)) {
+          !walletaccept::newTransferAllowed(walletaccept::elapsedMs(millis(), riderInputMs_))) {
         capRefused = true;
         if (channel_.sealLine(walletaccept::kCapRefusalLine)) {
           std::strncpy(out, channel_.line(), sizeof(out) - 1);

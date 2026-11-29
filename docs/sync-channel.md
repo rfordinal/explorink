@@ -594,9 +594,39 @@ pushes the cap on with any button. A cap that halves a first sync gets turned
 off. The grace is about 4.3 MB at the C3's 7.3 KB/s, far above any wallet asset.
 
 **Why it is safe against the idle lock.** The cap and the quiet close end the
-session; `service()` touches the key only while a session is live. So a
-bounded accept also stops holding the idle lock off, and the key then dies in
-120 s as it always has. There is still exactly one timer on the key.
+session; `service()` touches the key only while a transfer is active **and**
+its session is live. So a bounded accept also stops holding the idle lock off,
+and the key then dies in 120 s as it always has. There is still exactly one timer on the key.
+
+**Two clocks written by two tasks.** The rider anchor is written on the
+activity task, the frame anchor on the NimBLE host task, and neither under the
+channel lock. An anchor can therefore be read as later than `now` -- on an S3
+the tasks run at once, on a C3 the host task preempts -- and plain `now - since`
+would wrap to about 4.29e9 and close a live sync as "quiet" or "cap". Every
+elapsed time goes through `walletaccept::elapsedMs()`, which reads a negative
+gap as 0 (host test `AnAnchorLaterThanNowIsJustNow`; a mutant back to plain
+subtraction fails it). Found by review 2026-11-29, not on a board.
+
+**Sealed lines leave in order.** A sealed status line carries the next Noise
+nonce, so one sent before an older line reaches the phone undecryptable.
+`BlePositionServer::sendTransferStatus()` used to indicate at once even with
+older lines parked (indication slot busy), which could reorder the receiver's
+own lines as well as the close notice. It now parks behind anything parked, and
+`flushTransferStatus()` sends the queue in order. Review 2026-11-29; the
+reorder itself was never seen on a board.
+
+**Open: 20 s may be short for a real phone.** Quiet counts the gap after OPEN
+and between documents too. A phone that renders or encrypts a large document
+between transfers, or that the OS throttles in the background, could pass 20 s
+and see `ERR sync idle` in the middle of an honest sync. `blepush.py` never
+comes near it. Measure the gap with the Android sender (T-174) before the
+number is final; the maintainer's rule is "seconds, not minutes".
+
+**What the host does not reach**: `WalletSyncLink` itself -- the cap refusal in
+`handleFrame`, the notice in `service()`, the frame bracketing. It needs
+NimBLE and FreeRTOS, the same gap T-2106 closed for the receiver. Only the rules
+in `WalletAcceptDecide.h` are host-tested; the wiring is proven by W68-W70 on
+the boards.
 
 **A bench build may shorten the cap**: `WALLET_ACCEPT_CAP_MS` and
 `WALLET_ACCEPT_CAP_GRACE_MS` through `PLATFORMIO_BUILD_FLAGS`, never in

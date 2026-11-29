@@ -185,14 +185,29 @@ TEST(WalletAcceptBound, TheCapWinsTheLogWhenBothHold) {
   EXPECT_STRNE(walletaccept::expiryReason(Expiry::Cap), walletaccept::expiryReason(Expiry::SenderQuiet));
 }
 
-TEST(WalletAcceptBound, MillisWrapDoesNotFireOrHoldTheClock) {
-  // The link computes now - anchor in uint32_t; across the 49.7-day wrap the
-  // difference is still the elapsed time.
+TEST(WalletAcceptBound, AnAnchorLaterThanNowIsJustNow) {
+  // The race the review found: the activity task reads millis() = T, then the
+  // host task stores lastFrameEnd = T + 1. Plain subtraction wraps to ~4.29e9
+  // and would close a live sync as "quiet" or "cap".
+  const uint32_t now = 1000000u;
+  EXPECT_EQ(walletaccept::elapsedMs(now, now + 1u), 0u);
+  EXPECT_EQ(walletaccept::elapsedMs(now, now + 5000u), 0u);
+  EXPECT_EQ(walletaccept::checkExpiry(
+                admitted(walletaccept::elapsedMs(now, now + 1u), walletaccept::elapsedMs(now, now + 1u))),
+            Expiry::Keep);
+  EXPECT_EQ(walletaccept::elapsedMs(now, now), 0u);
+  EXPECT_EQ(walletaccept::elapsedMs(now, now - 1234u), 1234u);
+}
+
+TEST(WalletAcceptBound, ElapsedSurvivesTheMillisWrap) {
+  // Across the 49.7-day rollover the elapsed time is still the elapsed time.
   const uint32_t anchor = 0xFFFFFF00u;
-  const uint32_t now = anchor + 1000u;  // wraps
-  EXPECT_EQ(walletaccept::checkExpiry(admitted(now - anchor, now - anchor)), Expiry::Keep);
-  const uint32_t later = anchor + kSenderQuietMs;
-  EXPECT_EQ(walletaccept::checkExpiry(admitted(later - anchor, later - anchor)), Expiry::SenderQuiet);
+  EXPECT_EQ(walletaccept::elapsedMs(anchor + 1000u, anchor), 1000u);
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(walletaccept::elapsedMs(anchor + kSenderQuietMs, anchor),
+                                               walletaccept::elapsedMs(anchor + kSenderQuietMs, anchor))),
+            Expiry::SenderQuiet);
+  // And past the longest an accept can live, it still counts up.
+  EXPECT_EQ(walletaccept::elapsedMs(anchor + kCapMs + kCapGraceMs, anchor), kCapMs + kCapGraceMs);
 }
 
 TEST(WalletAcceptBound, TheDeviceSaysWhyItClosed) {

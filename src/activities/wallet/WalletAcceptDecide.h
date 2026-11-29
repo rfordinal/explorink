@@ -130,6 +130,18 @@ inline constexpr uint32_t kCapGraceMs = WALLET_ACCEPT_CAP_GRACE_MS;
 // A frame being handled never counts as quiet at all.
 inline constexpr uint32_t kSenderQuietMs = 20u * 1000u;
 
+// Time since an anchor another task writes. `now` and the anchor are read
+// without one lock, so the anchor can be LATER than `now`: the activity task
+// reads millis(), then the host task finishes a frame and stores a newer
+// lastFrameEnd (or the reverse for a rider press). Plain `now - since` then
+// wraps to about 4.29e9 and fires the cap or the quiet close in the middle of
+// a sync (review, 2026-11-29). A negative gap is "just now", so 0. Wrap-safe
+// for gaps under 24 days; the accept never lives past kCapMs + kCapGraceMs.
+inline uint32_t elapsedMs(const uint32_t now, const uint32_t since) {
+  const int32_t d = static_cast<int32_t>(now - since);
+  return d > 0 ? static_cast<uint32_t>(d) : 0u;
+}
+
 // Whether a transfer may START now. Asked for a sealed BEGIN only: a chunk or
 // an abort of a transfer already running is never refused by the cap.
 inline bool newTransferAllowed(const uint32_t msSinceRiderInput) { return msSinceRiderInput < kCapMs; }

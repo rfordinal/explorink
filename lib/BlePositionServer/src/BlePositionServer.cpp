@@ -1236,10 +1236,18 @@ bool BlePositionServer::sendTransferStatus(const char* line) {
   // spent waiting here is a millisecond the thing being waited for cannot
   // happen. The old 8x25 ms loop was both too short to outlast a 3000 ms
   // command-channel confirm and 200 ms of host task held for nothing.
-  if (g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
+  //
+  // Never ahead of a parked line, though: a sealed line carries the next Noise
+  // nonce, and one indicated before an older parked one reaches the phone out
+  // of order and fails to open there (review, 2026-11-29). So with anything
+  // parked, this line parks too and flushTransferStatus() sends them in order.
+  portENTER_CRITICAL(&g_mux);
+  const bool queued = pendingStatusHead_ != pendingStatusTail_;
+  portEXIT_CRITICAL(&g_mux);
+  if (!queued && g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
 
-  // Busy: the command channel is holding the connection's one indication slot.
-  // Park the line for flushTransferStatus() on the activity task.
+  // Busy, or behind a parked line: park it for flushTransferStatus() on the
+  // activity task.
   portENTER_CRITICAL(&g_mux);
   bool dropped = false;
   if (pendingStatusHead_ - pendingStatusTail_ >= kPendingStatusSlots) {
