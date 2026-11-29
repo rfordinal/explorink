@@ -517,6 +517,44 @@ loop and is not one" state (`power-management.md`). `esptool --no-stub chip-id`
 for a hard reset, then **one** command within 3 s of boot, brought it back
 (parent `docs/synchro.md`, "One stray byte wedges `CMD:`").
 
+### T-2113 on both chip families, 2026-11-29
+
+Branch `t2113-wallet-exposures` at `01d9cf5d`. X3 (`env:default`, C3) and
+`t5s3pro-b` (`env:t5s3pro`, S3), both verified booting `app0` by
+`tools/flash.py`; archived in the parent repo as
+`2026-11-29-x3-t2113-x3-0-good` and `2026-11-29-t5s3pro-b-t2113-t5b-0-good`.
+Both opened by walking the pattern with `CMD:BUTTON`. Read off the serial log,
+`blepush.py`'s replies and screenshots at 1:1.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W71 | unlocked, BACK at 47.03 s, map open: `wallet locked (idle, off the wallet screens)` at 167.08 s (120.04 s); `WALLETSTATUS unlocked=0`; Home > Wallet then drew the gate | BACK at 121.88 s, then Explore, which stopped on GNSS acquire (`mapGnssPosition` on): same log line at 241.92 s (120.04 s); Home > Wallet drew the gate |
+| W10 | list up, last press 53.82 s: `wallet locked (idle)` -- the screen's own clock, not the main loop's -- at 173.86 s, then Home | viewer up: `wallet locked (idle)` about 120 s after the last press, then Home |
+| W72 | the same 3-asset tree pushed twice: every asset and the manifest `OK`, no `ERR`, no `old copy is still at`; the document drew afterwards. A 20 KB `test/t2113.bin` pushed twice from the map, different CRCs, both `OK` | the same tree twice: all `OK`, no aside log; the document drew afterwards |
+| W54 | second push: 121 s from the accept press to the end, key still held | second push: 144 s from the press to the end, key still held |
+| W57 | `accept closed: the sync it admitted ended` after each push | same |
+| map refusal | a wallet asset pushed plain from the map: `ERR not paired`; sealed: `ERR bad opcode` | not run |
+
+**Not run in this pass**: W1-W9b, W11-W53, W55, W56, W58-W70, and the tile-sync
+screen's `not paired` refusal. The card listing was not read either -- no
+command lists files -- so "no `.old` left" rests on the receiver's log, which
+names a leftover aside when step 3 fails. The failed rename itself is host-only.
+The C3 crash report's new format is unseen: no board panicked.
+
+**Host task stack at `done`**: X3 772 B free on the first push, 644 B on the
+second; S3 136 B every time. Other sessions' S3 logs on `wallet-viewer` builds
+show 124-136 B, so this is not obviously new, but nobody built the base in the
+same hour to compare. 136 B is close to the 32 B the S3's end-of-stack
+watchpoint guards.
+
+**Two run traps, both host side.** The USB hub dropped all boards three times
+(`usb 3-1`, GenesysLogic `05e3:0610`). The first two drops reset both boards,
+because the capture had set `dtr`/`rts` low and every reopen passed the reset
+pattern; with pyserial defaults the third reopen left them running
+(`../../../docs/device-test-protocol.md`, the trap table). After it the X3
+answered no `CMD:` and printed nothing until a DTR/RTS pulse; the S3 dropped one
+press and one screenshot request, then caught up.
+
 ## What no scenario here reaches
 
 Say so in a report rather than implying coverage:
