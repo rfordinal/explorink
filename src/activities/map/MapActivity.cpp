@@ -3354,8 +3354,12 @@ void MapActivity::onEnter() {
     }
     LOG_DBG(kLogTag, "BlePositionServer.begin() returned");
     // After begin(), so the characteristics exist before anything can be
-    // written to them.
-    transfer_.attach();
+    // written to them. Only on success, same as the loop's restart below: an
+    // attached receiver with no stack under it reads "attached" while nothing
+    // can reach it, which is the state T-2111 was about. bleStartFailed_ keeps
+    // the loop from retrying, and onExit()'s detach() is a no-op on a closed
+    // gate.
+    if (!bleStartFailed_) transfer_.attach();
   } else {
     // Not a failure -- nobody asked for it. bleStartFailed_ drives the waiting
     // banner's error line, and there is no error to report.
@@ -4235,9 +4239,12 @@ void MapActivity::loop() {
       // detach() waits out a frame already inside, then end() takes the stack
       // down. Without the detach, end() clears the hooks behind the receiver's
       // back and its gate goes on reading "attached" (T-2111). needBle is false
-      // only with no transfer active, so this normally abandons nothing; a
-      // begin frame that lands in this window gets ERR "radio off" and the
-      // phone retries once Follow brings the radio back.
+      // only with no transfer active, so this normally abandons nothing. A
+      // begin frame that lands in this window is abandoned with ERR "radio
+      // off", but that line is only attempted: end() on the next line wipes a
+      // parked status line and can drop an accepted indication, so the phone
+      // may see nothing but the disconnect. onExit()'s "screen closed" has the
+      // same limit.
       transfer_.detach("radio off");
       ble.end();
     }

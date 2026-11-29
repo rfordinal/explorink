@@ -6375,8 +6375,10 @@ void loop() {
         // **Use it on the home screen, not on the map.** Nothing here asks who
         // owns the radio, because nothing can: `begin()` is idempotent and
         // `end()` is unconditional, so an OFF issued while the map is open
-        // takes the map's own channel down and the map will not notice until it
-        // is left and re-entered. The bench measures a screen that is not
+        // takes the map's own channel down without detaching its receiver
+        // (`end()` logs `transfer hooks still set`). In Follow the map's loop
+        // starts the radio again on the next tick and re-attaches (T-2111), so
+        // the OFF does not even hold there. The bench measures a screen that is not
         // driving the radio anyway -- that is the whole point of toggling it by
         // hand.
         //

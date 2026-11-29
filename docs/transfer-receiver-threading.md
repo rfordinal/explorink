@@ -67,20 +67,26 @@ pair `onEnter()`/`onExit()` already use, in the same order:
   then waits out anything already dispatched (above).
 - start: `begin()`, then `attach()`, and `attach()` only if `begin()`
   succeeded. A receiver attached to a stack that does not exist is the same
-  lie as below.
+  lie as below. `onEnter()` and the loop both follow this.
 
 `MapActivity::loop()` does this when Observe stops the radio and Follow (or a
 transfer) brings it back. Until T-2111 it called only `end()` and `begin()`:
 the hooks were gone after the first Observe round trip, every later frame was
 dropped as "no hook attached" (a DBG line), and the receiver's gate still read
 "attached". Autosync is Follow-only and rides this channel, so the field
-symptom was tiles that never arrive. A transfer cut by the Observe stop gets
-`ERR radio off`, not `ERR screen closed`.
+symptom was tiles that never arrive. A transfer cut by the Observe stop is
+abandoned with `ERR radio off`, not `ERR screen closed`, but the line is only
+attempted: `end()` runs next, wipes a parked status line
+(`pendingStatusHead_ = 0`) and can drop an indication it already accepted, so
+the phone may see only the disconnect. `onExit()` has the same limit.
 
 **The miss is observable now.** `end()` logs
-`end: transfer hooks still set, owner did not detach first` when it finds
+`end: transfer hooks still set, receiver was not detached first` when it finds
 hooks set. Every owner detaches first (`MapActivity`, `TileSyncActivity`,
-`WalletSyncLink::stop`), so that line means one did not.
+`WalletSyncLink::stop`), so that line means one did not, or that something
+other than an owner stopped the radio: `CMD:BLE OFF` (`ENABLE_BLE_CMD`, on in
+`env:t5s3pro`) on the map screen does exactly that. The map recovers there by
+itself, because in Follow its loop starts the radio again and re-attaches.
 
 **Run on the X3 (C3, `env:default`), 2026-11-29**, build `bc5ee6fd`
 (`docs/firmware-builds/2026-11-29-x3-t2111-reattach-b-good` in the parent repo).

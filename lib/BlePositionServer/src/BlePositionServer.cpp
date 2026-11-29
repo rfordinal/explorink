@@ -563,7 +563,9 @@ void BlePositionServer::end() {
   // outlives its owner.
   //
   // Every owner detaches first (MapTransferReceiver::detach, WalletSyncLink::
-  // stop), so hooks still set here mean one did not. That is not harmless: the
+  // stop), so hooks still set here mean either an owner did not, or something
+  // that is not an owner stopped the radio under one (CMD:BLE OFF on the map
+  // screen, a bench command, main.cpp). That is not harmless: the
   // owner's receiver still believes it is attached, and if the same screen
   // calls begin() again it receives nothing while saying it can. T-2111 was
   // exactly that, silent, on the map screen's Observe round trip. The clear
@@ -573,7 +575,7 @@ void BlePositionServer::end() {
   transferHooks_ = TransferHooks{};
   portEXIT_CRITICAL(&g_mux);
   if (hooksLeftSet) {
-    LOG_ERR("BLEPOS", "end: transfer hooks still set, owner did not detach first");
+    LOG_ERR("BLEPOS", "end: transfer hooks still set, receiver was not detached first");
   }
   transferSubscribed_ = false;
   commandSubscribed_ = false;
