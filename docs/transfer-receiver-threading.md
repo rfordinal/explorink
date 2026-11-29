@@ -85,8 +85,17 @@ the phone may see only the disconnect. `onExit()` has the same limit.
 hooks set. Every owner detaches first (`MapActivity`, `TileSyncActivity`,
 `WalletSyncLink::stop`), so that line means one did not, or that something
 other than an owner stopped the radio: `CMD:BLE OFF` (`ENABLE_BLE_CMD`, on in
-`env:t5s3pro`) on the map screen does exactly that. The map recovers there by
-itself, because in Follow its loop starts the radio again and re-attaches.
+`env:t5s3pro`) on the map screen does exactly that. In Follow the loop starts
+the radio again and re-attaches, so an idle map recovers by itself. An OFF in
+the middle of a transfer does not fully: `end()` fires no disconnect callback,
+so the receiver stays `active_`, `needBle` stays true, and the stale transfer is
+cleared only when the phone sends its next begin frame
+(`MapTransferDecide.h`, `ReclaimStaleThenProceed`). That predates T-2111.
+
+The loop also attaches whenever the radio is running and the receiver is not
+attached. That covers `onEnter()`'s `begin()` failing (no attach) followed by a
+`CMD:BLE ON`. It cannot replace the attach after the loop's own `begin()`: after
+`CMD:BLE OFF` the gate still reads attached while the hooks are gone.
 
 **Run on the X3 (C3, `env:default`), 2026-11-29**, build `bc5ee6fd`
 (`docs/firmware-builds/2026-11-29-x3-t2111-reattach-b-good` in the parent repo).

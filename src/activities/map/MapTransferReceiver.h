@@ -142,6 +142,10 @@ class MapTransferReceiver {
   // That is T-2111: the map screen's Observe round trip did exactly that.
   // Calling it again after detach() is supported -- the gate reopens.
   void attach();
+  // Whether attach() (or attachSealed()) ran since the last detach(). It says
+  // nothing about the BLE side: end() clears the hooks without touching this,
+  // which is why MapActivity re-attaches after its own begin() regardless.
+  bool attached() const { return gate_.attached(); }
 
   // Zeroes the landed/failed counters so a screen can start a second run without
   // leaving and coming back. Refuses while a transfer is in flight -- the numbers

@@ -6378,7 +6378,9 @@ void loop() {
         // takes the map's own channel down without detaching its receiver
         // (`end()` logs `transfer hooks still set`). In Follow the map's loop
         // starts the radio again on the next tick and re-attaches (T-2111), so
-        // the OFF does not even hold there. The bench measures a screen that is not
+        // the OFF does not even hold there -- except mid-transfer, where the
+        // abandoned transfer lingers until the phone's next begin frame
+        // (docs/transfer-receiver-threading.md). The bench measures a screen that is not
         // driving the radio anyway -- that is the whole point of toggling it by
         // hand.
         //

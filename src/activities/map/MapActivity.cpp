@@ -4233,6 +4233,15 @@ void MapActivity::loop() {
         // stack is the same lie T-2111 was -- the gate saying "attached" while
         // nothing can reach it.
         if (!bleStartFailed_) transfer_.attach();
+      } else if (ble.isRunning() && !transfer_.attached()) {
+        // A radio this screen did not start, under a receiver that is not
+        // attached: onEnter()'s begin() failed (no attach), and then CMD:BLE ON
+        // (main.cpp, devel builds) brought the stack up. Without this every
+        // frame is dropped until the screen is left. The branch above cannot
+        // be the only attach: after CMD:BLE OFF the gate still reads attached
+        // while end() cleared the hooks, so "not attached" alone would miss
+        // that case, and the begin() above is what re-registers them.
+        transfer_.attach();
       }
     } else if (ble.isRunning()) {
       // The same pair as onExit(), in the same order and for the same reason:
