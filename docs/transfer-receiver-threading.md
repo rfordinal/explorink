@@ -82,6 +82,24 @@ symptom was tiles that never arrive. A transfer cut by the Observe stop gets
 hooks set. Every owner detaches first (`MapActivity`, `TileSyncActivity`,
 `WalletSyncLink::stop`), so that line means one did not.
 
+**Run on the X3 (C3, `env:default`), 2026-11-29**, build `bc5ee6fd`
+(`docs/firmware-builds/2026-11-29-x3-t2111-reattach-b-good` in the parent repo).
+A 5,944-byte tile pushed with `tools/blepush.py --address`, map screen in
+Follow, after Observe was entered and left from the menu:
+
+| build | round trips | result |
+|---|---|---|
+| T-2114 final, before the fix | 1 | no status line in 15 s; device log `transfer frame dropped, no hook attached (31 bytes)` |
+| this fix | 1 | `OK 5944 0ba34bec` |
+| this fix | 2 more | `OK 5944 0ba34bec` |
+| this fix | left the map from Observe, re-entered | `OK 5944 0ba34bec`, `Exiting activity: Map` clean |
+
+Each Observe entry logs `heap: ... before end`, each exit `heap: ... before
+begin`, and no run logged the `hooks still set` line or any `[ERR]`. Not run:
+a transfer cut by the Observe stop (`ERR radio off`). It needs a begin frame
+inside one loop tick after `needBle` turns false, which a laptop push cannot
+aim at; that path is `detach()` as on screen exit, run under T-2104.
+
 Keeping the hooks across `end()` was the other option and was not taken: the
 clear in `end()` is what stops a callback outliving an owner that forgot to
 detach, and it costs nothing while the owners pair their calls.
