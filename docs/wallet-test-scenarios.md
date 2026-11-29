@@ -485,6 +485,30 @@ byte-identical to the plaintext. **The build identity did not move**:
 incremental build, so the binary was identified by its `elf_sha256` and by the
 round's new log strings in the ELF.
 
+**Third environment, `env:x4pro`, 2026-11-29**, same head (`f500e606`, code as
+`b5cb97f4`), Xteink X4 Pro `b8:1f:3f:d4:89:bc`, archived
+`2026-11-29-x4pro-t2114-final-x4pro-f-good`. Nobody had recorded this board's
+pattern, so its wallet was cleared by the maintainer's choice: NVS saved first
+(parent `~/.config/explorink/bench-wallets/`), `esptool erase-region 0x9000
+0x5000`, the card's `manifest.enc` and `manifest.bak` renamed `*.before-t2114`
+over the web server. The gate then offered setup and the board enrolled with
+`CMD:BUTTON` alone (pattern in parent `tools/devices.json`). Laptop paired by
+`blepush.py --pair-image`. Tree from `walletgen.py --demo --panel x4`.
+
+| # | X4 Pro (S3, 800x480) |
+|---|---|
+| W62 | 3 assets `EWA2`, `flags=05`, 16 B longer than sent, bytes 4..31 but 20 as sent, 44..47 zero. K born on the board, so proved through the panel: fit 48,000 B, detail window 0,480 of 1600x960, 1:1 window 800,619 of 2576x1819, **each byte-identical** to the plaintext |
+| W67 | after a reboot and the pattern: fit and 1:1 window 800,619 byte-identical |
+| W63 | same tree pushed twice: new nonces, **0 equal blocks** across 36,607 + 12,000 + 3,000 |
+| W64 | known plaintext under the victim's header: `ERR hash mismatch`; the victim's fit still byte-identical |
+| W65 | a pulled `EWA2` file pushed back: `ERR bad asset` |
+| W66 | not run: the old K went with the NVS wipe |
+
+One crash on the way, **not T-2114's**: the first wallet entry after a reboot
+panicked in `ipc0` while `NimBLEDevice::init()` brought the controller up, with
+`Stack canary watchpoint triggered (ipc0)`. The same entry after the next boot
+was clean. That is T-2086 / BUG-039 (parent `docs/crashes/2026-11-29-x4pro-ipc0-stack-canary/`).
+
 **A trap the S3 run paid for.** After the second push the S3 ignored every
 `CMD:` while its `[MEM]` heartbeat kept printing -- the "reads like a hung main
 loop and is not one" state (`power-management.md`). `esptool --no-stub chip-id`
