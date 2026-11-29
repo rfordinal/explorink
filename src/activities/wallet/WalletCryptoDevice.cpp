@@ -8,6 +8,8 @@
 #include <mbedtls/md.h>
 #include <mbedtls/pkcs5.h>
 
+#include "WalletIdleDecide.h"
+
 namespace wallet {
 
 namespace {
@@ -225,11 +227,15 @@ void Session::armRetryDelay(const uint8_t failures) {
 
 bool Session::expireIfIdle() {
   if (!hasKey()) return false;
-  // millis() wraps after 49 days; the subtraction is unsigned, so a wrap makes the
-  // difference large and the key dies early. Erring towards locked is the right
-  // direction for this particular bug.
-  if (millis() - lastTouchMs_ < kIdleTimeoutMs) return false;
+  if (!walletidle::idleExpired(millis(), lastTouchMs_, kIdleTimeoutMs)) return false;
   clear("idle");
+  return true;
+}
+
+bool Session::expireIfIdleOffWalletScreens() {
+  if (!walletidle::mainLoopExpires(hasKey(), screenClaims_, millis(), lastTouchMs_, kIdleTimeoutMs)) return false;
+  // Its own reason in the log, so a capture tells this clock from the screens'.
+  clear("idle, off the wallet screens");
   return true;
 }
 

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "WalletCryptoDevice.h"
 #include "WalletStore.h"
 #include "WalletSyncLink.h"
 #include "activities/Activity.h"
@@ -36,6 +37,12 @@ class WalletActivity final : public Activity {
   void loop() override;
 
  private:
+  // This screen and everything pushed on top of it run the wallet's idle clock;
+  // while it exists the main loop does not (WalletIdleDecide.h). A member, not a
+  // call in onEnter()/onExit(), so it is released by the same delete that ends
+  // the screen and cannot be left counted by an exit path that forgot it.
+  wallet::Session::ScreenClaim idleClaim_;
+
   // 24 rows is 1.2 KB. A wallet is a passport, a licence, an insurance card and
   // a few papers -- not a library. A manifest with more says so on screen
   // instead of silently hiding the rest.

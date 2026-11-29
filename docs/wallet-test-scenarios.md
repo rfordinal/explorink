@@ -142,6 +142,7 @@ chunk by chunk) and the stale-transfer reclaim at its exact 30 s boundary.
 | W11 | Unlock, sleep the device, wake it | Key gone | Sleep wipes the key first thing |
 | W12 | Ten consecutive wrong walks | Delays grow (1, 2, 4, 8, 16, 30 s), then the wrap is refused | Rate limiting. **Destructive:** the board then needs a re-provision |
 | W13 | Wrong walks, then power cycle before the delay expires | The delay is still owed | The counter is in NVS and is written before the next attempt |
+| W71 | Unlock, open the list, BACK to Home, open the map. Touch nothing for 120 s | Log `wallet locked (idle, off the wallet screens)` about 120 s after the last wallet-screen press; Home > Wallet then asks for the pattern. *devel:* `CMD:WALLETSTATUS` reads `unlocked=0` | T-2113 item 1. Before it the idle lock ran only on the wallet screens, the map holds auto-sleep off, and the key stayed in RAM for hours. W10 and W54 are its other half: a wallet screen still owns the clock, and a sealed transfer longer than 120 s still holds it off |
 
 ## C. Ingest: the device seals what arrives (T-2095)
 
@@ -162,6 +163,7 @@ anywhere else, or unsealed, is refused (section S).
 | W21 | Push an asset that already carries the encrypted flag | Refused | It was sealed under a key this board does not have |
 | W22 | Push a map tile | Unchanged behaviour, read-back CRC included | **Regression.** The tile path must not notice the wallet exists |
 | W44 | Push a large wallet asset to an unlocked board and lock the wallet with `CMD:WALLETLOCK` while bytes are still arriving | `ERR encrypt failed`, the `.part` file gone, the previous good asset still on the card and still opening | T-2104, item 1. Before it, a lock mid-copy could seal the rest under a half-zeroed key, pass both plaintext checks and rename over the good file. **A regression check of a lock between chunks, not a proof of item 1.** A `CMD:WALLETLOCK` lands between chunks, milliseconds apart; the race item 1 closes is microseconds inside one AES call, and the build before T-2104 already re-read the key per chunk, so it passes this row too. Item 1 is host-only (`WalletKeySlot.*`, `WalletIngest.AWalletLockedMidTransferEndsWithCipherFailed`). Locking needs the console while the push runs. Whether opening the port resets the board depends on the tool (`debugging_monitor.py` resets on open, `mapcmd.py` does not, parent repo notes); a port held open for the whole run is the untried way in (T-2104 plan, step 3). **Runs on a C3 only** (`env:default`): `CMD:WALLETLOCK` is behind `ENABLE_WALLET_TEST_CMDS`, which no S3 environment sets. **Not the power button**: sleep clears the key and then resets the chip, and whether the `ERR` and the `.part` removal finish before that is not established -- either way the good file is never renamed over by one sealed under a wrong or missing key (a last chunk borrowed just before the clear completes correctly sealed under K, and that replace is legitimate), and a `.part` left behind is truncated only when the same asset is pushed again (`O_TRUNC`, `MapTransferReceiver.cpp`, "A leftover .part") |
+| W72 | Push the same wallet asset twice to an unlocked board, then a map tile twice | Each push `OK`; the card holds the one file under its own name and **no `<name>.old`**; the document still opens | T-2113 item 2. The second push of a path goes through the aside swap (`MapTransferReplace.h`): old aside, new into place, aside deleted. A failed rename -- the case the swap exists for -- cannot be made on a board; it is host-only (`MapTransferReplace.*`, including a re-push after a power cut whose rename then fails) |
 
 ### C2. The device picks the nonce (T-2114)
 
@@ -514,6 +516,44 @@ was clean. That is T-2086 / BUG-039 (parent `docs/crashes/2026-11-29-x4pro-ipc0-
 loop and is not one" state (`power-management.md`). `esptool --no-stub chip-id`
 for a hard reset, then **one** command within 3 s of boot, brought it back
 (parent `docs/synchro.md`, "One stray byte wedges `CMD:`").
+
+### T-2113 on both chip families, 2026-11-29
+
+Branch `t2113-wallet-exposures` at `01d9cf5d`. X3 (`env:default`, C3) and
+`t5s3pro-b` (`env:t5s3pro`, S3), both verified booting `app0` by
+`tools/flash.py`; archived in the parent repo as
+`2026-11-29-x3-t2113-x3-0-good` and `2026-11-29-t5s3pro-b-t2113-t5b-0-good`.
+Both opened by walking the pattern with `CMD:BUTTON`. Read off the serial log,
+`blepush.py`'s replies and screenshots at 1:1.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W71 | unlocked, BACK at 47.03 s, map open: `wallet locked (idle, off the wallet screens)` at 167.08 s (120.04 s); `WALLETSTATUS unlocked=0`; Home > Wallet then drew the gate | BACK at 121.88 s, then Explore, which stopped on GNSS acquire (`mapGnssPosition` on): same log line at 241.92 s (120.04 s); Home > Wallet drew the gate |
+| W10 | list up, last press 53.82 s: `wallet locked (idle)` -- the screen's own clock, not the main loop's -- at 173.86 s, then Home | viewer up: `wallet locked (idle)` about 120 s after the last press, then Home |
+| W72 | the same 3-asset tree pushed twice: every asset and the manifest `OK`, no `ERR`, no `old copy is still at`; the document drew afterwards. A 20 KB `test/t2113.bin` pushed twice from the map, different CRCs, both `OK` | the same tree twice: all `OK`, no aside log; the document drew afterwards |
+| W54 | second push: 121 s from the accept press to the end, key still held | second push: 144 s from the press to the end, key still held |
+| W57 | `accept closed: the sync it admitted ended` after each push | same |
+| map refusal | a wallet asset pushed plain from the map: `ERR not paired`; sealed: `ERR bad opcode` | not run |
+
+**Not run in this pass**: W1-W9b, W11-W53, W55, W56, W58-W70, and the tile-sync
+screen's `not paired` refusal. The card listing was not read either -- no
+command lists files -- so "no `.old` left" rests on the receiver's log, which
+names a leftover aside when step 3 fails. The failed rename itself is host-only.
+The C3 crash report's new format is unseen: no board panicked.
+
+**Host task stack at `done`**: X3 772 B free on the first push, 644 B on the
+second; S3 136 B every time. Other sessions' S3 logs on `wallet-viewer` builds
+show 124-136 B, so this is not obviously new, but nobody built the base in the
+same hour to compare. 136 B is close to the 32 B the S3's end-of-stack
+watchpoint guards.
+
+**Two run traps, both host side.** The USB hub dropped all boards three times
+(`usb 3-1`, GenesysLogic `05e3:0610`). The first two drops reset both boards,
+because the capture had set `dtr`/`rts` low and every reopen passed the reset
+pattern; with pyserial defaults the third reopen left them running
+(`../../../docs/device-test-protocol.md`, the trap table). After it the X3
+answered no `CMD:` and printed nothing until a DTR/RTS pulse; the S3 dropped one
+press and one screenshot request, then caught up.
 
 ## What no scenario here reaches
 

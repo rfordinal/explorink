@@ -18,6 +18,9 @@ add_executable(WalletTest
   # The key's holder: a copy under the lock clear() takes, never a pointer into
   # it (T-2104). Header-only; the device binds the lock to a portMUX.
   WalletKeySlotTest.cpp
+  # Who runs the 120 s idle lock off the wallet screens (T-2113). The Session
+  # needs FreeRTOS; the rule beside it does not.
+  WalletIdleTest.cpp
   ${REPO_ROOT}/src/activities/wallet/WalletManifestParser.cpp
   ${REPO_ROOT}/lib/JsonParser/StreamingJsonParser.cpp
   # The hint-label width check measures with the firmware's own font table

@@ -85,6 +85,10 @@ class GfxRenderer;
 // back off the card, not accumulated from the arriving chunks: that checks
 // what the card holds, which is the thing MapTileReader will open.
 //
+// The rename itself replaces an existing file by moving it aside first and
+// deleting it only after the new one is in place, so a failed rename leaves the
+// previous file where it was (MapTransferReplace.h, T-2113).
+//
 // ## Threading
 //
 // Every frame, the disconnect notice and all SD I/O run on the NimBLE host
@@ -325,6 +329,12 @@ class MapTransferReceiver {
   // the path length is bounded by the protocol.
   char finalPath_[kMaxRelPathBytes + 48] = {};
   char partPath_[kMaxRelPathBytes + 48] = {};
+  // The same with ".old": where the file being replaced waits while the new one
+  // is renamed into place (MapTransferReplace.h, T-2113). A member and not a
+  // local because it is used on the NimBLE host task, whose stack had about
+  // 2 KB left at completion in a real transfer (docs/map-memory.md); 128 B of
+  // this object costs less than 128 B of that.
+  char asidePath_[kMaxRelPathBytes + 48] = {};
 
   // The one exception to "host task only" above: resetCounters() zeroes
   // these from the activity task (only while !active_). Plain uint32_t, not
