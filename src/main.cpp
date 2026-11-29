@@ -6655,6 +6655,16 @@ void loop() {
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;
 
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // The wallet's idle lock, on every screen that is not a wallet screen. Before
+  // T-2113 only the wallet screens ran it, so the key stayed in RAM for as long
+  // as the map was open -- and the map holds auto-sleep off. After the activity
+  // loop, so a wallet screen that was just closed has released its claim and a
+  // just-opened one already holds it. WalletIdleDecide.h has why this is the
+  // same clock and not a second one.
+  wallet::Session::instance().expireIfIdleOffWalletScreens();
+#endif
+
   const unsigned long loopDuration = millis() - loopStartTime;
   // Duty cycle of the whole device: iterations, time spent working, worst
   // iteration. On the map screen this loop runs at ~100 Hz and mostly does

@@ -119,9 +119,9 @@ class Session {
   // cannot be optimised away, then drops the flag.
   void clear(const char* reason);
 
-  // Called by every wallet screen on every frame it draws. The key dies after
-  // kIdleTimeoutMs of no wallet screen touching it, so a device left on a table
-  // unlocked locks itself.
+  // Called by every wallet screen on a button press, and by WalletSyncLink while a
+  // transfer is in flight. The key dies after kIdleTimeoutMs of nothing touching
+  // it, on any screen (T-2113), so a device left on a table unlocked locks itself.
   void touch();
   // Milliseconds until the next unlock attempt is allowed, 0 when it may go now.
   uint32_t retryWaitMs() const;
@@ -133,6 +133,23 @@ class Session {
   void armRetryDelay(uint8_t failures);
   // True when it cleared the key. Checked from the wallet screens' loop().
   bool expireIfIdle();
+  // The same clock, run from main.cpp's loop() when no wallet screen exists
+  // (WalletIdleDecide.h has why it is one clock with two callers). True when it
+  // cleared the key.
+  bool expireIfIdleOffWalletScreens();
+
+  // Held by WalletActivity for its whole life, so every wallet screen -- the list
+  // and everything pushed on top of it -- counts as one claim. While any claim
+  // exists the screens run the idle clock and the main loop stays out. Created
+  // and destroyed on the Arduino task only, like the activities that hold it,
+  // and the main loop reads it on that same task, so the count needs no lock.
+  class ScreenClaim {
+   public:
+    ScreenClaim() { ++instance().screenClaims_; }
+    ~ScreenClaim() { --instance().screenClaims_; }
+    ScreenClaim(const ScreenClaim&) = delete;
+    ScreenClaim& operator=(const ScreenClaim&) = delete;
+  };
 
   static constexpr uint32_t kIdleTimeoutMs = 120u * 1000u;
 
@@ -151,6 +168,7 @@ class Session {
   };
   KeySlot<MuxLock> slot_;
   uint32_t lastTouchMs_ = 0;
+  uint32_t screenClaims_ = 0;
   // When the next unlock attempt may run, and what it was armed for. RAM only:
   // the *count* is persisted, and the deadline is armed from it when an unlock
   // path starts after a reboot, so a power cycle does not hand out a free fast

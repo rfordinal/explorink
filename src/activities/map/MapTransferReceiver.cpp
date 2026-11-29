@@ -13,6 +13,7 @@
 #include "MapByteFormat.h"
 #include "MapTransferDecide.h"
 #include "MapTransferPath.h"
+#include "MapTransferReplace.h"
 
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
 #include "../wallet/WalletCryptoDevice.h"
@@ -228,6 +229,8 @@ MapTransferReceiver::MapTransferReceiver(const char* rootDir, const GfxRenderer*
   // failure mode this whole family of checks cannot survive. Checked at
   // construction rather than asserted statically because the root is a
   // constructor argument (review, 2026-11-27).
+  // ".part" is the longer suffix; the ".old" aside (MapTransferReplace.h) fits in
+  // the same buffers because it is shorter.
   assert(std::strlen(rootDir_) + 1 + kMaxRelPathBytes + 5 /* ".part" */ < sizeof(finalPath_));
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
   // **The wallet lives at an absolute path, and this class refuses wallet
@@ -560,6 +563,7 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
 #endif
   if (!pathBuilt) snprintf(finalPath_, sizeof(finalPath_), "%s/%s", rootDir_, rel);
   snprintf(partPath_, sizeof(partPath_), "%s.part", finalPath_);
+  snprintf(asidePath_, sizeof(asidePath_), "%s%s", finalPath_, transferreplace::kAsideSuffix);
 
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
   // A wallet asset is sealed on the way in, and the decision is made here --
@@ -987,15 +991,27 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
   needsRename = !wallet::pathIsWalletManifest(finalPath_);
 #endif
   if (needsRename) {
-    if (Storage.exists(finalPath_) && !Storage.remove(finalPath_)) {
-      if (!active_) return;
-      abandon("replace failed");
-      return;
-    }
-    if (!Storage.rename(partPath_, finalPath_)) {
-      if (!active_) return;
-      abandon("rename failed");
-      return;
+    // Aside, into place, then delete the aside -- never delete first: a rename
+    // that failed after a delete lost the previous good document (T-2113,
+    // MapTransferReplace.h has the steps and the one window left).
+    const transferreplace::Outcome placed =
+        transferreplace::replaceWithPart(Storage, partPath_, finalPath_, asidePath_);
+    switch (placed) {
+      case transferreplace::Outcome::Replaced:
+        break;
+      case transferreplace::Outcome::ReplacedAsideLeft:
+        LOG_ERR(kLogTag, "%s landed, but the old copy is still at %s", finalPath_, asidePath_);
+        break;
+      case transferreplace::Outcome::RenameFailedStranded:
+        // Two failed renames in a row. Loud, and with the name, because this is
+        // the one outcome where the rider's previous file is off its own name.
+        LOG_ERR(kLogTag, "rename failed and the old %s could not be put back; it is at %s", finalPath_, asidePath_);
+        [[fallthrough]];
+      case transferreplace::Outcome::AsideFailed:
+      case transferreplace::Outcome::RenameFailedRestored:
+        if (!active_) return;
+        abandon(transferreplace::failureReason(placed));
+        return;
     }
   }
   // The rename succeeded, so a complete, CRC-checked file *is* on the card --

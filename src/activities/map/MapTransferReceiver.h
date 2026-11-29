@@ -325,6 +325,12 @@ class MapTransferReceiver {
   // the path length is bounded by the protocol.
   char finalPath_[kMaxRelPathBytes + 48] = {};
   char partPath_[kMaxRelPathBytes + 48] = {};
+  // The same with ".old": where the file being replaced waits while the new one
+  // is renamed into place (MapTransferReplace.h, T-2113). A member and not a
+  // local because it is used on the NimBLE host task, whose stack had about
+  // 2 KB left at completion in a real transfer (docs/map-memory.md); 128 B of
+  // this object costs less than 128 B of that.
+  char asidePath_[kMaxRelPathBytes + 48] = {};
 
   // The one exception to "host task only" above: resetCounters() zeroes
   // these from the activity task (only while !active_). Plain uint32_t, not
