@@ -517,9 +517,9 @@ an RTS reset then one BLE start through the product path (buttons, not
 | T5 S3 Pro B, `t5s3pro` | 1,280 | wallet | 18 | 0 | 344 B, every run |
 | T5 S3 Pro A, `t5s3pro` | 1,280 | map | 19 | 0 | 344 B, every run |
 
-So the measured peak is **944 B on the X4 Pro and 936 B on the T5 S3 Pro**, the
-same at both stack sizes. At 1,024 that leaves 80 B, and the watchpoint guards
-the last 32. The panic needs more than the measured peak: an interrupt landing
+So the measured peak is **944 B on the X4 Pro**, the same at both stack sizes,
+and **936 B on the T5 S3 Pro**, measured at 1,280 only. On the X4 Pro, 1,024
+leaves 80 B, and the watchpoint guards the last 32. The panic needs more than the measured peak: an interrupt landing
 at the deepest point. One Xtensa interrupt frame is at least 144 B
 (`components/xtensa/include/xtensa_context.h`: `XtExcFrame` is 28 words with
 loops and the windowed ABI, and `XT_STK_FRMSZ` adds 0x20), and 944 + 144 is
