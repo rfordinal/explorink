@@ -391,6 +391,13 @@ bool BlePositionServer::begin(const char* deviceName) {
     return false;
   }
   LOG_DBG("BLEPOS", "begin: NimBLEDevice::init done");
+  // After init, so whatever init does to the host's preferred MTU cannot undo
+  // it. setBenchPreferredMtu() has the why.
+  if (benchPreferredMtu_ != 0) {
+    const bool ok = NimBLEDevice::setMTU(benchPreferredMtu_);
+    LOG_INF("BLEPOS", "bench: preferred ATT MTU %u %s", static_cast<unsigned>(benchPreferredMtu_),
+            ok ? "set" : "REFUSED");
+  }
 
   // Keyed on the IPC config symbol, not on the chip: the simulator's stub
   // FreeRTOS has neither it nor xTaskGetHandle, and the C3 has it but is

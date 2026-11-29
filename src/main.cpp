@@ -4103,6 +4103,24 @@ void loop() {
           SETTINGS.saveToFile();
           logSerial.printf("SETTING_OK:%s=%u\n", key.c_str(), static_cast<unsigned>(*target));
         }
+      } else if (cmd.startsWith("BLEMTU")) {
+        // Bench only, under the same flag as SETTING: the ATT MTU the next
+        // BlePositionServer::begin() offers, so one build is measured at two
+        // MTUs (T-2116). Not persisted; a reboot returns the build's own value.
+        // It changes nothing a rider could notice but the transfer rate, and
+        // still stays out of release builds with the flag that gates it.
+        //   CMD:BLEMTU 256  ->  BLEMTU_OK:256    CMD:BLEMTU 0  ->  build default
+        String value = cmd.length() > 6 ? cmd.substring(6) : String("");
+        value.trim();
+        if (value.length() > 0) {
+          const long v = value.toInt();
+          if (v == 0 || (v >= 23 && v <= 517)) {
+            freeink::BlePositionServer::setBenchPreferredMtu(static_cast<uint16_t>(v));
+          } else {
+            logSerial.printf("BLEMTU_ERR:range\n");
+          }
+        }
+        logSerial.printf("BLEMTU_OK:%u\n", static_cast<unsigned>(freeink::BlePositionServer::benchPreferredMtu()));
 #endif  // ENABLE_SETTING_CMD
 #ifdef ENABLE_PATTERNLOCK_CMD
       } else if (cmd.startsWith("PATTERNLOCK ")) {
