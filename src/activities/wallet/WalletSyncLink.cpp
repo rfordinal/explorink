@@ -5,6 +5,7 @@
 #include <HalPowerManager.h>
 #include <Logging.h>
 
+#include <algorithm>
 #include <cstring>
 
 #if defined(ESP_PLATFORM)
@@ -204,33 +205,45 @@ void WalletSyncLink::sealTrampoline(void* ctx, const char* line) {
 }
 
 void WalletSyncLink::probeHostStack(const char* step, const uint8_t op, const uint8_t innerOp) {
+#if LOG_LEVEL >= 2
   // The high-water mark is a lifetime minimum, so one number at the end of a
   // transfer (MapTransferReceiver's "done" line) cannot say which step spent
   // the stack. Logging each new minimum with the step that set it can: the
   // connect and MTU exchange show up as the "frame in" baseline, the Noise
   // handshake and each GCM open as "channel", the chunk's SD and ingest work as
   // "receiver" (T-2116). A few lines per link: only a new low prints.
+  //
+  // Debug builds only (LOG_LEVEL 2): its own frame and the log calls below sit
+  // on the very stack it measures, on chips where that stack is tight, so a
+  // release build carries none of it.
   const uint32_t free = uxTaskGetStackHighWaterMark(nullptr);
   if (free >= stackLogged_) return;
-  stackLogged_ = free;
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && defined(CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE)
   // Which frames were live at that low: the words just above the high-water
   // boundary are what the deepest call left behind, and the code addresses
   // among them are its callers' return addresses, deepest first. Symbolise
-  // them with addr2line against this build's ELF. On Xtensa a return address
-  // carries the call's window size in its top two bits, so they are put back
-  // to 0x4 before the check.
+  // them with nm against this build's ELF, 0x400xxxxx against the chip's ROM
+  // ELF. Stale words: anything that ran since the low may have overwritten
+  // some, so it is a lead, not a backtrace.
   //
   // Read BEFORE anything is logged and formatted by hand: vsnprintf from here
-  // could reach down into the very words being read and overwrite them.
+  // could reach down into the very words being read and overwrite them. The
+  // scan stops at the top of this task's stack (the NimBLE host task, sized by
+  // CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE in bytes).
   char line[16 * 9 + 1];
   size_t at = 0;
   if (const uint8_t* base = pxTaskGetStackStart(nullptr); base != nullptr) {
-    const uint32_t* w = reinterpret_cast<const uint32_t*>(base + ((free + 3u) & ~3u));
+    const uint32_t from = (free + 3u) & ~3u;
+    const uint32_t to = std::min<uint32_t>(from + 1024u, CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE) & ~3u;
     unsigned found = 0;
-    for (unsigned i = 0; i < 1024 / 4 && found < 16; ++i) {
-      const uint32_t v = w[i];
+    for (uint32_t off = from; off + 4u <= to && found < 16; off += 4u) {
+      uint32_t v;
+      std::memcpy(&v, base + off, sizeof(v));
 #if defined(__XTENSA__)
+      // A windowed call stores its return address with the window size in the
+      // top two bits (01, 10, 11). A word whose top bits are 00 is a length, a
+      // counter or a zero; masking it to 0x4... would read as a ROM address.
+      if ((v >> 30) == 0u) continue;
       const uint32_t pc = (v & 0x3FFFFFFFu) | 0x40000000u;
 #else
       const uint32_t pc = v;
@@ -245,8 +258,17 @@ void WalletSyncLink::probeHostStack(const char* step, const uint8_t op, const ui
 #endif
   LOG_INF(kLogTag, "host stack min %lu B after %s, frame #%lu op 0x%02x inner 0x%02x", static_cast<unsigned long>(free),
           step, static_cast<unsigned long>(frameCount_), static_cast<unsigned>(op), static_cast<unsigned>(innerOp));
-#if defined(ESP_PLATFORM)
+#if defined(ESP_PLATFORM) && defined(CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE)
   LOG_INF(kLogTag, "host stack low trace (deepest first):%s", line);
+#endif
+  // This call and its two log lines sit deeper than the step that called it.
+  // If they set a new low themselves, the next probe would blame its own step
+  // for it -- so take whatever they spent as already reported.
+  stackLogged_ = uxTaskGetStackHighWaterMark(nullptr);
+#else
+  (void)step;
+  (void)op;
+  (void)innerOp;
 #endif
 }
 

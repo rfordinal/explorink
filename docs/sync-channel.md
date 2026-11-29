@@ -372,8 +372,8 @@ older or plainer mode. There is no unencrypted fallback (invariant 2).
    tag failing on a tampered frame", not "verified on the air".
 6. **Stack on the NimBLE host task -- measured 2026-11-29 (T-2116).** The
    channel runs inside the GATT write callback, so its handshake and every
-   GCM open spend the host task's stack. The handshake is the single most
-   expensive step there: 2,796 B used on an X3 against 3,632-3,640 B on a
+   GCM open spend the host task's stack. The handshake is where an S3 adds
+   the most over a C3: 2,796-3,116 B used on an X3 against 3,632-3,640 B on a
    T5 S3 Pro, and a sealed sync left an S3 60-68 B of 4,096. Every S3 env now
    runs that task at 5,120 B (1,084-1,088 B left, 1 KB of heap). Numbers,
    method and the frame-by-frame comparison: `map-memory.md`, "Measured: the

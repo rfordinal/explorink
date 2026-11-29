@@ -4103,24 +4103,33 @@ void loop() {
           SETTINGS.saveToFile();
           logSerial.printf("SETTING_OK:%s=%u\n", key.c_str(), static_cast<unsigned>(*target));
         }
-      } else if (cmd.startsWith("BLEMTU")) {
+      } else if (cmd == "BLEMTU" || cmd.startsWith("BLEMTU ")) {
         // Bench only, under the same flag as SETTING: the ATT MTU the next
         // BlePositionServer::begin() offers, so one build is measured at two
         // MTUs (T-2116). Not persisted; a reboot returns the build's own value.
         // It changes nothing a rider could notice but the transfer rate, and
         // still stays out of release builds with the flag that gates it.
         //   CMD:BLEMTU 256  ->  BLEMTU_OK:256    CMD:BLEMTU 0  ->  build default
-        String value = cmd.length() > 6 ? cmd.substring(6) : String("");
+        //   CMD:BLEMTU      ->  BLEMTU_OK:<current>   anything else -> BLEMTU_ERR
+        String value = cmd.length() > 6 ? cmd.substring(7) : String("");
         value.trim();
+        bool valid = true;
+        long v = 0;
         if (value.length() > 0) {
-          const long v = value.toInt();
-          if (v == 0 || (v >= 23 && v <= 517)) {
-            freeink::BlePositionServer::setBenchPreferredMtu(static_cast<uint16_t>(v));
-          } else {
-            logSerial.printf("BLEMTU_ERR:range\n");
+          // Digits only: toInt() reads garbage as 0, which would silently put
+          // the build default back.
+          for (unsigned i = 0; i < value.length(); ++i) {
+            if (value[i] < '0' || value[i] > '9') valid = false;
           }
+          v = valid && value.length() <= 3 ? value.toInt() : -1;
+          valid = v == 0 || (v >= 23 && v <= 517);
         }
-        logSerial.printf("BLEMTU_OK:%u\n", static_cast<unsigned>(freeink::BlePositionServer::benchPreferredMtu()));
+        if (!valid) {
+          logSerial.printf("BLEMTU_ERR:want 0 or 23-517\n");
+        } else {
+          if (value.length() > 0) freeink::BlePositionServer::setBenchPreferredMtu(static_cast<uint16_t>(v));
+          logSerial.printf("BLEMTU_OK:%u\n", static_cast<unsigned>(freeink::BlePositionServer::benchPreferredMtu()));
+        }
 #endif  // ENABLE_SETTING_CMD
 #ifdef ENABLE_PATTERNLOCK_CMD
       } else if (cmd.startsWith("PATTERNLOCK ")) {

@@ -98,8 +98,8 @@ the whole directory and let PlatformIO fetch it again.
 ini.** 2026-11-29 on T15: a base build for T-2116 had no
 `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE` line of its own beyond `[base]`'s
 4,096, yet its `esp_nimble_enable()` loaded `5 << 10` and `pio` reported 840 B
-more RAM than the build it was the base for. The same commit rebuilt an hour
-later loaded `1 << 12`. Why is not established; the log only showed another
+more RAM than the build it was the base for. The same commit rebuilt about 20
+minutes later loaded `1 << 12`. Why is not established; the log only showed another
 `pio` had run there in between. A two-build cost is valid only once both ELFs
 show the setting they are supposed to differ in -- `objdump -d` on the
 function that consumes it (`map-memory.md`, "Measured: the S3 NimBLE host task
