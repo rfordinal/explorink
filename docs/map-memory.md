@@ -488,6 +488,56 @@ this doc attributes the floor to. Not chased further.
 followed by a `stats` read: `min_heap` held at 20,528 B through every one,
 `heap` moved by at most 64 B.
 
+## Measured: the S3 ipc0 stack after BLE init
+
+**The rule: every S3 env sets `CONFIG_ESP_IPC_TASK_STACK_SIZE=1280`
+(`platformio.ini`, `base.s3_custom_sdkconfig`).** The C3 is single core and has
+no IPC task, so `env:default` keeps the framework's 1,024.
+
+Why. The BT controller allocates its interrupt from the `ipc0` task
+(`btdm_intr_alloc` -> `esp_intr_alloc` -> `heap_caps_malloc`). The prebuilt
+Arduino S3 libs ship that task 1,024 B
+(`framework-arduinoespressif32-libs/esp32s3/sdkconfig`). ESP-IDF 5.5.2's own
+default for `IDF_TARGET_ESP32S3` is 1,280 (`components/esp_system/Kconfig`,
+`ESP_IPC_TASK_STACK_SIZE`). At 1,024 an X4 Pro panicked with
+`Stack canary watchpoint triggered (ipc0)` inside `NimBLEDevice::init()`
+(BUG-039, parent repo `docs/crashes/2026-11-29-x4pro-ipc0-stack-canary/`).
+
+**The instrument.** `BlePositionServer::begin()` logs
+`ipc0 stack: <free> of <size> B never used after controller init` after every
+controller init (`uxTaskGetStackHighWaterMark`). Measured 2026-11-29, each run
+an RTS reset then one BLE start through the product path (buttons, not
+`CMD:GOTO_*`):
+
+| Board, env | Stack | Path | BLE starts | Panics | Never used |
+|---|---|---|---|---|---|
+| X4 Pro, `x4pro` | 1,024 (instrument build) | wallet | 20 | 0 | **80 B**, every run |
+| X4 Pro, `x4pro` | 1,280 | wallet | 19 | 0 | 336 B, every run |
+| X4 Pro, `x4pro` | 1,280 | map | 20 | 0 | 336 B, every run |
+| T5 S3 Pro B, `t5s3pro` | 1,280 | wallet | 18 | 0 | 344 B, every run |
+| T5 S3 Pro A, `t5s3pro` | 1,280 | map | 19 | 0 | 344 B, every run |
+
+So the measured peak is **944 B on the X4 Pro and 936 B on the T5 S3 Pro**, the
+same at both stack sizes. At 1,024 that leaves 80 B, and the watchpoint guards
+the last 32. The panic needs more than the measured peak: an interrupt landing
+at the deepest point. One Xtensa interrupt frame is at least 144 B
+(`components/xtensa/include/xtensa_context.h`: `XtExcFrame` is 28 words with
+loops and the windowed ABI, and `XT_STK_FRMSZ` adds 0x20), and 944 + 144 is
+past 992. At 1,280 the same sum leaves at least 160 B. **Read, not measured**:
+the 144 B is a lower bound off the header, and nothing here measured a peak
+with an interrupt on top.
+
+**The crash itself did not reproduce at 1,024 in 19 + 20 starts.** The
+2026-11-29 panic was one in four wallet opens in that session, with a USB-JTAG
+rig on the port. This rig did not hit it. So the proof is the margin, not a
+before/after crash count.
+
+**Heap cost: 512 B**, two IPC tasks x 256 B, allocated at boot. Measured as the
+free heap on the wallet gate, X4 Pro, two builds of one tree differing only in
+that line, same laptop, same hour: 232,708 B at 1,024, 232,196 B at 1,280.
+Static RAM did not move (73,148 B in both `pio` size reports): the stacks come
+from the heap, not from `.bss`.
+
 ## What is still unmeasured
 
 - **A real phone sending positions on the trimmed build** (above).
