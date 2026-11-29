@@ -538,8 +538,140 @@ that line, same laptop, same hour: 232,708 B at 1,024, 232,196 B at 1,280.
 Static RAM did not move (73,148 B in both `pio` size reports): the stacks come
 from the heap, not from `.bss`.
 
+## Measured: the S3 NimBLE host task stack in a sealed sync
+
+**The rule: every S3 env sets `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120`
+(`platformio.ini`, `base.s3_custom_sdkconfig`).** `[base]` keeps 4,096 for the
+C3. ESP-IDF 5.5.2's own default is 4,096 too
+(`components/bt/host/nimble/Kconfig.in`, `BT_NIMBLE_HOST_TASK_STACK_SIZE`), and
+so is NimBLE-Arduino's (`src/nimconfig.h`), so "fall back to the IDF default"
+(the ipc0 fix above) does not apply here.
+
+**The instrument.** `WalletSyncLink::probeHostStack()`
+(`src/activities/wallet/WalletSyncLink.cpp`) logs the host task's high-water
+mark each time it drops, with the step that dropped it -- `frame in` (connect,
+MTU exchange, NimBLE's write dispatch), `channel` (Noise handshake or a GCM
+open), `reply sent` (a sealed status line and its indication), `receiver` (the
+inner frame: BEGIN, a chunk, the finish) -- then the code addresses it finds in
+the 1 KB just above the boundary. Those are the return addresses the deepest
+call left behind. Symbolise them with `nm` against the build's ELF, and
+`0x400xxxxx` against the chip's ROM ELF (`~/.platformio/packages/tool-esp-rom-elfs/`);
+on Xtensa many slots are noise (a zero word reads `40000000`).
+The "lowest" column is the `done` line's `host task stack free`, a lifetime
+minimum that also holds the probe's own logging; the other two columns are the
+probe's lines. The probe is compiled only at `LOG_LEVEL` 2 (the bench envs): its own frame
+and log calls sit below `handleFrame`'s (its own frame is 240 B on both chips,
+`-fstack-usage`), so in the rows below a
+low may include the probe's own logging. The numbers are therefore an upper
+bound on what a release build spends, never a lower one. Since review it also
+takes whatever its own logging spent as already reported, so it no longer
+blames the next step for it; the rows were measured before that change.
+`CMD:BLEMTU <n>` (bench, `ENABLE_SETTING_CMD`) sets the MTU the next
+`BlePositionServer::begin()` offers, so one build runs at two MTUs. BlueZ offers
+517 and has no per-connection knob.
+
+Measured 2026-11-29, a sealed `--wallet-tree` push (four files, 2.6 KB to
+586 KB) with DONE, on the wallet screen. Bytes of the 4,096 / 5,120 never used:
+
+| Board, env | Build | Stack | MTU | frame in | channel | lowest, and where |
+|---|---|---|---|---|---|---|
+| X3, `default` | `315e61c9` | 4,096 | 256 | 1,716 | 1,300 | **660**, a later BEGIN (the first left 740) |
+| X3, `default` | `315e61c9` | 4,096 | 517 | 1,716 | 1,300 | **660**, a later BEGIN (the first left 740) |
+| X3, `default` | `d36e3d78` | 4,096 | 517 | 1,796 | 980 | **676**, the handshake reply |
+| T5 S3 Pro B, `t5s3pro` | `315e61c9` | 4,096 | 517 | 1,316 | 464 | **64**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `315e61c9` | 4,096 | 256 | 1,440 | 460 | **60**, the first BEGIN (frame #2; the line's head was lost on the wire) |
+| T5 S3 Pro B, `t5s3pro` | `5e87de04` | 4,096 | 517 | 1,288 | 456 | **68**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `d36e3d78` | **5,120** | 517 | 2,292 | 1,568 | **1,088**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `d36e3d78` | **5,120** | 256 | 2,464 | 1,468 | **1,084**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `fa04813e` | **5,120** | 517 | 2,468 | 1,476 | **1,088**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `fa04813e` | **5,120** | 256 | 2,336 | 1,468 | **1,084**, the first BEGIN |
+| X3, `default` | `fa04813e` | 4,096 | 517 | 1,716 | 964 (reply) | **612**, the second BEGIN |
+| X3, `default` | `fa04813e` | 4,096 | 256 | 1,716 | -- | **660**, a later BEGIN |
+
+The canary guards the last 32 B, so 60 B was one interrupt frame from a panic
+mid-sync. The 5,120 / 256 row rests on three `done` lines over two syncs: a
+USB hub drop ate the rest of each (the sender read `OK` for all eight files).
+The first sync logged the first BEGIN as its low; the second logged no new
+low, and its `done` lines read the same 1,084 B.
+
+The `fa04813e` rows are the build after review (the probe gated, filtered and
+taking its own logging as reported), every `done` line captured. On the X3 at
+256 the probe's last line before the first `done` said 740 B after the first
+BEGIN while that `done` read 676 B: the 64 B between them is the probe's own
+logging, which is why the "lowest" column is an upper bound on a release
+build's spend. An X3 earlier in the history read 644-772 B (T-2113), so 612 B
+is inside the C3's own scatter, not a change; the branch does not touch the
+C3's stack.
+
+**What it is not: the MTU.** The same build at 256 and 517 lands within 4 B of
+itself on the S3 (60 / 64) and exactly on itself on the C3 (660 / 660). The
+1,148 B this board reported on build `9a63ef37` earlier on 2026-11-29
+(`wallet-test-scenarios.md`, "Found on the S3, not caused by this branch") is
+not explained by the MTU; what that run differed in is not known.
+
+**What it is: the same path is about 700 B deeper on an S3, spread over every
+frame, with an interrupt on top.**
+
+1. **Every frame costs more.** `-fstack-usage` over the path
+   (`PLATFORMIO_BUILD_FLAGS=-fstack-usage`, both envs, one tree) puts most of
+   our own frames at the C3's size plus 16 B: `handleFrame` 272 / 256,
+   `onSealed` 192 / 176, `sealTrampoline` 176 / 160, `aeadSeal` and
+   `gcmEncryptInPlace` 480 / 464; some more, `handleChunk` 192 / 144. The
+   prebuilt code shows the same in the prologues (`entry a1, N` on Xtensa,
+   `addi sp, sp, -N` on RISC-V): `ble_att_svr_rx_write` 80 / 48,
+   `ble_l2cap_rx` 80 / 48, and the small functions mostly 32 against 16 B, the
+   windowed ABI's register save area. **No single deep frame exists**: the
+   biggest ones, the GCM frames, differ by the same 16 B (480 / 464) as the
+   small ones.
+2. **Per step** (bytes used, C3 against S3, from the 4,096 rows' `frame in`,
+   `channel` and lowest columns): the connect
+   and dispatch 2,380-2,300 against 2,656-2,808; the handshake 2,796-3,116
+   against 3,632-3,640; the BEGIN 3,356-3,436 against 4,028-4,036. The
+   handshake is where the S3 adds the most over the C3: +836 B against the
+   C3's `315e61c9` run, +516 B against its `d36e3d78` run. The C3's handshake
+   low moved 320 B between those two builds (1,300 B free against 980 B); the
+   new code between them is the trace block in `probeHostStack()`, which runs
+   outside the handshake, so the move is unexplained -- the same scatter an
+   interrupt landing at the deepest point gives (item 3), or something else.
+3. **At the BEGIN low, an interrupt sits on the deepest leaf.** Traces exist
+   for `5e87de04` and `d36e3d78` only (the trace came after `315e61c9`). Both
+   S3 BEGIN traces read, deepest first, `_xt_user_exit`, `_xtos_set_intlevel`,
+   `vPortExitCritical`, `memcpy`, `_xt_lowint1`, `_frxt_int_enter`: an
+   interrupt taken the moment a critical section reopened, its context saved
+   on the task's own stack, over a `memcpy`. The handshake traces show
+   `_xt_user_exit` over `mbedtls_ct_bool` / `mbedtls_ct_uint_lt` on one run and
+   `_xt_medint3_exit` on another; the `frame in` traces show `_svfprintf_r`
+   (a log line). So interrupt exits appear at most S3 lows, which fits the
+   runs scattering by a few bytes and is why the margin has to hold an
+   interrupt frame -- at least 144 B (see the ipc0 section above). The C3
+   traces (`d36e3d78` only, none at a BEGIN low) show `_svfprintf_r` /
+   `__ssprint_r` / `memmove` -- a log line inside the step -- and AES through
+   GDMA (`esp_crypto_shared_gdma_start_axi_ahb`) in the handshake.
+
+**Heap cost: 1,028 B of internal heap while BLE is up, static RAM 0.** The
+stack comes from `xTaskCreatePinnedToCore` in `esp_nimble_enable()` (the ELF
+loads `1 << 12` there at 4,096 and `5 << 10` at 5,120). Two builds on T15 in
+one hour, `5e87de04` (base) and `d36e3d78` (the line added): `pio` RAM 79,168 B
+in both, `.dram0.data` 29,288 and `.dram0.bss` 49,880 in both. On the board,
+same path: free heap at `wallet link up` 108,304 B against 107,276 B; the BLE
+start delta 57,884 B against 58,912 B.
+
+**A base build must be checked in its ELF, not in its ini.** The first base
+built for this (`5e87de04`, finished 2026-11-29 16:19 on T15) carried 5,120 although its
+`platformio.ini` said nothing about it, and reported 80,008 B of RAM. Why is
+the shared `framework-arduinoespressif32-libs/esp32s3/` had most likely been
+put back to the stock package (the stock C3 one says 5,120; the S3 one was not
+read) and the worktree did not notice (`docs/build-environments.md`, "Where `custom_sdkconfig` actually
+lands", has the mechanism). Rebuilt
+about 20 minutes later, after the fix build, the same commit loaded `1 << 12`
+and matched the fix to the byte. `docs/build-environments.md`, "Where `custom_sdkconfig` actually
+lands", has the general rule.
+
 ## What is still unmeasured
 
+- **The map path on the 5,120 B host stack.** At 4,096 a tile push at MTU 517
+  left 428-540 B on an S3 (parent repo `docs/TODO.md`, T-2116), and a 19 KB
+  tile 760 B (T-242). Expected about 1 KB more on the S3 env; not run.
 - **A real phone sending positions on the trimmed build** (above).
 - **The 5,740 bytes `end()` does not return inside its own bracket** (above).
 - **An advertising restart after a central disconnects.** Seen twice in these

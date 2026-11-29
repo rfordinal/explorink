@@ -5,7 +5,12 @@
 #include <HalPowerManager.h>
 #include <Logging.h>
 
+#include <algorithm>
 #include <cstring>
+
+#if defined(ESP_PLATFORM)
+#include <esp_memory_utils.h>
+#endif
 
 #include "SyncCryptoDevice.h"
 #include "SyncPairingStore.h"
@@ -58,6 +63,8 @@ bool WalletSyncLink::start() {
     lock_ = nullptr;
     return false;
   }
+  stackLogged_ = UINT32_MAX;
+  frameCount_ = 0;
   receiver_.attachSealed({this, &sealTrampoline});
   freeink::BlePositionServer::TransferHooks hooks;
   hooks.ctx = this;
@@ -197,7 +204,80 @@ void WalletSyncLink::sealTrampoline(void* ctx, const char* line) {
   freeink::BlePositionServer::getInstance().sendTransferStatus(out);
 }
 
+void WalletSyncLink::probeHostStack(const char* step, const uint8_t op, const uint8_t innerOp) {
+#if LOG_LEVEL >= 2
+  // The high-water mark is a lifetime minimum, so one number at the end of a
+  // transfer (MapTransferReceiver's "done" line) cannot say which step spent
+  // the stack. Logging each new minimum with the step that set it can: the
+  // connect and MTU exchange show up as the "frame in" baseline, the Noise
+  // handshake and each GCM open as "channel", the chunk's SD and ingest work as
+  // "receiver" (T-2116). A few lines per link: only a new low prints.
+  //
+  // Debug builds only (LOG_LEVEL 2): its own frame and the log calls below sit
+  // on the very stack it measures, on chips where that stack is tight, so a
+  // release build carries none of it.
+  const uint32_t free = uxTaskGetStackHighWaterMark(nullptr);
+  if (free >= stackLogged_) return;
+#if defined(ESP_PLATFORM) && defined(CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE)
+  // Which frames were live at that low: the words just above the high-water
+  // boundary are what the deepest call left behind, and the code addresses
+  // among them are its callers' return addresses, deepest first. Symbolise
+  // them with nm against this build's ELF, 0x400xxxxx against the chip's ROM
+  // ELF. Stale words: anything that ran since the low may have overwritten
+  // some, so it is a lead, not a backtrace.
+  //
+  // Read BEFORE anything is logged and formatted by hand: vsnprintf from here
+  // could reach down into the very words being read and overwrite them. This
+  // frame and esp_ptr_executable()'s still sit below the caller, so when the
+  // low is less than about 1 KB under the calling step the top of the window
+  // holds the probe's own live callers, not the deepest call's leftovers. The
+  // scan stops at the top of this task's stack (the NimBLE host task, sized by
+  // CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE in bytes).
+  char line[16 * 9 + 1];
+  size_t at = 0;
+  if (const uint8_t* base = pxTaskGetStackStart(nullptr); base != nullptr) {
+    const uint32_t from = (free + 3u) & ~3u;
+    const uint32_t to = std::min<uint32_t>(from + 1024u, CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE) & ~3u;
+    unsigned found = 0;
+    for (uint32_t off = from; off + 4u <= to && found < 16; off += 4u) {
+      uint32_t v;
+      std::memcpy(&v, base + off, sizeof(v));
+#if defined(__XTENSA__)
+      // A windowed call stores its return address with the window size in the
+      // top two bits (01, 10, 11). A word whose top bits are 00 is a length, a
+      // counter or a zero; masking it to 0x4... would read as a ROM address.
+      if ((v >> 30) == 0u) continue;
+      const uint32_t pc = (v & 0x3FFFFFFFu) | 0x40000000u;
+#else
+      const uint32_t pc = v;
+#endif
+      if (!esp_ptr_executable(reinterpret_cast<const void*>(pc))) continue;
+      line[at++] = ' ';
+      for (int nib = 7; nib >= 0; --nib) line[at++] = "0123456789abcdef"[(pc >> (nib * 4)) & 0xFu];
+      ++found;
+    }
+  }
+  line[at] = '\0';
+#endif
+  LOG_INF(kLogTag, "host stack min %lu B after %s, frame #%lu op 0x%02x inner 0x%02x", static_cast<unsigned long>(free),
+          step, static_cast<unsigned long>(frameCount_), static_cast<unsigned>(op), static_cast<unsigned>(innerOp));
+#if defined(ESP_PLATFORM) && defined(CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE)
+  LOG_INF(kLogTag, "host stack low trace (deepest first):%s", line);
+#endif
+  // This call and its two log lines sit deeper than the step that called it.
+  // If they set a new low themselves, the next probe would blame its own step
+  // for it -- so take whatever they spent as already reported.
+  stackLogged_ = uxTaskGetStackHighWaterMark(nullptr);
+#else
+  (void)step;
+  (void)op;
+  (void)innerOp;
+#endif
+}
+
 void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
+  ++frameCount_;
+  probeHostStack("frame in", len > 0 ? data[0] : 0, 0);
   // Bracketed for the sender-quiet close: a frame being handled -- the last
   // chunk's CRC pass can hold the host task for seconds -- is never quiet, and
   // quiet is counted from when its handling ended.
@@ -235,6 +315,8 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
       const uint32_t t0 = micros();
       const syncchannel::Outcome o = channel_.onFrame(data, len, millis());
       const uint32_t took = micros() - t0;
+      probeHostStack("channel", op,
+                     o == syncchannel::Outcome::DeliverInner && channel_.innerLen() > 0 ? channel_.inner()[0] : 0);
       if (op != syncchannel::kOpSealed) {
         LOG_INF(kLogTag, "%s handshake: %s (%lu us)", op == syncchannel::kOpPair ? "pairing" : "sync",
                 channel_.line()[0] == 'N' ? "ok" : channel_.line(), static_cast<unsigned long>(took));
@@ -274,9 +356,11 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
   if (out[0] != '\0') {
     if (std::strncmp(out, "ERR ", 4) == 0) LOG_ERR(kLogTag, "channel refused: %s", out + 4);
     ble.sendTransferStatus(out);
+    probeHostStack("reply sent", op, 0);
   }
   if (innerLen > 0) {
     receiver_.deliverFrame(inner_, innerLen);
+    probeHostStack("receiver", op, inner_[0]);
   } else if (!sessionLive_ && receiver_.status().active) {
     // The session is gone (the accept closed, or a bad frame ended it) and a
     // transfer was still in flight. Drop it now, on this task -- the receiver's

@@ -149,6 +149,14 @@ class BlePositionServer {
   // a fixed name regardless of the board it runs on.
   bool begin(const char* deviceName = nullptr);
 
+  // Bench only (CMD:BLEMTU, ENABLE_SETTING_CMD): the ATT MTU the next begin()
+  // offers, 0 = the build's own CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU. Exists so
+  // one build can be measured at two MTUs -- BlueZ offers 517 and has no
+  // per-connection knob, only a global main.conf setting that needs a daemon
+  // restart under every other session's link (T-2116). Not persisted.
+  static void setBenchPreferredMtu(uint16_t mtu) { benchPreferredMtu_ = mtu; }
+  static uint16_t benchPreferredMtu() { return benchPreferredMtu_; }
+
   // Fully tears down the BLE stack so its RAM is returned to the heap --
   // call this in MapActivity::onExit(), not just disconnect(), same reason
   // BleKeyboardHost::end() exists (see its header comment).
@@ -500,6 +508,7 @@ class BlePositionServer {
   // this holds a couple of commands even if loop() is busy in a redraw. A
   // write that would overflow it is dropped whole, not truncated: half a
   // command can still parse, which is worse than none.
+  static inline uint16_t benchPreferredMtu_ = 0;
   static constexpr size_t kCommandRingBytes = 256;
   char commandRing_[kCommandRingBytes] = {};
   volatile size_t commandHead_ = 0;  // write index, BLE task

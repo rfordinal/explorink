@@ -99,6 +99,9 @@ class WalletSyncLink {
   void handleFrame(const uint8_t* data, size_t len);
   // closeAccept()'s body, with lock_ already held.
   void closeAcceptLocked(const char* why);
+  // T-2116: log the host task's stack high-water mark whenever it has dropped
+  // since the last call, naming the step that dropped it. Host task only.
+  void probeHostStack(const char* step, uint8_t op, uint8_t innerOp);
 
   struct Lock {
     explicit Lock(SemaphoreHandle_t m) : m_(m) { xSemaphoreTake(m_, portMAX_DELAY); }
@@ -134,4 +137,8 @@ class WalletSyncLink {
   // The opened inner frame, copied out of the channel so the lock can be
   // released before the receiver runs. Host task only.
   uint8_t inner_[syncchannel::kMaxInnerLen] = {};
+  // probeHostStack()'s state. Host task only. UINT32_MAX = nothing logged yet
+  // in this link's life, so the first call always prints the baseline.
+  uint32_t stackLogged_ = UINT32_MAX;
+  uint32_t frameCount_ = 0;
 };

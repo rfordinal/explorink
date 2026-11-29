@@ -370,6 +370,14 @@ older or plainer mode. There is no unencrypted fallback (invariant 2).
    dongle with nRF Sniffer, or an Ubertooth). **None is on this desk** as far as
    `docs/` knows. Until one is, the claim is "verified on the host and by the
    tag failing on a tampered frame", not "verified on the air".
+6. **Stack on the NimBLE host task -- measured 2026-11-29 (T-2116).** The
+   channel runs inside the GATT write callback, so its handshake and every
+   GCM open spend the host task's stack. The handshake is where an S3 adds
+   the most over a C3: 2,796-3,116 B used on an X3 against 3,632-3,640 B on a
+   T5 S3 Pro, and a sealed sync left an S3 60-68 B of 4,096. Every S3 env now
+   runs that task at 5,120 B (1,084-1,088 B left, 1 KB of heap). Numbers,
+   method and the frame-by-frame comparison: `map-memory.md`, "Measured: the
+   S3 NimBLE host task stack in a sealed sync".
 
 ## Verification status
 
@@ -707,7 +715,11 @@ afternoon (`[BLEPOS] MTU now ...`). The laptop does not choose it.
 **At MTU 517 the S3's NimBLE host task is nearly out of stack** during a
 sealed sync: 76-88 B left of 4,096 (`host task stack free` on every `done`
 line), against 1,148 B at MTU 256. Not this branch's code: the frames on the
-path match the `9a63ef37` ELF within 16 B. Parent `docs/TODO.md`, T-2116.
+path match the `9a63ef37` ELF within 16 B. **Settled since (T-2116): not the
+MTU** -- one build left 60-64 B at both MTUs; the S3's frames are deeper on
+the same path, and every S3 env now runs that task at 5,120 B
+(`map-memory.md`, "Measured: the S3 NimBLE host task stack in a sealed
+sync").
 
 ### Found on the board: the first code was too dense
 
