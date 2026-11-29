@@ -267,6 +267,44 @@ at the end of a sealed push -- so a second push is a second Select. The row sits
 One line per scenario per chip family, newest run only. A scenario with no S3
 row and no C3 row has not run on that family.
 
+### T-2097 re-run at `aae9769b`, after the review fixes, 2026-11-29
+
+The review fixes (`e00fb4b7`..`aae9769b`: the two clock races, a sealed line
+that could overtake a parked one, the status ring a disconnect could invert,
+the map's unconditional flush) touch `BlePositionServer` and the map loop, so
+this run covers the map as well as W68-W70. **X3** (`env:default`): elf
+`c038ce21...`, boot log `0.2.3-dev-detached-aae9769b`. **`t5s3pro-b`**
+(`env:t5s3pro`): elf `c9c8b948...`, plus a bench build with a 90 s cap and
+60 s grace, elf `53fec677...`. All built on T15, verified booting `app0` by
+`tools/flash.py`, archived as `docs/firmware-builds/2026-11-29-*-t2097-aae9769b-*`
+in the parent repo. `t5s3pro-b`'s `mapGnssPosition` went 1 -> 0 for the map
+rows and back to 1, read back `SETTING_OK:mapGnssPosition=1`.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W68 | `done: OK done`; manifest `OK` at 139.171 s, `accept closed: the sender said done` at 139.193 s (22 ms); the list repainted at 141.2 s; link up until 154.2 s; row "Off" | manifest at 152.301 s, closed at 152.329 s (28 ms); repaint 154.3 s; link up until 167.4 s; row "Off" |
+| W70 | last frame 190.908 s, closed 210.941 s (20.031 s); `ERR sync idle` | 20.001 s; `ERR sync idle` |
+| Map tile push | `test/` path, a real 74,812 B `.tib`: `OK`, then a wallet file `ERR not paired`, then another tile `OK` | same, 14.5 KB/s |
+| Tile-sync screen | wallet file `ERR not paired`; a tile `OK` | same |
+| Cap, no press (bench) | -- | a transfer begun at 84.4 s finished at 90.36 s, closed 19 ms later, the next BEGIN read `ERR accept expired` |
+| Cap, one press (bench) | -- | a press about 50 s in moved the close to 140 s after the accept (90.01 s after the press); `ERR accept expired` |
+| Cap plus grace (bench) | -- | one 585 KB transfer at 0.1 s per chunk, cut at 150.031 s, `.part` dropped at 503,230 B; the sender read `ERR accept expired` (no frame was in progress) |
+
+**What the map rows do not prove**: no status line parked in any of these
+runs -- no `parked` line in either log, even with tile-sync asking a freshness
+question over the command channel just before the push. So the in-order park
+path and the generation counter ran on no board; the rows prove the direct
+path and the unconditional flush are harmless. Settling the park path needs the
+command channel holding the indication slot while a transfer answers.
+
+**Found on the S3, not caused by this branch**: the NimBLE host task's
+high-water mark was **76-88 B free of 4,096** after every sealed wallet
+transfer, against 1,148 B on `9a63ef37` that morning. The link negotiated MTU
+517 this time and 256 then; with 231 B chunks under MTU 517 it was still 88 B,
+and the function frames on the path are the same in both ELFs within 16 B
+(`entry` sizes compared). So the MTU is the leading suspect, not proven -- the
+map path at MTU 517 left 428-540 B. Parent `docs/TODO.md`, T-2116.
+
 ### T-2097's bound, the whole suite, 2026-11-29
 
 Branch `t2097-accept-bound`. **X3** (`env:default`, C3): `1cc3ee49` for most rows,

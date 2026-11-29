@@ -699,9 +699,14 @@ the 109 KB / 65 KB of 2026-11-28 (table below); that drop is not this change's
 (three atomics and two methods) and was not chased. Flash and RAM cost not
 measured as two builds.
 
-**Throughput on the S3 was 7.0-7.2 KB/s this time**, against 10.6-11.0 KB/s on
-2026-11-28. BlueZ negotiated MTU 256 rather than 517 (`[BLEPOS] MTU now 256`
-on the X3; the S3 line was not captured). Not chased.
+**Throughput on the S3 follows the MTU BlueZ picks**: 7.0-7.2 KB/s at MTU 256
+in the `9a63ef37` run, 10.0 KB/s at MTU 517 in the `aae9769b` re-run the same
+afternoon (`[BLEPOS] MTU now ...`). The laptop does not choose it.
+
+**At MTU 517 the S3's NimBLE host task is nearly out of stack** during a
+sealed sync: 76-88 B left of 4,096 (`host task stack free` on every `done`
+line), against 1,148 B at MTU 256. Not this branch's code: the frames on the
+path match the `9a63ef37` ELF within 16 B. Parent `docs/TODO.md`, T-2116.
 
 ### Found on the board: the first code was too dense
 
