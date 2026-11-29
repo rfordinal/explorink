@@ -34,9 +34,11 @@ class GfxRenderer;
 //
 // A paired phone gets a sync session only while the rider has opened the
 // accept on the wallet list: off at start, opened by a deliberate Select,
-// closed by the end of the sync it admitted, by any screen covering the list,
-// and by the screen going away. WalletAcceptDecide.h has the rules and why
-// there is no timer of its own. Pairing needs no accept -- it is its own act.
+// closed by the end of the sync it admitted (the phone's DONE, or the session
+// ending any other way), by any screen covering the list, by the screen going
+// away -- and, for a sender that never ends it, by a cap measured from the
+// rider's last button press and by a short sender-quiet close. WalletAcceptDecide.h
+// has the rules and the numbers. Pairing needs no accept -- it is its own act.
 class WalletSyncLink {
  public:
   explicit WalletSyncLink(const GfxRenderer* renderer);
@@ -51,8 +53,13 @@ class WalletSyncLink {
   void stop();
   bool running() const { return running_; }
 
-  // Once per activity loop: advertising restarts and parked status lines.
+  // Once per activity loop: advertising restarts, parked status lines, and the
+  // accept's cap and sender-quiet close (WalletAcceptDecide.h, checkExpiry).
   void service();
+
+  // A button press on the wallet list. Restarts the accept's cap: the cap
+  // measures how long ago the rider was last there, and only the rider moves it.
+  void noteRiderInput(uint32_t nowMs);
 
   // A viewer or code screen covers the list: refuse new handshakes and frames
   // ("wallet busy") until it is back, so nothing rewrites the manifest under a
@@ -89,6 +96,9 @@ class WalletSyncLink {
   static void sealTrampoline(void* ctx, const char* line);
 
   void onFrame(const uint8_t* data, size_t len);
+  void handleFrame(const uint8_t* data, size_t len);
+  // closeAccept()'s body, with lock_ already held.
+  void closeAcceptLocked(const char* why);
 
   struct Lock {
     explicit Lock(SemaphoreHandle_t m) : m_(m) { xSemaphoreTake(m_, portMAX_DELAY); }
@@ -113,6 +123,14 @@ class WalletSyncLink {
   // step, read unlocked by service(): a receiver left "active" by a session
   // that already ended must not hold the idle lock off.
   std::atomic<bool> sessionLive_{false};
+  // The cap's anchor: millis() of the Select that opened the accept, or of the
+  // rider's last press after it. Written on the activity task only. No frame
+  // ever writes it -- that is the whole point of the cap.
+  std::atomic<uint32_t> riderInputMs_{0};
+  // When the host task last finished handling a frame, and whether it is in
+  // one now. The sender-quiet close reads both from the activity task.
+  std::atomic<uint32_t> lastFrameEndMs_{0};
+  std::atomic<bool> frameInProgress_{false};
   // The opened inner frame, copied out of the channel so the lock can be
   // released before the receiver runs. Host task only.
   uint8_t inner_[syncchannel::kMaxInnerLen] = {};

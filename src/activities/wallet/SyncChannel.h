@@ -35,6 +35,10 @@
 //   0x01..0x03   a transfer frame, exactly as MapTransferDecide.h defines it
 //   0x30 PAIRED  the phone's "I have the keys": the only inner frame a pairing
 //                session accepts, and the moment the pairing is stored
+//   0x31 DONE    the phone's "this sync is over" (T-2097): answered sealed
+//                `OK done`, then the session ends, and with it the rider's accept.
+//                The honest sender's way out, not a defence -- a sender that
+//                never sends it is bounded by WalletAcceptDecide.h instead
 //
 // Out, on the status characteristic, one text line each:
 //
@@ -85,6 +89,7 @@ inline constexpr uint8_t kOpPair = 0x10;
 inline constexpr uint8_t kOpOpen = 0x11;
 inline constexpr uint8_t kOpSealed = 0x12;
 inline constexpr uint8_t kInnerPaired = 0x30;
+inline constexpr uint8_t kInnerDone = 0x31;
 
 // Mixed into every handshake as the Noise prologue, so a transcript from any
 // other protocol -- or from a later wire version -- can never verify as ours.
@@ -397,6 +402,11 @@ class Channel {
   const uint8_t* inner() const { return inner_; }
   size_t innerLen() const { return innerLen_; }
   bool sessionOpen() const { return state_ == State::Open; }
+  // The last session ended because the phone said DONE, not because it broke.
+  // Cleared by anything that ends or starts a session after that. For the
+  // owner's log and nothing else: a DONE and a broken session close the accept
+  // the same way (WalletAcceptDecide.h, closesOnSessionEnd).
+  bool endedByDone() const { return endedByDone_; }
   const PairedPhones& table() const { return table_; }
   const uint8_t* staticPub() const { return staticPub_; }
 
@@ -519,7 +529,18 @@ class Channel {
       return Outcome::Reply;
     }
 
-    // Open. Only transfer frames go further; the receiver re-parses them.
+    // Open. The end-of-sync marker first: one byte, nothing after it. Anything
+    // longer is a sender we do not understand, and a session it might mean to
+    // keep is ended all the same -- "done" is never the wrong reading of a
+    // frame that starts with DONE.
+    if (inner_[0] == kInnerDone) {
+      innerLen_ = 0;
+      sealLine("OK done");
+      endSession();
+      endedByDone_ = true;
+      return Outcome::Reply;
+    }
+    // Only transfer frames go further; the receiver re-parses them.
     if (inner_[0] == kInnerPaired) {
       innerLen_ = 0;
       return Outcome::None;  // a repeated PAIRED in a sync session is harmless and says nothing
@@ -550,6 +571,7 @@ class Channel {
     recv_.clear();
     syncnoise::wipe(peer_, sizeof(peer_));
     state_ = State::Idle;
+    endedByDone_ = false;
   }
 
   void putText(const char* prefix, const char* text) {
@@ -589,6 +611,7 @@ class Channel {
   uint8_t inner_[kMaxInnerLen] = {};
   size_t innerLen_ = 0;
   char line_[kMaxOutLineLen + 1] = {};
+  bool endedByDone_ = false;
 };
 
 }  // namespace syncchannel

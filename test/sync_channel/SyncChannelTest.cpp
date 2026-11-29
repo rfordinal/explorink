@@ -339,6 +339,64 @@ TEST(SyncChannelSession, PairedPhoneDeliversTransferFramesAndReadsSealedStatus) 
   EXPECT_EQ(p.open(r.line()), longest);
 }
 
+TEST(SyncChannelSession, DoneEndsTheSessionWithASealedOk) {
+  // W68: the honest sender's end of a sync (T-2097). Answered sealed, under the
+  // session it ends, then nothing more opens.
+  Rig r;
+  Phone p;
+  r.pair(p);
+  r.openSession(p);
+  ASSERT_EQ(r.send(p.seal(kBeginFrame)), Outcome::DeliverInner);
+  EXPECT_FALSE(r.ch.endedByDone());
+  ASSERT_EQ(r.send(p.seal({kInnerDone})), Outcome::Reply);
+  EXPECT_EQ(p.open(r.line()), "OK done");
+  EXPECT_FALSE(r.ch.sessionOpen());
+  EXPECT_TRUE(r.ch.endedByDone());
+  EXPECT_EQ(r.send(p.seal(kBeginFrame)), Outcome::Reply);
+  EXPECT_EQ(r.line(), "ERR no session");
+  // A new session clears the mark: it names the last end, not any end.
+  r.openSession(p);
+  EXPECT_FALSE(r.ch.endedByDone());
+}
+
+TEST(SyncChannelSession, DoneWithTrailingBytesStillEnds) {
+  Rig r;
+  Phone p;
+  r.pair(p);
+  r.openSession(p);
+  ASSERT_EQ(r.send(p.seal({kInnerDone, 0x00, 0x01})), Outcome::Reply);
+  EXPECT_EQ(p.open(r.line()), "OK done");
+  EXPECT_FALSE(r.ch.sessionOpen());
+}
+
+TEST(SyncChannelSession, ABrokenSessionIsNotDone) {
+  Rig r;
+  Phone p;
+  r.pair(p);
+  r.openSession(p);
+  auto f = p.seal({kInnerDone});
+  f[1] ^= 1;
+  EXPECT_EQ(r.send(f), Outcome::Reply);
+  EXPECT_EQ(r.line(), "ERR bad sealed frame");
+  EXPECT_FALSE(r.ch.endedByDone());
+  r.openSession(p);
+  r.ch.onDisconnect();
+  EXPECT_FALSE(r.ch.endedByDone());
+}
+
+TEST(SyncChannelPairing, DoneDoesNotFinishAPairing) {
+  // A pairing session says PAIRED and nothing else; DONE there is refused.
+  Rig r;
+  Phone p;
+  ASSERT_TRUE(r.ch.issueCode(r.now));
+  ASSERT_TRUE(p.scan(r.qr()));
+  r.send(p.hello(Pattern::IKpsk2));
+  ASSERT_TRUE(p.finish(r.line()));
+  EXPECT_EQ(r.send(p.seal({kInnerDone})), Outcome::Reply);
+  EXPECT_EQ(r.line(), "ERR pairing only");
+  EXPECT_EQ(r.store.calls, 0);
+}
+
 TEST(SyncChannelSession, UnknownPhoneGetsNoSession) {
   Rig r;
   Phone paired;

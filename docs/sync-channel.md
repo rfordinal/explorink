@@ -497,9 +497,11 @@ until the rider selects **Receive documents** on the wallet list. Rules in
   ends a pairing whose PAIRED frame has not arrived yet (`endPairing()`), so a
   pairing cannot complete from the list.
 - **Closes on its own** when the sync it admitted ends -- the session that
-  OPEN started ends: the BLE link drops, or the session dies on a live link (a
-  bad sealed frame, a PAIR, a forgotten phone). **One accept, one sync**, enforced and not
-  only hoped for: a second OPEN under the same accept is refused even on a
+  OPEN started ends: the phone sends DONE, the BLE link drops, or the session
+  dies on a live link (a bad sealed frame, a PAIR, a forgotten phone) -- and,
+  for a sender that never ends it, by the cap or by sender quiet ("How the
+  accept closes", below). **One accept, one sync**, enforced and not only
+  hoped for: a second OPEN under the same accept is refused even on a
   link that never drops (`gateFrame`'s `admittedSync`). A link that connected
   and opened nothing (a scan, a pairing) leaves it open.
 - **Also closes** when a document, a code or the pairing screen covers the
@@ -512,44 +514,18 @@ until the rider selects **Receive documents** on the wallet list. Rules in
   that stops sending and stays connected would keep the wallet unlocked. At
   most one frame already opened on the host task can land after the close: the
   inner frame is handed to the receiver after the channel lock is released.
-- **No timer of its own.** An accept nobody uses ends with the wallet's idle
-  lock (120 s), which leaves the screen and takes the link down. A transfer in
-  flight holds that lock off (`WalletSyncLink::service()`), so the accept
-  cannot expire under a transfer. A second timer would be a second thing that
-  could.
-- **"The sync" is one session, and only the sender ends it.** Inside one
-  session a paired phone may send transfer after transfer, and each one holds
-  the idle lock off. So the accept closes on its own only for a sender that
-  disconnects when it is done -- `blepush.py` does, one connection per push. A
-  phone that keeps the link up and keeps sending keeps the accept open and the
-  wallet unlocked with no button pressed.
-  **Decided 2026-11-28, maintainer: an end-of-sync marker, plus a cap. Not the
-  manifest rule.** Three parts, and each one has a different job:
-  1. **An end-of-sync marker on the wire** closes the accept the moment an
-     honest sender says it is done. That is the normal path and the one the
-     rider feels. It is **not** a defence: a sender that never sends it simply
-     never sends it.
-  2. **A hard cap** is the defence, because it does not depend on the sender. It
-     must be measured against **rider input**, not against transfer traffic --
-     a cap that any arriving frame extends is the timer that already exists and
-     closes nothing. Prefer "no **new** transfer may start past the cap" over
-     killing one in flight: it bounds the exposure without destroying a
-     legitimate long sync.
-  3. **Sender inactivity closes the common case quickly** -- the phone walked
-     away, the app died, the link went quiet. Short, seconds rather than
-     minutes. **It is also not a defence**: a trickle of frames defeats it. It
-     is there so the rider does not have to care.
-  **The cap has to be generous or it breaks real use.** At the rates measured
-  below a 912 KB tree is about 85 s; a wallet of ten documents is minutes, and a
-  slow C3 link makes it tens of minutes. A cap that cuts a rider's first sync in
-  half is a cap nobody will keep.
-  **What none of the three solves**: a paired phone may ask again the moment the
-  accept closes, and the rider must press again. That is the point, not a gap.
-  Unbuilt: `docs/TODO.md` in the parent repo, T-2097.
-- **The window is as long as the sync.** At the rates measured below, a 912 KB tree is about 85 s on the
-  S3 and an 849 KB one about 2 minutes on the C3 (section "On the boards"). Do not sell the
-  accept as a narrow window: it is consent, not a defence. Anyone holding a
-  paired phone's key can push for as long as the rider leaves it open.
+- **An accept nobody uses** ends with the wallet's idle lock (120 s), which
+  leaves the screen and takes the link down. A transfer in flight holds that
+  lock off (`WalletSyncLink::service()`), and T-2097's bound does not change
+  that: each of its three parts closes the **accept**, which ends the session, and only then can
+  the idle lock run. None of them expires the key under a transfer the session
+  still carries.
+- **The window is as long as the sync, up to the cap.** At the rates measured
+  below, a 912 KB tree is about 85 s on the S3 and an 849 KB one about 2 minutes
+  on the C3 (section "On the boards"). Do not sell the accept as a narrow window:
+  it is consent, and its only defence is the cap. Anyone holding a paired
+  phone's key can push for as long as the rider leaves it open, up to 30 minutes
+  after the rider's last press plus one transfer's grace.
 - **The row says which state it is in**: "Off. Select: allow one sync",
   "Receiving now, until the sync ends", "Pair a phone first" (no phone paired,
   Select does nothing), "Unavailable: no wallet key" (a cleartext wallet with
@@ -562,6 +538,176 @@ until the rider selects **Receive documents** on the wallet list. Rules in
 **Pair a phone**. A `CMD:GOTO_WALLET` item index still names the same document.
 A `press.py` recipe that reached Pair a phone by counting rows needs one more
 `down` than it did before T-2097.
+
+### How the accept closes (T-2097)
+
+"One accept, one sync" is one *session*, and only the sender ends a session.
+Before T-2097 a paired phone that kept the link up and kept sending kept the
+accept open and the wallet unlocked with no button pressed. **Decided
+2026-11-28, maintainer: three parts, and not the manifest rule** -- send order
+is the phone's policy, not a protocol guarantee, and T-174 may change it. Each
+part has a different job. Rules and numbers in `WalletAcceptDecide.h`, the
+marker in `SyncChannel.h`, host-tested in `WalletAcceptTest` (`WalletAcceptBound.*`)
+and `SyncChannelTest` (`Done*`).
+
+| Part | Job | Trigger | Number | Defence? |
+|---|---|---|---|---|
+| DONE, inner `0x31` | the normal end | the sender says the sync is over | -- | no: a sender that never sends it never sends it |
+| Cap | the bound | time since the rider's **last button press** on the list | 30 min, then 10 min grace | **yes**: no frame moves it |
+| Sender quiet | comfort | time since the last frame was **handled** | 20 s | no: a trickle of frames defeats it |
+
+1. **DONE.** A sealed one-byte inner frame `0x31`. The device answers sealed
+   `OK done` under the session, then ends it; the accept closes the way it
+   closes for any admitted session that ends (`closesOnSessionEnd`). Log:
+   `accept closed: the sender said done`. Anything after `0x31` in the same
+   frame is ignored -- DONE is never the wrong reading of a frame that starts
+   with it. In a pairing session it is `ERR pairing only`. A DONE sent mid-
+   transfer ends the session under it, and the transfer and its `.part` go as
+   for any session end. `tools/blepush.py` sends it after every sealed push
+   unless `--no-done`.
+2. **The cap.** Anchored at the Select that opened the accept and moved by any
+   later button press on the wallet list (`WalletActivity::loop`,
+   `noteRiderInput`). **Never by a frame**: a cap that traffic extends is the
+   idle lock again, which a sending phone holds off for ever. Past the cap:
+   - a sealed **BEGIN** is answered sealed `ERR accept expired`, the accept
+     closes and the session ends. Checked after the frame opens, because the
+     opcode is inside the seal;
+   - a chunk of a transfer **already running** still lands: refusing a new
+     transfer bounds the exposure without destroying a legitimate long sync;
+   - once nothing is running, the accept closes (`the cap ran out`);
+   - at cap plus grace the accept closes whatever is running
+     (`the cap and its grace ran out`). That is the absolute ceiling, so one
+     transfer trickled for ever is bounded too.
+3. **Sender quiet.** No frame for 20 s after a sync was admitted closes the
+   accept (`the sender went quiet`): the phone walked off with the link up,
+   the app died, or the sender finished and forgot DONE. Counted from the end
+   of the last frame's **handling**, and never while a frame is being handled,
+   because the last chunk of a transfer holds its ATT write response for the
+   whole CRC pass -- up to about 15 s for an 8 MB file
+   (`MapTransferReceiver.cpp`, "30 s ATT transaction budget") -- and the sender
+   cannot send while it waits. An accept opened and still waiting for the
+   phone's OPEN is not "quiet"; that one is the idle lock's.
+
+**Why 30 minutes.** At the rates measured below, a 912 KB tree is about 85 s
+on an S3 and an 849 KB one about 2 minutes on a C3. A wallet of ten documents
+is minutes, a slow link tens of minutes, and a rider who stays with the device
+pushes the cap on with any button. A cap that halves a first sync gets turned
+off. The grace is about 4.3 MB at the C3's 7.3 KB/s, far above any wallet asset.
+
+**Why it is safe against the idle lock.** The cap and the quiet close end the
+session; `service()` touches the key only while a transfer is active **and**
+its session is live. So a bounded accept also stops holding the idle lock off,
+and the key then dies in 120 s as it always has. There is still exactly one timer on the key.
+
+**Two clocks written by two tasks.** The rider anchor is written on the
+activity task, the frame anchor on the NimBLE host task, and neither under the
+channel lock. An anchor can therefore be read as later than `now` -- on an S3
+the tasks run at once, on a C3 the host task preempts -- and plain `now - since`
+would wrap to about 4.29e9 and close a live sync as "quiet" or "cap". Every
+elapsed time goes through `walletaccept::elapsedMs()`, which reads a negative
+gap as 0 (host test `AnAnchorLaterThanNowIsJustNow`; a mutant back to plain
+subtraction fails it). Found by review 2026-11-29, not on a board.
+
+**Sealed lines leave in order.** A sealed status line carries the next Noise
+nonce, so one sent before an older line reaches the phone undecryptable.
+`BlePositionServer::sendTransferStatus()` used to indicate at once even with
+older lines parked (indication slot busy), which could reorder the receiver's
+own lines as well as the close notice. It now parks behind anything parked, and
+`flushTransferStatus()` sends the queue in order. Review 2026-11-29; the
+reorder itself was never seen on a board. Two things came with it. A disconnect
+that zeroed the ring while a flush was mid-indicate could leave the tail ahead
+of the head, after which every line read "full" and stale slots went out; a
+generation counter now stops that flush from advancing the new ring. And a
+screen that receives transfers must flush whenever the stack is up, so the map
+now flushes unconditionally (a devel `CMD:BLE ON` under a GNSS map attached the
+receiver while the flush was gated off).
+**Still per producer only**: lines are sealed under the channel lock and sent
+outside it, so a line the activity task seals (the close notice, or the
+receiver's `ERR` from `abandon()` during `stop()`) and one the host task seals
+can still be indicated in either order. The close notice is safe because the
+session ends before the lock is released, so no later line can be sealed; the
+`stop()` case is teardown, the link goes with it. And once a line parks, the
+next ones wait one activity tick each in a two-slot ring: a burst of more than
+two lines during a long map render drops the oldest, which for a sealed line
+is a gap the phone cannot open past. `blepush.py` waits for `RDY` before the
+chunks and for `OK` before the next begin, so it never makes that burst. The
+tile app waits for `RDY` too, but after an abort it can owe one verdict while
+the next begin goes out (`android`, `FilePusher.kt`, `owedVerdicts`): two lines
+at most, exactly the ring's size. The app's wallet sync is T-174, unbuilt;
+whether it keeps to two lines is for that task to show.
+**One older window stays open**: the flush copies a parked line under the
+mutex and indicates it outside, so a C3 activity task starved long enough for
+a disconnect, a new connect and a subscribe can still send the old peer's line
+to the new phone. The generation counter stops the ring from being corrupted
+by it, not the send. A sealed line then fails to open under the new session's
+keys and is dropped there. It needs hundreds of milliseconds of starvation, and
+a re-check before `indicate()` would narrow it without closing it. Review
+2026-11-29; never seen on a board.
+
+**Open: 20 s may be short for a real phone.** Quiet counts the gap after OPEN
+and between documents too. A phone that renders or encrypts a large document
+between transfers, or that the OS throttles in the background, could pass 20 s
+and see `ERR sync idle` in the middle of an honest sync. `blepush.py` never
+comes near it. Measure the gap with the Android sender (T-174) before the
+number is final; the maintainer's rule is "seconds, not minutes".
+
+**What the host does not reach**: `WalletSyncLink` itself -- the cap refusal in
+`handleFrame`, the notice in `service()`, the frame bracketing. It needs
+NimBLE and FreeRTOS, the same gap T-2106 closed for the receiver. Only the rules
+in `WalletAcceptDecide.h` are host-tested; the wiring is proven by W68-W70 on
+the boards.
+
+**A bench build may shorten the cap**: `WALLET_ACCEPT_CAP_MS` and
+`WALLET_ACCEPT_CAP_GRACE_MS` through `PLATFORMIO_BUILD_FLAGS`, never in
+`platformio.ini`. The `accept open` log line prints the three numbers, so a
+capture says which ones ran.
+
+**The device says why it closed.** When the cap or sender quiet closes the
+accept under a live session, the device first sends one sealed line --
+`ERR accept expired` for the cap, `ERR sync idle` for quiet
+(`walletaccept::expiryLine`) -- then ends the session. Without it a sender
+learns of the cap only from its next BEGIN, as `ERR no session`, which reads
+like a broken session rather than "ask the rider again". Measured on an X3,
+2026-11-29, on the build before the notice: `service()` closed the accept 3-4 ms
+after the last transfer's final frame, so the sealed BEGIN refusal is reachable
+only in a narrow race and the sender saw `ERR no session` every time. The
+notice is skipped while the host task is inside a frame (only the absolute
+ceiling can close then): the receiver may have sealed a status line it has not
+sent, and a notice sealed after it but indicated first would reach the phone out
+of nonce order.
+
+**What none of the three solves**: a paired phone may ask again the moment the
+accept closes, and the rider must press again. That is the point, not a gap.
+
+**On the boards, 2026-11-29.** X3 (`env:default`, C3) and `t5s3pro-b`
+(`env:t5s3pro`, S3), branch `t2097-accept-bound`, final head `9a63ef37`, both
+verified booting `app0` by `tools/flash.py`. The cap was also run on an X3
+bench build with `WALLET_ACCEPT_CAP_MS=90000`, `WALLET_ACCEPT_CAP_GRACE_MS=60000`.
+Archived in the parent repo, `docs/firmware-builds/2026-11-29-*-t2097-*`.
+
+| Part | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| DONE | `OK done`; `accept closed: the sender said done` 25 ms after the manifest's `OK`; link stayed up 15 s more; row "Off" | same; 4 files, 912 KB in 136 s |
+| Quiet | closed 20.03 s after the last frame (log `20030 ms since the last frame`); sender read `ERR sync idle` at 20.0 s | 20.025 s; `ERR sync idle` |
+| Cap, no press | bench: a transfer begun at 89.5 s finished `OK`; accept closed at 96.4 s, 4 ms after its last frame; the next BEGIN read `ERR accept expired` | not run: no bench build on the S3 |
+| Cap, one press at +48 s | bench: closed at 145 s after the accept (96.9 s after the press), against 96 s with no press | not run |
+| Cap plus grace | bench: one 585 KB transfer trickled at 50 ms per chunk, cut at 150.02 s after the press, `.part` dropped at 445,137 B | not run |
+| A 232 s sync, no press | two full trees in one session, `done: OK done`, `unlocked=1 idle_left_ms=115020` afterwards | -- |
+
+Heap with the wallet link up, unchanged by T-2097: X3 44.9 KB free, 40.9 KB
+largest block; T5 S3 Pro 95.6 KB free, 55.3 KB largest. The S3 figure is below
+the 109 KB / 65 KB of 2026-11-28 (table below); that drop is not this change's
+(three atomics and two methods) and was not chased. Flash and RAM cost not
+measured as two builds.
+
+**Throughput on the S3 follows the MTU BlueZ picks**: 7.0-7.2 KB/s at MTU 256
+in the `9a63ef37` run, 10.0 KB/s at MTU 517 in the `aae9769b` re-run the same
+afternoon (`[BLEPOS] MTU now ...`). The laptop does not choose it.
+
+**At MTU 517 the S3's NimBLE host task is nearly out of stack** during a
+sealed sync: 76-88 B left of 4,096 (`host task stack free` on every `done`
+line), against 1,148 B at MTU 256. Not this branch's code: the frames on the
+path match the `9a63ef37` ELF within 16 B. Parent `docs/TODO.md`, T-2116.
 
 ### Found on the board: the first code was too dense
 
@@ -633,8 +779,9 @@ further.
   current app's wallet push is refused.
 - **The explicit accept** (T-2097): built and run on an X3 and a T5 S3 Pro at
   `4729115e`, W54-W61 (`wallet-test-scenarios.md`, "T-2097 on both chip
-  families").
-  `env:x4pro` built, not run on a board.
+  families"). Its bound (DONE, cap, quiet) at `9a63ef37`, W68-W70.
+  `env:x4pro` built at `4729115e` and at `9a63ef37` (2026-11-29), never run on a board.
+  The cap ran on a C3 bench build only; on an S3 only DONE and quiet ran.
 - **A sniff.** "Nothing readable on the air" is shown by the host (every byte
   after message 1 is AEAD) and by the device opening only what the tag allows,
   not by a capture. No BLE sniffer on the desk.

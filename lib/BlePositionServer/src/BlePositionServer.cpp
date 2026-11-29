@@ -532,6 +532,7 @@ bool BlePositionServer::begin(const char* deviceName) {
   // is long gone. Same reasoning as the command ring above.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Redundant against end(), which clears it too, and kept anyway: every other
   // cross-task field here is cleared on both sides of the bracket, and the one
   // that is not is the one a later rewrite of end() silently leaves stale.
@@ -616,6 +617,7 @@ void BlePositionServer::end() {
   commandTail_ = 0;
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Not covered by onCentralDisconnect: the radio can be stopped with a phone
   // still connected -- entering Observe mode does exactly that
   // (docs/ble-advertising.md) -- and NimBLE fires no disconnect callback for a
@@ -999,6 +1001,7 @@ void BlePositionServer::onCentralDisconnect() {
   // would go out on the next link, about a transfer that connection never made.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Same reasoning as the MTU above: the client's version belongs to the
   // connection that stated it. The next phone may be a different build, or an
   // older one that never writes it at all -- and a stale string there would be
@@ -1236,10 +1239,18 @@ bool BlePositionServer::sendTransferStatus(const char* line) {
   // spent waiting here is a millisecond the thing being waited for cannot
   // happen. The old 8x25 ms loop was both too short to outlast a 3000 ms
   // command-channel confirm and 200 ms of host task held for nothing.
-  if (g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
+  //
+  // Never ahead of a parked line, though: a sealed line carries the next Noise
+  // nonce, and one indicated before an older parked one reaches the phone out
+  // of order and fails to open there (review, 2026-11-29). So with anything
+  // parked, this line parks too and flushTransferStatus() sends them in order.
+  portENTER_CRITICAL(&g_mux);
+  const bool queued = pendingStatusHead_ != pendingStatusTail_;
+  portEXIT_CRITICAL(&g_mux);
+  if (!queued && g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
 
-  // Busy: the command channel is holding the connection's one indication slot.
-  // Park the line for flushTransferStatus() on the activity task.
+  // Busy, or behind a parked line: park it for flushTransferStatus() on the
+  // activity task.
   portENTER_CRITICAL(&g_mux);
   bool dropped = false;
   if (pendingStatusHead_ - pendingStatusTail_ >= kPendingStatusSlots) {
@@ -1275,9 +1286,11 @@ void BlePositionServer::flushTransferStatus() {
   char buf[kPendingStatusBytes];
   size_t length = 0;
   uint32_t slot = 0;
+  uint32_t gen = 0;
   portENTER_CRITICAL(&g_mux);
   if (pendingStatusHead_ != pendingStatusTail_) {
     slot = pendingStatusTail_;
+    gen = pendingStatusGen_;
     length = pendingStatusLen_[slot % kPendingStatusSlots];
     memcpy(buf, pendingStatus_[slot % kPendingStatusSlots], length);
   }
@@ -1293,7 +1306,11 @@ void BlePositionServer::flushTransferStatus() {
   portENTER_CRITICAL(&g_mux);
   // Only if it is still the line that was sent -- an overflow drop on the host
   // task moves the tail while the indicate above is in flight (see the header).
-  if (pendingStatusTail_ == slot) ++pendingStatusTail_;
+  // And only in the same generation: a disconnect on the host task can zero
+  // the ring in that window, and with slot 0 the tail check alone would pass
+  // and leave tail ahead of head -- every later line then reads "full" and the
+  // flush sends stale slots for the rest of the screen (review, 2026-11-29).
+  if (pendingStatusGen_ == gen && pendingStatusTail_ == slot) ++pendingStatusTail_;
   portEXIT_CRITICAL(&g_mux);
   LOG_DBG("BLEPOS", "parked transfer status sent: %.*s", static_cast<int>(length), buf);
 }
