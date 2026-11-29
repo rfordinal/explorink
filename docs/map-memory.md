@@ -583,12 +583,25 @@ Measured 2026-11-29, a sealed `--wallet-tree` push (four files, 2.6 KB to
 | T5 S3 Pro B, `t5s3pro` | `5e87de04` | 4,096 | 517 | 1,288 | 456 | **68**, the first BEGIN |
 | T5 S3 Pro B, `t5s3pro` | `d36e3d78` | **5,120** | 517 | 2,292 | 1,568 | **1,088**, the first BEGIN |
 | T5 S3 Pro B, `t5s3pro` | `d36e3d78` | **5,120** | 256 | 2,464 | 1,468 | **1,084**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `fa04813e` | **5,120** | 517 | 2,468 | 1,476 | **1,088**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `fa04813e` | **5,120** | 256 | 2,336 | 1,468 | **1,084**, the first BEGIN |
+| X3, `default` | `fa04813e` | 4,096 | 517 | 1,716 | 964 (reply) | **612**, the second BEGIN |
+| X3, `default` | `fa04813e` | 4,096 | 256 | 1,716 | -- | **660**, a later BEGIN |
 
 The canary guards the last 32 B, so 60 B was one interrupt frame from a panic
 mid-sync. The 5,120 / 256 row rests on three `done` lines over two syncs: a
 USB hub drop ate the rest of each (the sender read `OK` for all eight files).
 The first sync logged the first BEGIN as its low; the second logged no new
 low, and its `done` lines read the same 1,084 B.
+
+The `fa04813e` rows are the build after review (the probe gated, filtered and
+taking its own logging as reported), every `done` line captured. On the X3 at
+256 the probe's last line before the first `done` said 740 B after the first
+BEGIN while that `done` read 676 B: the 64 B between them is the probe's own
+logging, which is why the "lowest" column is an upper bound on a release
+build's spend. An X3 earlier in the history read 644-772 B (T-2113), so 612 B
+is inside the C3's own scatter, not a change; the branch does not touch the
+C3's stack.
 
 **What it is not: the MTU.** The same build at 256 and 517 lands within 4 B of
 itself on the S3 (60 / 64) and exactly on itself on the C3 (660 / 660). The
@@ -646,8 +659,10 @@ start delta 57,884 B against 58,912 B.
 **A base build must be checked in its ELF, not in its ini.** The first base
 built for this (`5e87de04`, finished 2026-11-29 16:19 on T15) carried 5,120 although its
 `platformio.ini` said nothing about it, and reported 80,008 B of RAM. Why is
-not established; the log's one clue is that another `pio` had run on T15 in
-between (`Obsolete PIO Core v6.1.19 is used (previous was 6.2.0)`). Rebuilt
+the shared `framework-arduinoespressif32-libs/esp32s3/` had most likely been
+put back to the stock package (the stock C3 one says 5,120; the S3 one was not
+read) and the worktree did not notice (`docs/build-environments.md`, "Where `custom_sdkconfig` actually
+lands", has the mechanism). Rebuilt
 about 20 minutes later, after the fix build, the same commit loaded `1 << 12`
 and matched the fix to the byte. `docs/build-environments.md`, "Where `custom_sdkconfig` actually
 lands", has the general rule.
