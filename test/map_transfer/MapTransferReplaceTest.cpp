@@ -85,9 +85,21 @@ TEST(MapTransferReplace, AFailedRenameIntoPlaceKeepsThePreviousFile) {
   EXPECT_EQ(card.files.at(kPart), "new");
 }
 
-TEST(MapTransferReplace, TheOldDeleteThenRenameShapeWouldHaveLostIt) {
-  // The pre-T-2113 sequence, run against the same card and the same failure,
-  // so the test above is shown to be about something real.
+TEST(MapTransferReplace, TheFakeCardRefusesARenameOntoAnExistingName) {
+  // Not a test of replaceWithPart: a check that the fake card behaves like
+  // SdFat where the swap depends on it. If it let a rename overwrite, every
+  // test here could pass against a swap that never moved anything aside.
+  FakeCard card;
+  card.files[kPart] = "new";
+  card.files[kFinal] = "old";
+  EXPECT_FALSE(card.rename(kPart, kFinal));
+  EXPECT_EQ(card.files.at(kFinal), "old");
+  EXPECT_FALSE(card.rename("/missing", kAside));
+}
+
+TEST(MapTransferReplace, TheFakeCardShowsWhatDeleteFirstLost) {
+  // The pre-T-2113 sequence against the fake, for the reader: what the case
+  // above would have left. Exercises the fake only, by design.
   FakeCard card;
   card.files[kPart] = "new";
   card.files[kFinal] = "old";
@@ -130,15 +142,39 @@ TEST(MapTransferReplace, AFailedRenameOnAFirstPushHasNothingToRestore) {
   EXPECT_EQ(card.files.count(kAside), 0u);
 }
 
-TEST(MapTransferReplace, AStaleAsideFromACutIsClearedFirst) {
+TEST(MapTransferReplace, AnAsideFromACutIsReplacedLikeALiveFile) {
   // A power cut between the two renames: the old file under the aside name,
-  // nothing under the real one. The next push supersedes it.
+  // nothing under the real one. Step 0 puts it back, then the swap runs.
   FakeCard card;
   card.files[kPart] = "new";
   card.files[kAside] = "older";
   EXPECT_EQ(run(card), Outcome::Replaced);
   EXPECT_EQ(card.files.at(kFinal), "new");
   EXPECT_EQ(card.files.size(), 1u);
+}
+
+TEST(MapTransferReplace, AnAsideFromACutSurvivesAFailedPushAfterIt) {
+  // The review case, 2026-11-29: an earlier step 0 deleted this aside, and a
+  // rename failing after it left nothing for the path. Renames: 1 puts the
+  // aside back, 2 moves it aside again, 3 (into place) fails, 4 restores.
+  FakeCard card;
+  card.files[kPart] = "new";
+  card.files[kAside] = "older";
+  card.failRenameCalls = {3};
+  EXPECT_EQ(run(card), Outcome::RenameFailedRestored);
+  EXPECT_EQ(card.files.at(kFinal), "older");
+  EXPECT_EQ(card.files.count(kAside), 0u);
+}
+
+TEST(MapTransferReplace, AnAsideFromACutThatWillNotGoBackIsLeftAlone) {
+  FakeCard card;
+  card.files[kPart] = "new";
+  card.files[kAside] = "older";
+  card.failRenameCalls = {1};
+  EXPECT_EQ(run(card), Outcome::AsideFailed);
+  EXPECT_EQ(card.files.at(kAside), "older");
+  EXPECT_EQ(card.files.count(kFinal), 0u);
+  EXPECT_EQ(card.removes, 0);
 }
 
 TEST(MapTransferReplace, AStaleAsideNextToALiveFileIsClearedToo) {
