@@ -4267,8 +4267,6 @@ void MapActivity::loop() {
   // (BlePositionServer.h, sendTransferStatus). A separate call, not folded into
   // serviceAdvertising: that one owns advertising, this is the indication slot.
   // Costs one counter compare per tick when nothing is parked.
-  // Same guard, same reason: nothing parks an indication on a link that was
-  // never opened.
   // Not gated on bleInUse_: a devel CMD:BLE ON can bring the stack up under a
   // GNSS-positioned map and the receiver attaches to it (loop, above). Since a
   // status line now waits behind a parked one, a screen that never flushes

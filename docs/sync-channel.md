@@ -634,6 +634,14 @@ tile app waits for `RDY` too, but after an abort it can owe one verdict while
 the next begin goes out (`android`, `FilePusher.kt`, `owedVerdicts`): two lines
 at most, exactly the ring's size. The app's wallet sync is T-174, unbuilt;
 whether it keeps to two lines is for that task to show.
+**One older window stays open**: the flush copies a parked line under the
+mutex and indicates it outside, so a C3 activity task starved long enough for
+a disconnect, a new connect and a subscribe can still send the old peer's line
+to the new phone. The generation counter stops the ring from being corrupted
+by it, not the send. A sealed line then fails to open under the new session's
+keys and is dropped there. It needs hundreds of milliseconds of starvation, and
+a re-check before `indicate()` would narrow it without closing it. Review
+2026-11-29; never seen on a board.
 
 **Open: 20 s may be short for a real phone.** Quiet counts the gap after OPEN
 and between documents too. A phone that renders or encrypts a large document
