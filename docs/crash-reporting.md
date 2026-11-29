@@ -53,6 +53,23 @@ InstFetchProhibited, alignment — does not go through it. So:
 - **reason present** = an abort or an assertion
 - **reason empty** = a CPU exception, and you need the coredump
 
+### `exccause 0x41` is not always the debugger
+
+`0x41` is a DebugException. A USB-JTAG unit raises it, so a dump taken with the
+debug unit attached reads like an instrument artefact. **It is also how the
+FreeRTOS end-of-stack watchpoint fires.** With
+`CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y` (on in our S3 builds) a write into
+the last 32 bytes of any task's stack raises it
+(`components/freertos/Kconfig`, `FREERTOS_WATCHPOINT_END_OF_STACK`, ESP-IDF
+5.5.2). The serial panic line tells them apart:
+`Debug exception reason: Stack canary watchpoint triggered (<task>)`
+(`components/esp_system/port/arch/xtensa/panic_arch.c:147`). The coredump
+alone does not. So for a `0x41`, get the serial line before blaming the cable.
+
+BUG-039 was this: `ipc0` overflowed its 1,024 B stack while the BT controller
+allocated its interrupt. Fixed by T-2086; the numbers are in
+`map-memory.md`, "Measured: the S3 ipc0 stack after BLE init".
+
 ### Gap 3: a watchdog reset writes no report at all
 
 `isRebootFromPanic()` (`lib/hal/HalSystem.cpp:149`) accepts only
