@@ -603,8 +603,47 @@ bounded accept also stops holding the idle lock off, and the key then dies in
 `platformio.ini`. The `accept open` log line prints the three numbers, so a
 capture says which ones ran.
 
+**The device says why it closed.** When the cap or sender quiet closes the
+accept under a live session, the device first sends one sealed line --
+`ERR accept expired` for the cap, `ERR sync idle` for quiet
+(`walletaccept::expiryLine`) -- then ends the session. Without it a sender
+learns of the cap only from its next BEGIN, as `ERR no session`, which reads
+like a broken session rather than "ask the rider again". Measured on an X3,
+2026-11-29, on the build before the notice: `service()` closed the accept 3-4 ms
+after the last transfer's final frame, so the sealed BEGIN refusal is reachable
+only in a narrow race and the sender saw `ERR no session` every time. The
+notice is skipped while the host task is inside a frame (only the absolute
+ceiling can close then): the receiver may have sealed a status line it has not
+sent, and a notice sealed after it but indicated first would reach the phone out
+of nonce order.
+
 **What none of the three solves**: a paired phone may ask again the moment the
 accept closes, and the rider must press again. That is the point, not a gap.
+
+**On the boards, 2026-11-29.** X3 (`env:default`, C3) and `t5s3pro-b`
+(`env:t5s3pro`, S3), branch `t2097-accept-bound`, final head `9a63ef37`, both
+verified booting `app0` by `tools/flash.py`. The cap was also run on an X3
+bench build with `WALLET_ACCEPT_CAP_MS=90000`, `WALLET_ACCEPT_CAP_GRACE_MS=60000`.
+Archived in the parent repo, `docs/firmware-builds/2026-11-29-*-t2097-*`.
+
+| Part | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| DONE | `OK done`; `accept closed: the sender said done` 25 ms after the manifest's `OK`; link stayed up 15 s more; row "Off" | same; 4 files, 912 KB in 136 s |
+| Quiet | closed 20.03 s after the last frame (log `20030 ms since the last frame`); sender read `ERR sync idle` at 20.0 s | 20.025 s; `ERR sync idle` |
+| Cap, no press | bench: a transfer begun at 89.5 s finished `OK`; accept closed at 96.4 s, 4 ms after its last frame; the next BEGIN read `ERR accept expired` | not run: no bench build on the S3 |
+| Cap, one press at +48 s | bench: closed at 145 s after the accept (96.9 s after the press), against 96 s with no press | not run |
+| Cap plus grace | bench: one 585 KB transfer trickled at 50 ms per chunk, cut at 150.02 s after the press, `.part` dropped at 445,137 B | not run |
+| A 232 s sync, no press | two full trees in one session, `done: OK done`, `unlocked=1 idle_left_ms=115020` afterwards | -- |
+
+Heap with the wallet link up, unchanged by T-2097: X3 44.9 KB free, 40.9 KB
+largest block; T5 S3 Pro 95.6 KB free, 55.3 KB largest. The S3 figure is below
+the 109 KB / 65 KB of 2026-11-28 (table below); that drop is not this change's
+(three atomics and two methods) and was not chased. Flash and RAM cost not
+measured as two builds.
+
+**Throughput on the S3 was 7.0-7.2 KB/s this time**, against 10.6-11.0 KB/s on
+2026-11-28. BlueZ negotiated MTU 256 rather than 517 (`[BLEPOS] MTU now 256`
+on the X3; the S3 line was not captured). Not chased.
 
 ### Found on the board: the first code was too dense
 
@@ -676,8 +715,9 @@ further.
   current app's wallet push is refused.
 - **The explicit accept** (T-2097): built and run on an X3 and a T5 S3 Pro at
   `4729115e`, W54-W61 (`wallet-test-scenarios.md`, "T-2097 on both chip
-  families").
-  `env:x4pro` built, not run on a board.
+  families"). Its bound (DONE, cap, quiet) at `9a63ef37`, W68-W70.
+  `env:x4pro` built at `4729115e` and at `9a63ef37` (2026-11-29), never run on a board.
+  The cap ran on a C3 bench build only; on an S3 only DONE and quiet ran.
 - **A sniff.** "Nothing readable on the air" is shown by the host (every byte
   after message 1 is AEAD) and by the device opening only what the tag allows,
   not by a capture. No BLE sniffer on the desk.

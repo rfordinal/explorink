@@ -82,11 +82,11 @@ report says "W7 failed" and that has to mean the same thing next month.
 ```
 cd firmware/explorink/test
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target WalletTest PatternLockTest MapTransferTest -j8
-./build/wallet/WalletTest && ./build/pattern_lock/PatternLockTest && ./build/map_transfer/MapTransferTest
+cmake --build build --target WalletTest PatternLockTest MapTransferTest SyncChannelTest -j8
+./build/wallet/WalletTest && ./build/pattern_lock/PatternLockTest && ./build/map_transfer/MapTransferTest && ./build/sync_channel/SyncChannelTest
 ```
 
-All three must be green before a board is touched. For a change to the IV or
+All four must be green before a board is touched. For a change to the IV or
 the header, also run `python3 scripts/mutation_check.py test/mutation/t2114.json
 --cpus 0,2` -- 7 mutants, all must die. They cover the arithmetic,
 the ingest state machine, the pattern rules and -- since T-2106 -- the transfer
@@ -158,7 +158,7 @@ anywhere else, or unsealed, is refused (section S).
 | W17 | Flip one payload byte, keep the CRC honest | `ERR`, hash mismatch, nothing renamed | The device must check the prefix it derived the IV from |
 | W18 | Push to `wallet/ab/<id>.DAT` (uppercase) | Recognised as a wallet asset and sealed | **Regression, 2026-11-27.** FAT folds case, so the lowercase gate let an attacker's bitmap replace a sealed document |
 | W19 | Push a path with a `.` component, or a trailing dot or space | Refused | Same FAT equivalence, different spelling |
-| W20 | Push a wallet asset while the wallet is locked | Refused at `begin`, nothing on the card | Storing the plaintext "for now" is what this rung exists to prevent |
+| W20 | Push a wallet asset while the wallet is locked | Refused at `begin`, nothing on the card. Since T-2098 the wallet screen exists only unlocked, so a locked board is reached on the map, where the answer is `ERR not paired` | Storing the plaintext "for now" is what this rung exists to prevent |
 | W21 | Push an asset that already carries the encrypted flag | Refused | It was sealed under a key this board does not have |
 | W22 | Push a map tile | Unchanged behaviour, read-back CRC included | **Regression.** The tile path must not notice the wallet exists |
 | W44 | Push a large wallet asset to an unlocked board and lock the wallet with `CMD:WALLETLOCK` while bytes are still arriving | `ERR encrypt failed`, the `.part` file gone, the previous good asset still on the card and still opening | T-2104, item 1. Before it, a lock mid-copy could seal the rest under a half-zeroed key, pass both plaintext checks and rename over the good file. **A regression check of a lock between chunks, not a proof of item 1.** A `CMD:WALLETLOCK` lands between chunks, milliseconds apart; the race item 1 closes is microseconds inside one AES call, and the build before T-2104 already re-read the key per chunk, so it passes this row too. Item 1 is host-only (`WalletKeySlot.*`, `WalletIngest.AWalletLockedMidTransferEndsWithCipherFailed`). Locking needs the console while the push runs. Whether opening the port resets the board depends on the tool (`debugging_monitor.py` resets on open, `mapcmd.py` does not, parent repo notes); a port held open for the whole run is the untried way in (T-2104 plan, step 3). **Runs on a C3 only** (`env:default`): `CMD:WALLETLOCK` is behind `ENABLE_WALLET_TEST_CMDS`, which no S3 environment sets. **Not the power button**: sleep clears the key and then resets the chip, and whether the `ERR` and the `.part` removal finish before that is not established -- either way the good file is never renamed over by one sealed under a wrong or missing key (a last chunk borrowed just before the clear completes correctly sealed under K, and that replace is legitimate), and a `.part` left behind is truncated only when the same asset is pushed again (`O_TRUNC`, `MapTransferReceiver.cpp`, "A leftover .part") |
@@ -223,7 +223,7 @@ at the end of a sealed push -- so a second push is a second Select. The row sits
 |---|---|---|---|
 | W45 | `CMD:SYNCSELFTEST` (*devel*, C3 only) | `SYNCSELFTEST_OK`, handshake time and heap low-water printed | The only check of mbedtls against the published vector. The host binds OpenSSL |
 | W46 | Wallet > Pair a phone, scan the code, `--pair` | `OK paired`, the row says one more phone, and it survives a reboot | The rung. NVS `cpsync` |
-| W47 | `--pair` with a code taken before **New code** was pressed | `ERR no pairing code` | One attempt per code; a new code is a new secret |
+| W47 | `--pair` with a code taken before **New code** was pressed | `blepush: handshake failed: wrong pairing code, or a different device`, and the attempt **spends the new code** too: a `--pair` with it right after reads `ERR no pairing code` | One attempt per code; a new code is a new secret. The device cannot see a wrong code at message 1 -- the psk enters at message 2 -- so it answers `NX2` and the laptop is the one that fails (`SyncChannel.h`, "Why the pairing is stored on the first sealed frame"). Corrected 2026-11-29; the row used to expect `ERR no pairing code` |
 | W48 | Wait 90 s on the pairing screen, then `--pair` | The QR leaves the panel; `ERR no pairing code` | The code dies on the clock |
 | W49 | `--wallet-tree` from a paired laptop, wallet list up, accept open | Every file `OK <bytes> <crc32>`, the list reloads, the document opens | The rung for transfers |
 | W50 | The same push from a laptop that never paired (move `~/.config/explorink/sync-channel.json` aside) | `blepush: not paired with this device`, or `ERR not paired` with a fresh key | A stranger gets no session |
@@ -239,8 +239,8 @@ at the end of a sealed push -- so a second push is a second Select. The row sits
 | W61 | Accept open, push, select the row again 20 s into it | `blepush.py` `ERR no session`; log `session ended under a transfer; dropping it`; the `.part` is dropped; row "Off" | A closed accept ends the sync now, not when the phone chooses to disconnect |
 | W60 | A second OPEN under one accept, on a link that stays up | `ERR not accepted` | One accept, one sync, against a phone that never disconnects. **Host only** (`WalletAcceptTest`): `blepush.py` opens one session per connection, so no bench tool sends this yet |
 | W68 | Accept open, `--wallet-tree` (DONE at the end, the default) | Last line `done: OK done`; log `accept closed: the sender said done`; row "Off" with no press, while the link is still up | T-2097 part 1: the honest sender's end closes the accept, not the disconnect after it |
-| W69 | **Bench build** with a short cap (`PLATFORMIO_BUILD_FLAGS='-DWALLET_ACCEPT_CAP_MS=... -DWALLET_ACCEPT_CAP_GRACE_MS=...'`). Accept open, then `--no-done --repeat N --gap 5` until the cap passes, no button pressed. Then again with one button press half-way. Then one transfer `--trickle` slow enough to outlive cap plus grace | (a) a BEGIN past the cap: `ERR accept expired`, log `the cap ran out; a new transfer refused`, row "Off"; a transfer that began before the cap finished `OK`. (b) the press moves the cap: the first refusal comes that much later. (c) the trickled transfer is cut at cap plus grace: log `the cap and its grace ran out`, `.part` dropped | T-2097 part 2, the defence. No frame extends it; only the rider does. The 30-minute number itself is host-tested (`WalletAcceptBound.*`); the bench build proves the mechanism |
-| W70 | Accept open, `--no-done --hold 40` after a push | About 20 s after the last `OK`: log `accept closed: the sender went quiet`; row "Off"; the link is still up | T-2097 part 3: the phone walked off, or forgot DONE |
+| W69 | **Bench build** with a short cap (`PLATFORMIO_BUILD_FLAGS='-DWALLET_ACCEPT_CAP_MS=... -DWALLET_ACCEPT_CAP_GRACE_MS=...'`). Accept open, then `--no-done --repeat N --gap 5` until the cap passes, no button pressed. Then again with one button press half-way. Then one transfer `--trickle` slow enough to outlive cap plus grace | (a) the accept closes on the loop after the last transfer that began before the cap (that one finishes `OK`): log `the cap ran out`, row "Off", and the sender reads a sealed `ERR accept expired` -- the notice, or the BEGIN refusal (`the cap ran out; a new transfer refused`) if its BEGIN beat the loop. (b) the press moves the cap: the first refusal comes that much later. (c) the trickled transfer is cut at cap plus grace: log `the cap and its grace ran out`, `.part` dropped | T-2097 part 2, the defence. No frame extends it; only the rider does. The 30-minute number itself is host-tested (`WalletAcceptBound.*`); the bench build proves the mechanism |
+| W70 | Accept open, `--no-done --hold 40` after a push | About 20 s after the last `OK`: log `accept closed: the sender went quiet`; the sender reads a sealed `ERR sync idle`; row "Off"; the link is still up | T-2097 part 3: the phone walked off, or forgot DONE |
 
 ## D. Reading (T-2094 and earlier)
 
@@ -266,6 +266,90 @@ at the end of a sealed push -- so a second push is a second Select. The row sits
 
 One line per scenario per chip family, newest run only. A scenario with no S3
 row and no C3 row has not run on that family.
+
+### T-2097's bound, the whole suite, 2026-11-29
+
+Branch `t2097-accept-bound`. **X3** (`env:default`, C3): `1cc3ee49` for most rows,
+then `9a63ef37` (the close notice) for W55, W57, W68 and W70 again, and a bench
+build of each head with a 90 s cap and 60 s grace for W69. **`t5s3pro-b`**
+(`env:t5s3pro`, S3): `9a63ef37`. All verified booting `app0` by
+`tools/flash.py`; archived in the parent repo as
+`docs/firmware-builds/2026-11-29-{x3,t5s3pro-b}-t2097-accept-bound*`. Trees from
+`walletgen.py --demo --panel x3` and `--panel t5s3` (849 KB and 912 KB), one with
+`--code qr:...` for W25. The X3 was opened by `CMD:WALLETUNLOCK` except where a
+row says buttons; the S3 by its pattern walked with `CMD:BUTTON` from Home. The
+card read back over the web server (`GET /api/files`, `GET /download`) and
+decrypted with K (`walletgen.py` `read_asset_file`, `decrypt_manifest`).
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W1-W4, W8, W9 | **not run**: each needs a board with no wrap or a pre-pattern wrap, which means erasing NVS on a provisioned bench board | not run |
+| W5 | after a reset, Home > Wallet, the saved pattern walked with `CMD:BUTTON`: unlocked, `attempts=0` | unlocked by its pattern walked with `CMD:BUTTON` from Home |
+| W6 | a mirrored legal 8-point walk: `unlock refused: wrong_pattern (1 failures)` | not run |
+| W7 | a 4-point walk and Confirm: "At least 8 points", `attempts=0`, no unwrap logged | not run |
+| W9a, W9b | **not run**: each needs files removed from or put on the card | not run |
+| W10 | list up, untouched: `wallet locked (idle)` 120 s after the last touch, `unlocked=0` | not run |
+| W11 | **not run**: needs the power button; `CMD:BUTTON power` hangs an X3 (`device-test-protocol.md`) | not run |
+| W12 | **not run**: destructive | not run |
+| W13 | seven wrong walks (delay 8 s), reset by `esptool chip-id`, `CMD:WALLETUNLOCK` at once: `rate_limited attempts=7 wait_ms=8000`; the right walk after it reset the count to 0 | not run |
+| W14 | every push `OK <bytes> <crc>` of the plaintext sent | same |
+| W15 / W62 | card copy `EWA2`, `flags=05`, 16 B longer, header bytes 4..31 differ only at 20, `sha256Ok`, payload byte-identical to the 52,304 B sent | not run |
+| W16 / W67 / W23 | after a reset and the walked pattern: the list, then the page drawn | the page drawn, fit 1,885 ms |
+| W17 | one payload byte flipped, CRC honest: `ERR hash mismatch` | not run |
+| W18 / W43 | `wallet/AC/AC930C2CED0BA1F6.DAT`: `OK`; the shard holds exactly `ac930c2ced0ba1f6.dat` | not run |
+| W19 | `./`, trailing dot, trailing space: `ERR bad path` each | not run |
+| W20 / W34 | locked, on the map: `ERR not paired` for an asset and for the manifest | not run |
+| W21 | `flags` bit 0 set on a plaintext asset: `ERR already encrypted` | not run |
+| W22 | 74,812 B to `test/` on the map: `OK` | not run |
+| W24 | fit, detail 1584x1056, 1:1 2576x1819, panned down and across | not run |
+| W25 | `Code >` drew a QR that `zxing-cpp` decoded off the framebuffer as the payload sent. **Not** a phone camera off the glass | not run |
+| W26 | `manifest.enc` replaced over the web server by one sealed under a random key: "Wrong key, or the wallet list was altered"; the next sync installed over it | not run |
+| W27 | `manifest.enc` on the card, no `manifest.json` | not run |
+| W28 | `manifest.enc` decrypted with K: byte-identical to the JSON sent | not run |
+| W29 | `manifest.enc` and `manifest.bak`, two installs of one JSON: same plaintext, different nonces and bytes | not run |
+| W30 | 32,727 B: `ERR manifest too big`, `manifest is 32727 bytes, this device can seal at most 32726` at `begin` | not run |
+| W31 | C3 cannot reach it | not run |
+| W32 | `manifest.enc` deleted, `.bak` kept: "Previous list, last sync unfinished" | not run |
+| W33 | the next sync: line gone, `manifest.enc` back | not run |
+| W35 | 360 B of text: `ERR not a manifest` | not run |
+| W36 | `formatVersion` 99: `ERR not a manifest` | not run |
+| W37 | `manifest.enc`, `manifest.bak`: `ERR not a wallet file` each | not run |
+| W38 | `MANIFE~1.JSO`: `ERR not a wallet file` | not run |
+| W39 | leading space: `ERR bad path` | not run |
+| W40 | `manifest.bak/<id>.dat`: `ERR not a wallet file`; `manifest.bak` is still a file, no directory | not run |
+| W41 | `wallet`: `ERR not a wallet file` | not run |
+| W42 | `x.dat`, and a shard that disagrees: `ERR not a wallet file` each | not run |
+| W44 | 585,750 B push, `CMD:WALLETLOCK` 10 s in: `ERR encrypt failed`; `dc/` held only the earlier good copy, which drew at 1:1 afterwards | not run (no `WALLETLOCK` on an S3) |
+| W45 | `SYNCSELFTEST_OK handshake_us=703527` | not built in |
+| W46 | `--pair-image` of a fresh code: `paired`, "Paired phones: 1" (same laptop key, one entry); still 1 after a reboot | not run |
+| W47 | see the corrected row: the laptop fails the handshake and the new code is spent | not run |
+| W48 | a code 90 s old: `ERR no pairing code` | not run |
+| W49 / W56 | 849 KB, 7.0-7.4 KB/s, every CRC `OK` | 912 KB, 7.0-7.2 KB/s |
+| W50 | no key: `not paired with this device`; a fresh key with the device known: `ERR not paired`, and the accept stays open -- a stranger's OPEN does not spend it | not run |
+| W51 | `ERR sealed frames only` | not run |
+| W52 / W58 | `ERR wallet busy`; `accept closed: a screen covers the list`; row "Off" after BACK | same |
+| W53 | plain wallet asset on the map: `ERR not paired`; a sealed frame there: `ERR bad opcode` | not run |
+| W54 | two trees in one session, 232 s, no press: `done: OK done`, `unlocked=1 idle_left_ms=115020` | not run |
+| W55 | `ERR not accepted` (both heads) | same |
+| W57 | `ERR not accepted` (both heads) | same |
+| W59 | `accept closed: the rider closed it`; `ERR not accepted` | not run |
+| W60 | host only | host only |
+| W61 | Select about 20 s in: `ERR no session`, `.part` dropped at 142,296 of 585,750 B | same, dropped at 139,986 of 585,750 B |
+| W63 | the same asset pushed twice: two nonces, 0 equal 16-byte blocks, same plaintext | not run |
+| W64 | a zero payload under the real header: `ERR hash mismatch` | not run |
+| W65 | the card's `EWA2` copy pushed back: `ERR bad asset` | not run |
+| W66 | **not run**: no manifest on this card names an `EWA1` asset | not run |
+| W68 | `done: OK done`; `accept closed: the sender said done` 25 ms after the last `OK`, link up 15 s more; row "Off" with no press | same, 136 s for 912 KB |
+| W69 | bench, (a) a transfer begun at 89.5 s finished `OK`, closed 4 ms after it, next BEGIN read `ERR accept expired` (on `9a63ef37`; `ERR no session` on `1cc3ee49`, which is why the notice exists); (b) a press at +48 s moved the close to 145 s; (c) one trickled transfer cut at 150.02 s, `.part` dropped at 445,137 B | not run: no bench build on an S3 |
+| W70 | closed 20.03 s after the last frame; `ERR sync idle` on `9a63ef37` | 20.025 s; `ERR sync idle` |
+
+**The USB hub dropped every board 19 times in about 100 minutes** (kernel
+`usb 3-1: USB disconnect`). No board reset. What it cost: two button presses
+and one screenshot lost, and twice after a reopen the board logged `serial head
+byte 0x5B ([) ... draining it` -- a stray byte wedged `CMD:` for 5 s until the
+firmware's drain cleared it. Where the stray byte comes from is not established.
+A reopened handle once read nothing at all while the board was alive; only
+closing and reopening the port from scratch brought the log back.
 
 ### T-2104 on both chip families, 2026-11-28
 
