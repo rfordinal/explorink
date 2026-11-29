@@ -106,6 +106,9 @@ bool verifyEncryptedManifestFile(const char* path, Error& error);
 // authority (brief 43).
 void countCardAssets(uint16_t& assets, uint16_t& codes);
 
+// readAssetHeaderBytes() lives in WalletAsset.h, header-only, so the host test
+// reaches the same function every device reader calls.
+
 // One window of one 1bpp plane, row by row, straight into `dest`.
 //
 // The whole seek-read-decrypt arithmetic of a page-image window, in one place,
@@ -113,17 +116,18 @@ void countCardAssets(uint16_t& assets, uint16_t& codes);
 // reader (one plane, `planeBase` 0) and the grey page reader (three planes, one
 // `planeBase` each -- ../../../docs/wallet-grey.md).
 //
-// `planeBase` is a PAYLOAD offset, not a file offset: the 32-byte cleartext header
-// is added for the seek and left out of the CTR offset, because the keystream is
-// indexed from the first byte of the payload. Getting that one wrong decrypts to
-// noise 32 bytes out of phase, which looks like a wrong key.
+// `planeBase` is a PAYLOAD offset, not a file offset: `headerBytes` -- the asset's
+// own AssetHeader::payloadOffset(), 32 for EWA1 and 48 for EWA2 -- is added for
+// the seek and left out of the CTR offset, because the keystream is indexed from
+// the first byte of the payload. Getting that one wrong decrypts to noise out of
+// phase, which looks like a wrong key.
 //
 // `encrypted` false means the asset is cleartext and no key is touched. True
 // borrows the session key per row, after that row's read; a lock between rows
 // ends with Error::Locked. `dest` rows are `destRowBytes` apart, which is the
 // panel's stride; `srcRowBytes` is the image's, which is larger.
-bool readPlaneWindow(HalFile& file, bool encrypted, const uint8_t iv[kAssetIvLen], uint32_t planeBase,
-                     uint32_t srcRowBytes, uint32_t xByte, uint32_t y, uint32_t rows, uint8_t* dest,
+bool readPlaneWindow(HalFile& file, bool encrypted, const uint8_t iv[kAssetIvLen], uint32_t headerBytes,
+                     uint32_t planeBase, uint32_t srcRowBytes, uint32_t xByte, uint32_t y, uint32_t rows, uint8_t* dest,
                      uint32_t destRowBytes, Error& error);
 
 struct Store {

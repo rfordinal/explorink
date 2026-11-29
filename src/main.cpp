@@ -3612,13 +3612,14 @@ void walletBenchRun(const char* relPath, const uint32_t stride, const uint32_t o
   // Skip a wallet asset header if there is one. Reuses the reader's own parse
   // (src/activities/wallet/WalletAsset.h) rather than assuming an offset: a
   // whole-page image for design B is not a panel-sized asset, so the panel gate
-  // would refuse it, but its header is the same 32 bytes.
+  // would refuse it, but its header is the same one -- 32 bytes, or 48 for an
+  // asset this device sealed (WalletAsset.h, kAssetMagicSealed).
   uint32_t base = 0;
-  uint8_t head[wallet::kAssetHeaderBytes];
+  uint8_t head[wallet::kAssetHeaderMaxBytes];
+  size_t headLen = 0;
   wallet::AssetHeader header;
-  if (file.read(head, sizeof(head)) == static_cast<int>(sizeof(head)) &&
-      wallet::parseAssetHeader(head, sizeof(head), header)) {
-    base = wallet::kAssetHeaderBytes;
+  if (wallet::readAssetHeaderBytes(file, head, headLen) && wallet::parseAssetHeader(head, headLen, header)) {
+    base = static_cast<uint32_t>(header.payloadOffset());
   }
 
   const uint64_t lastRowEnd =
@@ -4142,8 +4143,7 @@ void loop() {
           // a real caller would have to count it.
           config.onEntryEnded = [] { logSerial.printf("PATTERNLOCK_ENTRY_ENDED\n"); };
           activityManager.pushActivity(std::make_unique<PatternLockActivity>(
-              renderer, mappedInputManager, config,
-              [want](const char* path, bool speculative) {
+              renderer, mappedInputManager, config, [want](const char* path, bool speculative) {
                 // A literal compare, which is exactly what a bench harness should
                 // be: no key derivation, no failure counter, nothing persisted. A
                 // real caller's verifier is where those live.
@@ -4347,14 +4347,14 @@ void loop() {
         LOG_DBG("MAIN", "goToMap() returned");
         logSerial.printf("GOTO_MAP_OK\n");
 #if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
-      // Both of these are bench instruments and neither is read-only in the sense
-      // the security rule means. WALLETBENCH opens any file under the card root and
-      // reports its read timings; GOTO_WALLET puts the wallet on the panel, and
-      // CMD:SCREENSHOT is ungated -- so on a release build a cable would read an
-      // unlocked rider's documents off the glass. Devel-only is the default a new
-      // command gets until widening it is a deliberate decision (parent repo
-      // CLAUDE.md, "Security: think about a stolen or physically-accessed device";
-      // docs/security-model.md).
+        // Both of these are bench instruments and neither is read-only in the sense
+        // the security rule means. WALLETBENCH opens any file under the card root and
+        // reports its read timings; GOTO_WALLET puts the wallet on the panel, and
+        // CMD:SCREENSHOT is ungated -- so on a release build a cable would read an
+        // unlocked rider's documents off the glass. Devel-only is the default a new
+        // command gets until widening it is a deliberate decision (parent repo
+        // CLAUDE.md, "Security: think about a stolen or physically-accessed device";
+        // docs/security-model.md).
       } else if (cmd.startsWith("WALLETBENCH ")) {
         // Card-read benchmark for the wallet's pan design. powerManager
         // .setPowerSaving(false) already ran for every CMD above -- at 10 MHz

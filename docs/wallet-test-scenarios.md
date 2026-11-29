@@ -86,7 +86,9 @@ cmake --build build --target WalletTest PatternLockTest MapTransferTest -j8
 ./build/wallet/WalletTest && ./build/pattern_lock/PatternLockTest && ./build/map_transfer/MapTransferTest
 ```
 
-All three must be green before a board is touched. They cover the arithmetic,
+All three must be green before a board is touched. For a change to the IV or
+the header, also run `python3 scripts/mutation_check.py test/mutation/t2114.json
+--cpus 0,2` -- 7 mutants, all must die. They cover the arithmetic,
 the ingest state machine, the pattern rules and -- since T-2106 -- the transfer
 receiver's own decisions; they cover **no** panel, no card and no radio.
 
@@ -160,6 +162,24 @@ anywhere else, or unsealed, is refused (section S).
 | W21 | Push an asset that already carries the encrypted flag | Refused | It was sealed under a key this board does not have |
 | W22 | Push a map tile | Unchanged behaviour, read-back CRC included | **Regression.** The tile path must not notice the wallet exists |
 | W44 | Push a large wallet asset to an unlocked board and lock the wallet with `CMD:WALLETLOCK` while bytes are still arriving | `ERR encrypt failed`, the `.part` file gone, the previous good asset still on the card and still opening | T-2104, item 1. Before it, a lock mid-copy could seal the rest under a half-zeroed key, pass both plaintext checks and rename over the good file. **A regression check of a lock between chunks, not a proof of item 1.** A `CMD:WALLETLOCK` lands between chunks, milliseconds apart; the race item 1 closes is microseconds inside one AES call, and the build before T-2104 already re-read the key per chunk, so it passes this row too. Item 1 is host-only (`WalletKeySlot.*`, `WalletIngest.AWalletLockedMidTransferEndsWithCipherFailed`). Locking needs the console while the push runs. Whether opening the port resets the board depends on the tool (`debugging_monitor.py` resets on open, `mapcmd.py` does not, parent repo notes); a port held open for the whole run is the untried way in (T-2104 plan, step 3). **Runs on a C3 only** (`env:default`): `CMD:WALLETLOCK` is behind `ENABLE_WALLET_TEST_CMDS`, which no S3 environment sets. **Not the power button**: sleep clears the key and then resets the chip, and whether the `ERR` and the `.part` removal finish before that is not established -- either way the good file is never renamed over by one sealed under a wrong or missing key (a last chunk borrowed just before the clear completes correctly sealed under K, and that replace is legitimate), and a `.part` left behind is truncated only when the same asset is pushed again (`O_TRUNC`, `MapTransferReceiver.cpp`, "A leftover .part") |
+
+### C2. The device picks the nonce (T-2114)
+
+The device stores what it sealed as `EWA2`: 48-byte header, a 12-byte nonce
+from its own RNG, IV = that nonce (`wallet-crypto.md`, "The sealer picks the
+nonce"). Decrypt on the laptop with `tools/walletgen.py`'s `read_asset_file()`,
+which reads all three IV forms. W15 above now reads "decrypt with K and the
+**nonce**", and on a card written by this build its header is `EWA2`, not
+`flags=03`.
+
+| # | Scenario | Expected | Why it is here |
+|---|---|---|---|
+| W62 | Push one plaintext asset, pull the card's copy | Header `EWA2`, `flags=05`, bytes 4..31 except byte 20 identical to what was sent, 16 bytes longer than sent; decrypts byte-identical with K and the header's nonce | The rung, on a card. W15's shape for the new form |
+| W63 | Push the **same** file twice, pull both copies | Two different nonces, two different ciphertexts, both decrypt to the same plaintext | The nonce is fresh per seal. Under the content IV the two were byte-identical, which is what the attack rode |
+| W64 | **Negative.** Take a sealed asset's prefix and version off the card, push a known plaintext under them | `ERR hash mismatch` as before -- and the victim still opens. The proof that no keystream was replayed is host-only: `WalletIngest.AForgedPrefixDoesNotReplayTheVictimsKeystream`, because the `.part` is removed and carving the card's free space is not a bench tool | The attack itself. Run on the board only to see the refusal and that nothing good was harmed |
+| W65 | Push an `EWA2` file (a sealed asset pulled off the card) back | `ERR bad asset`, nothing on the card | A sender must not supply the nonce |
+| W66 | Open a document sealed **before** this build (`EWA1`, `flags=03`), on this build | Draws | Old cards keep their rule |
+| W67 | Open an `EWA2` document after a reboot and an unlock | Draws | The product path through the new offset and IV. On an S3 whose K was born on the device this is the proof, because the laptop cannot decrypt without K |
 
 ## CM. The manifest: the device seals the list (T-2096)
 
@@ -430,6 +450,70 @@ disconnect`), and a serial capture died with `device reports readiness to read
 but returned no data`. The boards did not reset (uptime continued) and the
 pushes finished. Host side, cause not found; a capture across a long push
 needs to survive a port that vanishes.
+
+### T-2114 on both chip families, 2026-11-28
+
+Branch `t2114`, code at `cea6c571`. X3 (`env:default`, C3) and `t5s3pro-b`
+(`env:t5s3pro`, S3), both verified booting `app0` by `tools/flash.py`, archived
+`docs/firmware-builds/2026-11-28-x3-t2114-x3-c-good` and
+`2026-11-28-t5s3pro-b-t2114-s3-4-good` (parent repo). The X3 was opened by
+`CMD:WALLETUNLOCK` (its K is known, parent `tools/devices.json`), the S3 by its
+pattern walked with `CMD:BUTTON`. Trees from `walletgen.py --demo`, `--panel x3`
+and `--panel t5s3` (the latter from the parent's `wallet-cardroot` copy, the
+only one with that panel). The card read back over the web server in station
+mode (`GET /download`): `CMD:GOTO_WEBSERVER sta` on the X3, Home > File
+Transfer > Join a Network with buttons on the S3, where that command does not
+exist.
+
+| # | X3 (C3) | T5 S3 Pro (S3) |
+|---|---|---|
+| W66 | the T-2098 document (`EWA1`, content IV) drew on the new build | same, its own T-2098 document |
+| W62 | 3 assets, every one `EWA2`, `flags=05`, 16 B longer than sent, bytes 4..31 but 20 as sent, 44..47 zero; **decrypted with K and the nonce, byte-identical** to the 585,718, 209,088 and 52,272 B sent | same header checks on 585,718, 259,200 and 64,800 B. No K off the board (born there, T-2094), so the bytes were proved through the panel instead: see W67 |
+| W67 | after a reboot and an unlock, fit drew; detail and 1:1 drew, 1:1 window 792,499 panned clean | after a reboot and the pattern: **`CMD:SCREENSHOT` of fit byte-identical to the 64,800 B payload sent**; 1:1 window 960,469 of 2576x1819 byte-identical to the same window cut from the plaintext, first payload offset 151,138 (not 16-aligned) |
+| W63 | same tree pushed twice: three new nonces, **0 equal 16-byte blocks** across 36,608 + 13,068 + 3,267 | same: 0 equal blocks across 36,608 + 16,200 + 4,050 |
+| W65 | a pulled `EWA2` file pushed back: `ERR bad asset`, log `wallet ingest refused ...: bad asset` | not run (same header-only code) |
+| W64 | a known plaintext under the card copy's prefix and version: `ERR hash mismatch`; the victim document still opened; the shard held one file of 52,320 B, no `.part` | not run |
+
+**Re-run after four review rounds, 2026-11-29**, at `b5cb97f4` (the rounds
+moved `readAssetHeaderBytes()` into a header-only template and routed both page
+readers through `payloadOffset()`; nothing else in device behaviour). Archived
+`2026-11-29-x3-t2114-final-x3-3-good` and `2026-11-29-t5s3pro-b-t2114-final-s3-b-good`.
+X3: W67 fit framebuffer byte-identical to the 52,272 B sent; W62 three assets
+`EWA2`, decrypted byte-identical. S3: fit, and 1:1 window 960,469,
+byte-identical to the plaintext. **The build identity did not move**:
+`esp_app_desc` still named the older describe and link time after an
+incremental build, so the binary was identified by its `elf_sha256` and by the
+round's new log strings in the ELF.
+
+**Third environment, `env:x4pro`, 2026-11-29**, same head (`f500e606`, code as
+`b5cb97f4`), Xteink X4 Pro `b8:1f:3f:d4:89:bc`, archived
+`2026-11-29-x4pro-t2114-final-x4pro-f-good`. Nobody had recorded this board's
+pattern, so its wallet was cleared by the maintainer's choice: NVS saved first
+(parent `~/.config/explorink/bench-wallets/`), `esptool erase-region 0x9000
+0x5000`, the card's `manifest.enc` and `manifest.bak` renamed `*.before-t2114`
+over the web server. The gate then offered setup and the board enrolled with
+`CMD:BUTTON` alone (pattern in parent `tools/devices.json`). Laptop paired by
+`blepush.py --pair-image`. Tree from `walletgen.py --demo --panel x4`.
+
+| # | X4 Pro (S3, 800x480) |
+|---|---|
+| W62 | 3 assets `EWA2`, `flags=05`, 16 B longer than sent, bytes 4..31 but 20 as sent, 44..47 zero. K born on the board, so proved through the panel: fit 48,000 B, detail window 0,480 of 1600x960, 1:1 window 800,619 of 2576x1819, **each byte-identical** to the plaintext |
+| W67 | after a reboot and the pattern: fit and 1:1 window 800,619 byte-identical |
+| W63 | same tree pushed twice: new nonces, **0 equal blocks** across 36,607 + 12,000 + 3,000 |
+| W64 | known plaintext under the victim's header: `ERR hash mismatch`; the victim's fit still byte-identical |
+| W65 | a pulled `EWA2` file pushed back: `ERR bad asset` |
+| W66 | not run: the old K went with the NVS wipe |
+
+One crash on the way, **not T-2114's**: the first wallet entry after a reboot
+panicked in `ipc0` while `NimBLEDevice::init()` brought the controller up, with
+`Stack canary watchpoint triggered (ipc0)`. The same entry after the next boot
+was clean. That is T-2086 / BUG-039 (parent `docs/crashes/2026-11-29-x4pro-ipc0-stack-canary/`).
+
+**A trap the S3 run paid for.** After the second push the S3 ignored every
+`CMD:` while its `[MEM]` heartbeat kept printing -- the "reads like a hung main
+loop and is not one" state (`power-management.md`). `esptool --no-stub chip-id`
+for a hard reset, then **one** command within 3 s of boot, brought it back
+(parent `docs/synchro.md`, "One stray byte wedges `CMD:`").
 
 ## What no scenario here reaches
 

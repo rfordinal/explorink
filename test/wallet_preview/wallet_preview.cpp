@@ -279,7 +279,7 @@ bool feedManifest(const std::string& tree, wallet::ManifestParser& parser, const
 // PageReader/GreyPageReader run on the device -- and for an encrypted tree it is
 // also where the CTR offset has to be right, so an off-by-32 comes out as a visibly
 // wrong picture here instead of as noise on the panel.
-bool decodeGreyWindow(const std::vector<uint8_t>& file, const wallet::PageImageSpec& spec,
+bool decodeGreyWindow(const std::vector<uint8_t>& file, size_t headerBytes, const wallet::PageImageSpec& spec,
                       const wallet::PanelGeometry& panel, bool fromPlanes, uint32_t x, uint32_t y, bool encrypted,
                       const uint8_t* key, const uint8_t* iv, std::vector<uint8_t>& levels) {
   levels.assign(static_cast<size_t>(panel.width) * panel.height, 0);
@@ -293,7 +293,7 @@ bool decodeGreyWindow(const std::vector<uint8_t>& file, const wallet::PageImageS
     for (size_t plane = 0; plane < rows.size(); ++plane) {
       const uint32_t payloadOffset =
           static_cast<uint32_t>(plane) * (fromPlanes ? planeBytes : 0u) + (y + r) * spec.rowBytes + xByte;
-      const size_t off = wallet::kAssetHeaderBytes + payloadOffset;
+      const size_t off = headerBytes + payloadOffset;
       if (off + takeBytes > file.size()) {
         std::fprintf(stderr, "grey row %u plane %zu runs past the file\n", r, plane);
         return false;
@@ -337,7 +337,7 @@ uint8_t greyshotLevelAt(const uint8_t* bw, const uint8_t* lsb, const uint8_t* ms
 
 // BW frame, then LSB plane, then MSB plane -- each panel.rowBytes * panel.height
 // bytes in physical row order, which is the SCREENSHOT_GRAY payload layout.
-bool buildCapturePayload(const std::vector<uint8_t>& file, const wallet::PageImageSpec& spec,
+bool buildCapturePayload(const std::vector<uint8_t>& file, size_t headerBytes, const wallet::PageImageSpec& spec,
                          const wallet::PanelGeometry& panel, uint32_t x, uint32_t y, bool encrypted, const uint8_t* key,
                          const uint8_t* iv, std::vector<uint8_t>& payload) {
   const wallet::GreyPlane order[3] = {wallet::GreyPlane::Base, wallet::GreyPlane::Lsb, wallet::GreyPlane::Msb};
@@ -352,7 +352,7 @@ bool buildCapturePayload(const std::vector<uint8_t>& file, const wallet::PageIma
       const uint32_t rows = std::min<uint32_t>(kCaptureBandRows, panel.height - band);
       for (uint32_t r = 0; r < rows; ++r) {
         const uint32_t payloadOffset = planeBase + (y + band + r) * spec.rowBytes + x / 8u;
-        const size_t off = wallet::kAssetHeaderBytes + payloadOffset;
+        const size_t off = headerBytes + payloadOffset;
         if (off + panel.rowBytes > file.size()) {
           std::fprintf(stderr, "capture row %u of plane %d runs past the file\n", band + r, static_cast<int>(plane));
           return false;
@@ -434,17 +434,16 @@ int renderGrey(const std::string& tree, const wallet::PageImageSpec& planes, con
         std::fprintf(stderr, "the grey planes asset is encrypted; pass --key\n");
         return 1;
       }
-      if (!wallet::buildAssetIvForAsset(header.flags, planes.assetId, header.sha256Prefix,
-                                        sizeof(header.sha256Prefix), header.version, iv))
-        return 1;
+      if (!wallet::buildAssetIvForAsset(header, planes.assetId, iv)) return 1;
     }
-    if (!decodeGreyWindow(file, planes, panel, true, x, y, encrypted, key, iv, fromPlanes)) return 1;
+    if (!decodeGreyWindow(file, header.payloadOffset(), planes, panel, true, x, y, encrypted, key, iv, fromPlanes))
+      return 1;
 
     // The capture payload, and a check that it decodes to the same picture the
     // window decoded to. Two things can go wrong in the capture path and neither is
     // visible on the panel: the band arithmetic, and the host tool's decode rule.
     std::vector<uint8_t> capture;
-    if (!buildCapturePayload(file, planes, panel, x, y, encrypted, key, iv, capture)) return 1;
+    if (!buildCapturePayload(file, header.payloadOffset(), planes, panel, x, y, encrypted, key, iv, capture)) return 1;
     const size_t blob = static_cast<size_t>(panel.rowBytes) * panel.height;
     size_t differ = 0;
     for (uint32_t r = 0; r < panel.height; ++r) {
@@ -483,11 +482,10 @@ int renderGrey(const std::string& tree, const wallet::PageImageSpec& planes, con
         std::fprintf(stderr, "the grey image asset is encrypted; pass --key\n");
         return 1;
       }
-      if (!wallet::buildAssetIvForAsset(header.flags, image.assetId, header.sha256Prefix,
-                                        sizeof(header.sha256Prefix), header.version, iv))
-        return 1;
+      if (!wallet::buildAssetIvForAsset(header, image.assetId, iv)) return 1;
     }
-    if (!decodeGreyWindow(file, image, panel, false, x, y, encrypted, key, iv, fromImage)) return 1;
+    if (!decodeGreyWindow(file, header.payloadOffset(), image, panel, false, x, y, encrypted, key, iv, fromImage))
+      return 1;
   }
 
   // The check that matters. The device streams the planes without looking at a
@@ -849,18 +847,22 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "%s is encrypted; pass --key\n", path);
       return 1;
     }
-    if (!wallet::buildAssetIvForAsset(header.flags, assetId.c_str(), header.sha256Prefix,
-                                      sizeof(header.sha256Prefix), header.version, iv)) {
+    if (!wallet::buildAssetIvForAsset(header, assetId.c_str(), iv)) {
       std::fprintf(stderr, "cannot build an IV for %s\n", assetId.c_str());
       return 1;
     }
     char ivHex[wallet::kAssetIvLen * 2 + 1];
     for (size_t i = 0; i < wallet::kAssetIvLen; ++i) std::snprintf(ivHex + i * 2, 3, "%02x", iv[i]);
-    std::printf("crypto      : AES-256-CTR, IV %s (assetId || version %u || 0)\n", ivHex, header.version);
+    const char* form = (header.flags & wallet::kFlagNonceIv)     ? "the device's nonce || 0"
+                       : (header.flags & wallet::kFlagContentIv) ? "sha256 prefix || version || 0"
+                                                                 : "assetId || version || 0";
+    std::printf("crypto      : AES-256-CTR, IV %s (%s)\n", ivHex, form);
   }
 
-  if (!pageImage.present && file.size() < wallet::kAssetHeaderBytes + header.rawLen) {
-    std::fprintf(stderr, "short payload: %zu bytes of file, header wants %u after 32\n", file.size(), header.rawLen);
+  const size_t headerBytes = header.payloadOffset();
+  if (!pageImage.present && file.size() < headerBytes + header.rawLen) {
+    std::fprintf(stderr, "short payload: %zu bytes of file, header wants %u after %zu\n", file.size(), header.rawLen,
+                 headerBytes);
     return 1;
   }
   // The device reads straight into the framebuffer; here the vector *is* the
@@ -885,7 +887,7 @@ int main(int argc, char** argv) {
                 limitX);
     fb.resize(panel.bufferBytes);
     for (uint32_t r = 0; r < panel.height; ++r) {
-      const size_t off = wallet::kAssetHeaderBytes + static_cast<size_t>(y + r) * pageImage.rowBytes + x / 8;
+      const size_t off = headerBytes + static_cast<size_t>(y + r) * pageImage.rowBytes + x / 8;
       if (off + panel.rowBytes > file.size()) {
         std::fprintf(stderr, "row %u runs past the file\n", r);
         return 1;
@@ -895,13 +897,13 @@ int main(int argc, char** argv) {
         // Per row, at that row's own payload offset -- the file offset minus the
         // 32-byte cleartext header. This is PageReader::readWindow()'s arithmetic, and
         // the reason the format uses CTR at all.
-        const uint32_t payloadOffset = static_cast<uint32_t>(off - wallet::kAssetHeaderBytes);
+        const uint32_t payloadOffset = static_cast<uint32_t>(off - headerBytes);
         wallet::host::ctrXor(key, iv, payloadOffset, fb.data() + static_cast<size_t>(r) * panel.rowBytes,
                              panel.rowBytes);
       }
     }
   } else {
-    fb.assign(file.begin() + wallet::kAssetHeaderBytes, file.begin() + wallet::kAssetHeaderBytes + header.rawLen);
+    fb.assign(file.begin() + headerBytes, file.begin() + headerBytes + header.rawLen);
     if (encrypted) {
       wallet::host::ctrXor(key, iv, 0, fb.data(), fb.size());
       // The header's prefix covers the PLAINTEXT, so this is where it can be checked --

@@ -354,10 +354,11 @@ void countCardAssets(uint16_t& assets, uint16_t& codes) {
       if (!entry.getName(nameBuf, sizeof(nameBuf))) continue;
       const size_t len = std::strlen(nameBuf);
       if (len < 5 || std::strcmp(nameBuf + len - 4, ".dat") != 0) continue;
-      uint8_t head[kAssetHeaderBytes] = {0};
-      if (entry.read(head, sizeof(head)) != static_cast<int>(sizeof(head))) continue;
+      uint8_t head[kAssetHeaderMaxBytes] = {0};
+      size_t headLen = 0;
+      if (!readAssetHeaderBytes(entry, head, headLen)) continue;
       AssetHeader header;
-      if (!parseAssetHeader(head, sizeof(head), header)) continue;
+      if (!parseAssetHeader(head, headLen, header)) continue;
       if (assets < 0xFFFF) ++assets;
       if (header.assetType == AssetType::MachineCode && codes < 0xFFFF) ++codes;
     }
@@ -505,15 +506,15 @@ bool Store::lookupCode(const int itemIndex, const int codeIndex, CodeLookup& out
   return true;
 }
 
-bool readPlaneWindow(HalFile& file, const bool encrypted, const uint8_t iv[kAssetIvLen], const uint32_t planeBase,
-                     const uint32_t srcRowBytes, const uint32_t xByte, const uint32_t y, const uint32_t rows,
-                     uint8_t* const dest, const uint32_t destRowBytes, Error& error) {
+bool readPlaneWindow(HalFile& file, const bool encrypted, const uint8_t iv[kAssetIvLen], const uint32_t headerBytes,
+                     const uint32_t planeBase, const uint32_t srcRowBytes, const uint32_t xByte, const uint32_t y,
+                     const uint32_t rows, uint8_t* const dest, const uint32_t destRowBytes, Error& error) {
   error = Error::None;
   for (uint32_t r = 0; r < rows; ++r) {
     // Two offsets, and they are not the same number: the file offset includes the
-    // 32-byte cleartext header, the CTR offset does not.
+    // cleartext header (32 or 48 bytes), the CTR offset does not.
     const uint32_t payloadOffset = planeBase + (y + r) * srcRowBytes + xByte;
-    const uint32_t offset = kAssetHeaderBytes + payloadOffset;
+    const uint32_t offset = headerBytes + payloadOffset;
     uint8_t* const row = dest + r * destRowBytes;
     if (!file.seekSet(offset) || file.read(row, destRowBytes) != static_cast<int>(destRowBytes)) {
       LOG_ERR(kLogTag, "page-image row %lu short at offset %lu", static_cast<unsigned long>(r),
@@ -569,9 +570,10 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
     return false;
   }
 
-  uint8_t raw[kAssetHeaderBytes];
-  if (file_.read(raw, sizeof(raw)) != static_cast<int>(sizeof(raw))) {
-    LOG_ERR(kLogTag, "short page-image header %s", path);
+  uint8_t raw[kAssetHeaderMaxBytes];
+  size_t rawLen = 0;
+  if (!readAssetHeaderBytes(file_, raw, rawLen)) {
+    LOG_ERR(kLogTag, "page-image header short or neither EWA1 nor EWA2: %s", path);
     file_.close();
     error = Error::BadAsset;
     return false;
@@ -579,7 +581,7 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
 
   const PanelGeometry live = livePanel(renderer);
   const bool haveKey = Session::instance().hasKey();
-  switch (checkPageImage(raw, sizeof(raw), page, live, header_, haveKey)) {
+  switch (checkPageImage(raw, rawLen, page, live, header_, haveKey)) {
     case AssetCheck::Ok:
       break;
     case AssetCheck::Encrypted:
@@ -607,8 +609,7 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
   }
 
   encrypted_ = (header_.flags & kFlagEncrypted) != 0;
-  if (encrypted_ && !buildAssetIvForAsset(header_.flags, page.assetId, header_.sha256Prefix,
-                                          sizeof(header_.sha256Prefix), header_.version, iv_)) {
+  if (encrypted_ && !buildAssetIvForAsset(header_, page.assetId, iv_)) {
     LOG_ERR(kLogTag, "page image %s has no usable IV", page.assetId);
     file_.close();
     error = Error::BadAsset;
@@ -674,8 +675,8 @@ bool PageReader::readWindow(const uint32_t x, const uint32_t y, GfxRenderer& ren
   // No plaintext hash check here: a window is a fraction of the payload, so there is
   // nothing to check it against. A wrong key cannot get this far anyway -- the
   // manifest that named this asset would not have authenticated.
-  return readPlaneWindow(file_, encrypted_, iv_, /*planeBase=*/0, spec_.rowBytes, xByte, y, rows,
-                         renderer.getFrameBuffer(), rowBytes, error);
+  return readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), /*planeBase=*/0,
+                         spec_.rowBytes, xByte, y, rows, renderer.getFrameBuffer(), rowBytes, error);
 }
 
 namespace {
@@ -709,10 +710,10 @@ bool readWholeScreen(const char* assetId, const Gate gate, GfxRenderer& renderer
     return false;
   }
 
-  uint8_t raw[kAssetHeaderBytes];
-  const int gotHeader = file.read(raw, sizeof(raw));
-  if (gotHeader != static_cast<int>(sizeof(raw))) {
-    LOG_ERR(kLogTag, "short header %s", path);
+  uint8_t raw[kAssetHeaderMaxBytes];
+  size_t rawLen = 0;
+  if (!readAssetHeaderBytes(file, raw, rawLen)) {
+    LOG_ERR(kLogTag, "asset header short or neither EWA1 nor EWA2: %s", path);
     file.close();
     error = Error::BadAsset;
     return false;
@@ -725,8 +726,8 @@ bool readWholeScreen(const char* assetId, const Gate gate, GfxRenderer& renderer
   // A key in hand is what lets an encrypted asset through the gate at all; without
   // one it is refused rather than drawn as noise.
   const bool haveKey = Session::instance().hasKey();
-  const AssetCheck check = gate == Gate::Code ? checkCodeAsset(raw, sizeof(raw), live, header, haveKey)
-                                              : checkAssetForPanel(raw, sizeof(raw), live, header, haveKey);
+  const AssetCheck check = gate == Gate::Code ? checkCodeAsset(raw, rawLen, live, header, haveKey)
+                                              : checkAssetForPanel(raw, rawLen, live, header, haveKey);
   switch (check) {
     case AssetCheck::Ok:
       break;
@@ -791,8 +792,7 @@ bool readWholeScreen(const char* assetId, const Gate gate, GfxRenderer& renderer
     // (../../../docs/map-memory.md:57), so CTR runs over those bytes in place --
     // one screen, offset 0, one pass.
     uint8_t iv[kAssetIvLen];
-    if (!buildAssetIvForAsset(header.flags, assetId, header.sha256Prefix, sizeof(header.sha256Prefix), header.version,
-                              iv)) {
+    if (!buildAssetIvForAsset(header, assetId, iv)) {
       // Not Locked, which this said before T-2104: the wallet is unlocked and the
       // IV could not be built from the header, which is a decrypt that cannot
       // start (security review round 4, 2026-11-28).

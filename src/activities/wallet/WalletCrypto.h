@@ -18,7 +18,8 @@
 //
 // ## What is encrypted, and what that buys
 //
-//   assets    AES-256-CTR, key K, IV per (asset, version)
+//   assets    AES-256-CTR, key K; IV = a fresh 12-byte nonce per seal (EWA2,
+//             since T-2114), or the header-derived forms on older EWA1 assets
 //   manifest  AES-256-GCM, key K, fresh 12-byte nonce per write
 //
 // Card pulled out and read elsewhere: nothing readable. **Device in hand with a
@@ -81,11 +82,14 @@ inline bool buildAssetIv(const char* assetId, uint32_t version, uint8_t iv[kAsse
 // **The content-derived form, flags bit 1 (`kFlagContentIv`).** Same shape as
 // the assetId form above and the same trailing counter word; only the first
 // eight bytes change, from "which asset is this" to "which bytes are these".
-// That is the whole fix: an assetId repeats across a re-render, the payload's
-// hash does not, so one key can never run the same keystream over two different
-// plaintexts. The hash is the one already in the asset's cleartext header, so
-// the device reads it from bytes it has in hand before the first decrypted byte
-// exists.
+// It fixed the re-render case: an assetId repeats across a re-render, the
+// payload's hash does not. **It does not hold when the party that writes the
+// header is not the party that hashes the bytes**: a sender that copies another
+// asset's prefix and version gets that asset's keystream over its own
+// plaintext, because the device checked the prefix only after encrypting
+// (T-2114, buildAssetIvFromNonce below). So it stays a read form, and a writer
+// form only for a writer that hashes what it encrypts itself (the phone's
+// store).
 //
 // Two assets with identical bytes do get identical ciphertext. That is not a new
 // leak: the plaintext hash sits in the cleartext header either way.
@@ -101,13 +105,37 @@ inline bool buildAssetIvFromHash(const uint8_t* sha256Prefix, size_t prefixLen, 
   return true;
 }
 
-// Picks the IV form the asset's own flags ask for. Every call site goes through
-// this rather than choosing for itself -- a call site that picked the legacy form
-// for a content-IV asset would decrypt to noise, with no error anywhere.
-inline bool buildAssetIvForAsset(uint8_t flags, const char* assetId, const uint8_t* sha256Prefix, size_t prefixLen,
-                                 uint32_t version, uint8_t iv[kAssetIvLen]) {
-  if ((flags & kFlagContentIv) != 0) return buildAssetIvFromHash(sha256Prefix, prefixLen, version, iv);
-  return buildAssetIv(assetId, version, iv);
+// IV = nonce (12) || u32 zero. **The sealed form, EWA2, flags bit 2.**
+//
+// The only IV form whose input the sender cannot choose. The two above are both
+// built from header fields the sender writes -- the content form from a hash
+// prefix that is verified only after every block is on the card -- so a sender
+// that copies a victim asset's prefix and version gets the victim's keystream
+// run over its own known bytes (T-2114). Here the device draws the nonce from
+// its own RNG when it seals, writes it in the clear, and reads it back from
+// nowhere else.
+//
+// 96 random bits: a collision between two assets under one key is a birthday
+// bound at 2^48 seals, far past any card. The trailing word is the block
+// counter, same as the other two forms.
+inline bool buildAssetIvFromNonce(const uint8_t* nonce, size_t nonceLen, uint8_t iv[kAssetIvLen]) {
+  if (iv == nullptr || nonce == nullptr || nonceLen != kAssetNonceLen) return false;
+  std::memset(iv, 0, kAssetIvLen);
+  std::memcpy(iv, nonce, kAssetNonceLen);
+  return true;
+}
+
+// Picks the IV form the asset's own header asks for. Every call site goes
+// through this rather than choosing for itself -- a call site that picked the
+// wrong form would decrypt to noise, with no error anywhere. Takes the parsed
+// header rather than loose fields, so a new form cannot be missed by a caller
+// that forgot to pass one more argument.
+inline bool buildAssetIvForAsset(const AssetHeader& header, const char* assetId, uint8_t iv[kAssetIvLen]) {
+  if ((header.flags & kFlagNonceIv) != 0) return buildAssetIvFromNonce(header.nonce, sizeof(header.nonce), iv);
+  if ((header.flags & kFlagContentIv) != 0) {
+    return buildAssetIvFromHash(header.sha256Prefix, sizeof(header.sha256Prefix), header.version, iv);
+  }
+  return buildAssetIv(assetId, header.version, iv);
 }
 
 // Where a decrypt has to start to reach payload byte `offset`.

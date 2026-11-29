@@ -1574,12 +1574,67 @@ TEST(WalletCryptoIv, TheFlagPicksTheForm) {
 
   // An encrypted card written before 2026-11-23 carries bit 0 and not bit 1, and
   // has to keep decrypting: the id form is still the right answer for it.
-  ASSERT_TRUE(buildAssetIvForAsset(kFlagEncrypted, kEncCodeAssetId, hash, sizeof(hash), 7, legacy));
+  AssetHeader header;
+  header.version = 7;
+  std::memcpy(header.sha256Prefix, hash, sizeof(hash));
+  header.flags = kFlagEncrypted;
+  ASSERT_TRUE(buildAssetIvForAsset(header, kEncCodeAssetId, legacy));
   EXPECT_EQ(std::memcmp(legacy, expectLegacy, sizeof(legacy)), 0);
 
-  ASSERT_TRUE(buildAssetIvForAsset(static_cast<uint8_t>(kFlagEncrypted | kFlagContentIv), kEncCodeAssetId, hash,
-                                   sizeof(hash), 7, content));
+  header.flags = static_cast<uint8_t>(kFlagEncrypted | kFlagContentIv);
+  ASSERT_TRUE(buildAssetIvForAsset(header, kEncCodeAssetId, content));
   EXPECT_EQ(std::memcmp(content, expectContent, sizeof(content)), 0);
+
+  // EWA2 (T-2114): the nonce and nothing else -- not the prefix, not the
+  // version, not the id, all of which a sender writes.
+  for (size_t i = 0; i < kAssetNonceLen; ++i) header.nonce[i] = static_cast<uint8_t>(0xA0 + i);
+  header.flags = static_cast<uint8_t>(kFlagEncrypted | kFlagNonceIv);
+  uint8_t sealed[kAssetIvLen];
+  ASSERT_TRUE(buildAssetIvForAsset(header, kEncCodeAssetId, sealed));
+  EXPECT_EQ(std::memcmp(sealed, header.nonce, kAssetNonceLen), 0);
+  for (size_t i = kAssetNonceLen; i < kAssetIvLen; ++i) EXPECT_EQ(sealed[i], 0) << "counter word byte " << i;
+  header.version = 8;
+  std::memset(header.sha256Prefix, 0x55, sizeof(header.sha256Prefix));
+  uint8_t sealedAgain[kAssetIvLen];
+  ASSERT_TRUE(buildAssetIvForAsset(header, "ffffffffffffffff", sealedAgain));
+  EXPECT_EQ(std::memcmp(sealed, sealedAgain, sizeof(sealed)), 0) << "nothing the sender writes may move this IV";
+}
+
+TEST(WalletAssetHeader, TheMagicAndTheNonceBitAreOneFact) {
+  // EWA2 <=> bit 2, and EWA2 is always encrypted with exactly one IV rule. A
+  // header where they disagree was written by nobody, and a reader that
+  // trusted either half alone would seek or decrypt wrong (WalletAsset.h).
+  uint8_t h[kSealedAssetHeaderBytes] = {0};
+  std::memcpy(h, kAssetMagicSealed, 4);
+  h[4] = static_cast<uint8_t>(AssetType::Fit);
+  h[20] = static_cast<uint8_t>(kFlagEncrypted | kFlagNonceIv);
+  for (size_t i = 0; i < kAssetNonceLen; ++i) h[kAssetNonceOffset + i] = static_cast<uint8_t>(i + 1);
+  AssetHeader out;
+  ASSERT_TRUE(parseAssetHeader(h, sizeof(h), out));
+  EXPECT_EQ(out.payloadOffset(), kSealedAssetHeaderBytes);
+  EXPECT_TRUE(out.sealedByDevice());
+  EXPECT_EQ(out.nonce[0], 1);
+  EXPECT_EQ(out.nonce[kAssetNonceLen - 1], kAssetNonceLen);
+  EXPECT_EQ(assetHeaderBytesFor(h, 4), kSealedAssetHeaderBytes);
+
+  EXPECT_FALSE(parseAssetHeader(h, kAssetHeaderBytes, out)) << "an EWA2 header needs all 48 bytes";
+  h[20] = kFlagEncrypted;
+  EXPECT_FALSE(parseAssetHeader(h, sizeof(h), out)) << "EWA2 without bit 2";
+  h[20] = kFlagNonceIv;
+  EXPECT_FALSE(parseAssetHeader(h, sizeof(h), out)) << "EWA2 not encrypted";
+  h[20] = static_cast<uint8_t>(kFlagEncrypted | kFlagNonceIv | kFlagContentIv);
+  EXPECT_FALSE(parseAssetHeader(h, sizeof(h), out)) << "EWA2 naming two IV rules";
+
+  std::memcpy(h, kAssetMagic, 4);
+  h[20] = static_cast<uint8_t>(kFlagEncrypted | kFlagNonceIv);
+  EXPECT_FALSE(parseAssetHeader(h, sizeof(h), out)) << "EWA1 claiming a nonce";
+  h[20] = static_cast<uint8_t>(kFlagEncrypted | kFlagContentIv);
+  ASSERT_TRUE(parseAssetHeader(h, kAssetHeaderBytes, out)) << "an old card keeps opening";
+  EXPECT_EQ(out.payloadOffset(), kAssetHeaderBytes);
+  EXPECT_FALSE(out.sealedByDevice());
+  EXPECT_EQ(assetHeaderBytesFor(h, 4), kAssetHeaderBytes);
+  h[0] = 'X';
+  EXPECT_EQ(assetHeaderBytesFor(h, 4), 0u);
 }
 
 TEST(WalletCryptoCtr, AFailedBlockIsReportedNotLeftAsPlaintext) {
@@ -1729,8 +1784,7 @@ TEST(WalletCryptoCtr, DecryptsRealGeneratorContentIvCiphertext) {
       << "the two IV forms must not produce the same ciphertext";
 
   uint8_t iv[kAssetIvLen];
-  ASSERT_TRUE(buildAssetIvForAsset(header.flags, kEncCodeAssetId, header.sha256Prefix, sizeof(header.sha256Prefix),
-                                   header.version, iv));
+  ASSERT_TRUE(buildAssetIvForAsset(header, kEncCodeAssetId, iv));
 
   std::vector<uint8_t> plain(file.begin() + kAssetHeaderBytes, file.end());
   wallet::host::ctrXor(kTestKey, iv, 0, plain.data(), plain.size());
@@ -2979,4 +3033,61 @@ TEST(WalletGreyCapture, AnEncryptedPageCapturesBandByBandAtEachRowsOwnOffset) {
       ASSERT_EQ(got, want) << "row " << r << " px " << px;
     }
   }
+}
+
+namespace {
+// An in-memory file with HalFile's read() shape, so the host drives the very
+// readAssetHeaderBytes() every device reader calls.
+struct MemFile {
+  std::vector<uint8_t> bytes;
+  size_t pos = 0;
+  int read(void* buf, size_t count) {
+    const size_t n = std::min(count, bytes.size() - pos);
+    std::memcpy(buf, bytes.data() + pos, n);
+    pos += n;
+    return static_cast<int>(n);
+  }
+};
+}  // namespace
+
+TEST(WalletAssetHeader, AssetHeaderReadsTheRightLength) {
+  // EWA2: all 48 bytes, and the file left on the first payload byte -- the
+  // whole-screen read reads straight on from there with no seek.
+  MemFile sealed;
+  sealed.bytes.assign(kSealedAssetHeaderBytes + 100, 0);
+  std::memcpy(sealed.bytes.data(), kAssetMagicSealed, 4);
+  sealed.bytes[20] = static_cast<uint8_t>(kFlagEncrypted | kFlagNonceIv);
+  for (size_t i = 0; i < kAssetNonceLen; ++i) sealed.bytes[kAssetNonceOffset + i] = static_cast<uint8_t>(0x40 + i);
+  sealed.bytes[kSealedAssetHeaderBytes] = 0xEE;  // first payload byte
+  uint8_t raw[kAssetHeaderMaxBytes];
+  size_t len = 0;
+  ASSERT_TRUE(readAssetHeaderBytes(sealed, raw, len));
+  EXPECT_EQ(len, kSealedAssetHeaderBytes);
+  EXPECT_EQ(sealed.pos, kSealedAssetHeaderBytes);
+  AssetHeader header;
+  ASSERT_TRUE(parseAssetHeader(raw, len, header));
+  EXPECT_EQ(header.nonce[0], 0x40);
+  EXPECT_EQ(header.nonce[kAssetNonceLen - 1], 0x40 + kAssetNonceLen - 1);
+  uint8_t next = 0;
+  ASSERT_EQ(sealed.read(&next, 1), 1);
+  EXPECT_EQ(next, 0xEE);
+
+  // EWA1: 32 bytes and no more, so the payload's first 16 bytes are not eaten.
+  MemFile old;
+  old.bytes.assign(kAssetHeaderBytes + 100, 0x11);
+  std::memcpy(old.bytes.data(), kAssetMagic, 4);
+  ASSERT_TRUE(readAssetHeaderBytes(old, raw, len));
+  EXPECT_EQ(len, kAssetHeaderBytes);
+  EXPECT_EQ(old.pos, kAssetHeaderBytes);
+
+  // An EWA2 cut short inside its nonce is refused, not half-read.
+  MemFile cut;
+  cut.bytes.assign(sealed.bytes.begin(), sealed.bytes.begin() + 40);
+  EXPECT_FALSE(readAssetHeaderBytes(cut, raw, len));
+  EXPECT_EQ(len, 0u);
+
+  // Neither magic.
+  MemFile junk;
+  junk.bytes.assign(64, 0x5A);
+  EXPECT_FALSE(readAssetHeaderBytes(junk, raw, len));
 }

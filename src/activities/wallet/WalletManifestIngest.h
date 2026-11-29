@@ -125,10 +125,10 @@ inline const char* manifestIngestReason(ManifestIngestStatus status) {
 // avoid. Review, 2026-11-27.
 using ManifestInspect = bool (*)(void* ctx, const char* json, size_t len, uint32_t& walletVersion, bool& outOfMemory);
 
-// A fresh 12-byte nonce per write. **Fresh is the whole requirement**: one key
-// over two different plaintexts with one nonce breaks GCM outright, and this
-// device writes the manifest again on every sync.
-using RandomFill = void (*)(void* ctx, uint8_t* out, size_t len);
+// RandomFill (WalletAssetIngest.h) gives a fresh 12-byte nonce per write.
+// **Fresh is the whole requirement**: one key over two different plaintexts
+// with one nonce breaks GCM outright, and this device writes the manifest again
+// on every sync.
 
 // AES-256-GCM over the buffer in place, tag out. The device binds this to
 // gcmEncryptInPlace(); the host test binds it to OpenSSL.

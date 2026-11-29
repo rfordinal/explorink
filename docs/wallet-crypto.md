@@ -87,12 +87,21 @@ below.
 
 ## Assets: CTR, because a window has to be seekable
 
-`IV = sha256(payload)[0:8] || u32 version little endian || u32 zero`
-(`buildAssetIvFromHash()`, `src/activities/wallet/WalletCrypto.h`), chosen by
-`flags` bit 1 (`kFlagContentIv`). An asset written before 2026-11-23 has that bit
-clear and keeps the old `assetId || version` form (`buildAssetIv()`);
-`buildAssetIvForAsset()` is the one place that decides, so no call site can pick
-the wrong form and decrypt to silent noise.
+Three IV forms exist, and the asset's own header says which one it uses.
+`buildAssetIvForAsset()` (`src/activities/wallet/WalletCrypto.h`) takes the
+parsed header and is the one place that decides, so no call site can pick the
+wrong form and decrypt to silent noise.
+
+| header | flags | IV | written by |
+|---|---|---|---|
+| `EWA2`, 48 B | bit 2 (`kFlagNonceIv`) | `nonce(12) \|\| u32 zero`, the nonce from the header | **this device, since T-2114** (`buildAssetIvFromNonce()`) |
+| `EWA1`, 32 B | bit 1 (`kFlagContentIv`) | `sha256(payload)[0:8] \|\| u32 version LE \|\| u32 zero` | the phone's own store; this device between T-2095 and T-2114 |
+| `EWA1`, 32 B | neither | `assetId(8) \|\| u32 version LE \|\| u32 zero` | `tools/walletgen.py --key` on `master`; cards before 2026-11-23 |
+
+Every reader takes the payload offset from the parsed header
+(`AssetHeader::payloadOffset()`, 32 or 48), never from a constant.
+"The sealer picks the nonce" below says why the device's form is the only one
+whose input the sender cannot choose.
 
 To reach payload byte `o`: start the counter at block `o / 16` and throw away
 `o % 16` bytes of keystream (`ctrStartForOffset()`, `ctrXorInPlace()`).
@@ -104,7 +113,7 @@ almost none of them are 16-aligned -- and each row is decrypted on its own
 a decrypt from byte zero per row: 480 passes over up to 585 KB for one pan.
 
 Two offsets live in that loop and they are **not the same number**: the file offset
-includes the 32-byte cleartext header, the CTR offset does not. The keystream is
+includes the cleartext header (32 or 48 bytes), the CTR offset does not. The keystream is
 indexed from the first byte of the payload.
 
 **Decrypted in place, always.** The read already lands in the framebuffer and a
@@ -113,6 +122,10 @@ block is about 43 KB (`map-memory.md:57`). CTR makes that free: it is an XOR ove
 the bytes where they lie, needing 16 bytes of keystream and nothing else.
 
 ### The IV follows the bytes
+
+**The content form. No longer what this device writes** (T-2114, next section):
+it is still read, and still what the phone's own store writes, where the same
+party hashes and encrypts.
 
 One keystream per (payload, version), used once.
 
@@ -188,6 +201,83 @@ Fixed on all three implementations at once (device, phone, `tools/walletgen.py`)
 behind the flag bit, and the parity fixtures were regenerated, which is what proves
 the three agree.
 
+### The sealer picks the nonce (T-2114)
+
+**Rule: the value a keystream is derived from never comes from the party that
+supplies the plaintext.** The device draws 12 bytes from the hardware RNG
+(`wallet::randomBytes()`, `esp_fill_random`) when it seals an arriving asset,
+writes them into the header, and the reader takes the IV from that field and
+from nothing else.
+
+**What it closed.** The content form above is built from the sender's
+cleartext header -- prefix and version -- and the prefix is checked against the
+payload only at the end, after every block is on the card. A victim asset's
+header is cleartext on the card by design. So a sender that copies a victim's
+prefix and version into its own header and pushes a known plaintext gets that
+plaintext encrypted under **the victim's keystream**. The transfer then fails
+`hash mismatch` and the `.part` is removed, but FAT frees clusters without
+zeroing them, so the card holds `known XOR victim keystream` in free space.
+XOR that with the victim's ciphertext and the known plaintext, and the victim
+document comes out with no key.
+
+**Run, not argued.** `WalletIngest.AForgedPrefixDoesNotReplayTheVictimsKeystream`
+(`test/wallet/WalletIngestTest.cpp`) runs exactly that against the sealer.
+Against the content-IV sealer it recovered **3,000 of 3,000** 16-byte blocks of
+a 48,000-byte X4 tile (host, OpenSSL, 2026-11-28). Against the nonce sealer, 0.
+T-2098 had already made it unreachable to a stranger (`not paired`); a paired
+phone with a bug, a stolen phone or our own app shipping a mistake still had it.
+
+**The format: `EWA2`, a 48-byte header.** The `EWA1` header with the magic
+changed and `flags` bit 2 set, then the nonce at bytes 32..43 and 4 reserved
+zero bytes at 44..47 (`WalletAsset.h`, `kAssetMagicSealed`). Bit 1 is cleared:
+one IV rule per asset. `parseAssetHeader()` refuses a header where the magic and
+bit 2 disagree, an `EWA2` that is not encrypted or that names the content IV
+too, and an `EWA2` read from fewer than 48 bytes.
+
+Why this shape, against the three candidates the plan named:
+
+1. **Grow the header behind a new magic** -- taken. Every reader learns one
+   rule (`readAssetHeaderBytes()` reads 32, asks `assetHeaderBytesFor()`, reads
+   the rest).
+2. **Spend the 2 reserved bytes plus the prefix** -- rejected. The prefix is
+   what the machine-code check trusts where a manifest has no full hash, and
+   what the header scan (`countCardAssets()`) reads; moving it into the
+   manifest costs both.
+3. **A flag only, 48 bytes for new assets** -- rejected for the magic. Older
+   firmware does not know bit 2. It would read an `EWA2` asset as 32 bytes of
+   header, build an IV from the prefix, and draw noise with no error. A magic it
+   does not know is refused as `bad asset`. So a board downgraded after it sealed
+   `EWA2` assets says so, instead of drawing garbage.
+
+**The wire is unchanged.** A sender still writes `EWA1`, 32 bytes, plaintext.
+The sealer refuses an `EWA2` header from a sender (`Malformed`): it would carry
+a nonce the sender chose. Test: `WalletIngest.ASealedAssetPushedBackIsRefused`.
+
+**Cards written before it keep their rule.** An `EWA1` asset opens exactly as
+it did, under bit 1 or under the legacy form. Nothing is migrated; the next
+sync of a changed document writes it as `EWA2`.
+
+**Why not the alternatives the plan rejected.** Mixing the asset id in does not
+help: the attacker targets the victim's own id. Checking the hash before writing
+needs a staging pass over up to 585 KB per asset. A device-held key in the IV
+ties a card to one board.
+
+**Industry standard.** This is the ordinary nonce-based AEAD/CTR rule: the
+encrypting party generates the nonce, and the nonce is stored beside the
+ciphertext -- NIST SP 800-38A appendix B (CTR counter blocks must be unique per
+key), RFC 5116 section 3.1 (the encrypter supplies the nonce), and the same
+shape as age's per-file nonce and as the GCM nonce this device already draws for
+the manifest (`WalletManifestIngest.h`). The content form was convergent
+encryption without SIV's key (see above), which is safe only when the same party
+both hashes and encrypts -- true on the phone and on the laptop, false on a
+device that seals bytes it is handed.
+
+**Mutants**, `test/mutation/t2114.json`, 7/7 killed (`scripts/mutation_check.py
+--cpus 0,2`, 2026-11-28): the IV built from the sender's prefix again, no nonce
+drawn, a sealer begun without a random source, the chooser ignoring bit 2, the
+magic/flag pairing dropped, an `EWA2` header accepted from a sender, and the
+payload offset fixed at 32.
+
 ## Ingest: the device is the second writer of this format
 
 T-2095, 2026-11-27. Until this landed, `tools/walletgen.py` was the only thing
@@ -196,37 +286,35 @@ its own K now (T-2094), so nothing off the device can produce a tree this board
 can read: the phone has to send the **plaintext** bitmap and the **device** has
 to seal it.
 
-The format does not change. Same 32-byte cleartext header, same AES-256-CTR
-payload, same IV rule as everything above. What changes is who writes it.
+Same AES-256-CTR payload as everything above. Since T-2114 the device stores
+its own header form, `EWA2`, with an IV it chose ("The sealer picks the nonce").
 
 `src/activities/wallet/WalletAssetIngest.h` is the sealer;
 `MapTransferReceiver` is where it is wired in, because the BLE transfer channel
 is the path a wallet asset already arrives on.
 
-### One pass, because the header carries the IV
+### One pass, because the nonce is drawn before the payload
 
-The 32-byte header arrives **first** and already holds `sha256_prefix` -- the
-first 8 bytes of the plaintext payload's hash, which is exactly what
-`buildAssetIvFromHash()` takes. So the IV is known before the first payload byte
-lands, and every chunk after it is encrypted where it arrives, at a running
-payload offset. No staging file, no second write of 585 KB, no 48 KB buffer.
+The sender's 32-byte header arrives **first**. When it is whole, the device
+checks it, draws the nonce, and writes the 48-byte `EWA2` header. So the IV is
+known before the first payload byte lands, and every chunk after it is encrypted
+where it arrives, at a running payload offset. No staging file, no second write
+of 585 KB, no 48 KB buffer.
 
-The header the device writes is the sender's, with `kFlagEncrypted` and
-`kFlagContentIv` set in byte 20 and **nothing else touched** -- geometry,
-version, presentation and the hash prefix all survive. Measured on an X3,
-2026-11-27: the other 31 bytes came back byte-identical.
+The stored header is the sender's with the magic changed to `EWA2`, `flags` set
+to encrypted and nonce IV (bit 1 cleared), and the nonce and 4 zero bytes
+appended. Geometry, version, presentation and the hash prefix survive
+untouched. The device re-reads the header it built through `parseAssetHeader()`
+before writing it, so it never stores one it cannot open.
 
-### The prefix is trusted early and checked late
+### The prefix is checked before the rename
 
-Building a keystream out of `sha256_prefix` means trusting a number nobody has
-verified yet, because the payload it hashes has not arrived. So the plaintext is
-hashed as it streams and compared with that prefix **before the rename**.
-
-This check is not optional and it is not belt-and-braces. A wrong prefix is not
-an error anywhere: every structural check passes, the file lands, and the asset
-decrypts to noise on the panel for ever. The hash is the only thing in the system
-that can catch it. Proved firing on hardware -- a flipped payload byte with an
-honest CRC, so the CRC could not catch it, answered `ERR hash mismatch` and left
+The plaintext is hashed as it streams and compared with the header's prefix
+**before the rename**. Until T-2114 the prefix fed the keystream, which is why
+this check existed. It no longer does, and the check stays: the prefix is
+stored, and the machine-code check trusts it where a manifest has no full hash.
+A wrong one stored would fail a good barcode for ever. Proved firing on
+hardware -- a flipped payload byte with an honest CRC, so the CRC could not catch it, answered `ERR hash mismatch` and left
 the previous good file untouched (X3, 2026-11-27).
 
 ### `OK` means something weaker for a wallet asset, on purpose
