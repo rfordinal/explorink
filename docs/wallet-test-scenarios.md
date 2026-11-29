@@ -299,7 +299,7 @@ command channel holding the indication slot while a transfer answers.
 
 **Found on the S3, not caused by this branch**: the NimBLE host task's
 high-water mark was **76-88 B free of 4,096** after every sealed wallet
-transfer, against 1,148 B on `9a63ef37` that morning. The link negotiated MTU
+transfer, against 1,148 B on `9a63ef37` earlier the same day. The link negotiated MTU
 517 this time and 256 then; with 231 B chunks under MTU 517 it was still 88 B,
 and the function frames on the path are the same in both ELFs within 16 B
 (`entry` sizes compared). So the MTU is the leading suspect, not proven -- the
