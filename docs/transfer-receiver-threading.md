@@ -112,9 +112,21 @@ Follow, after Observe was entered and left from the menu:
 Re-run after three review rounds on build `ec34a868`
 (`2026-11-29-x3-t2111-ec34-e-good`): two round trips then a push, and leaving
 the map from Observe then a push, all `OK 5944 0ba34bec`. Built clean on
-`env:default`, `env:x4pro` and `env:simulator`; only the X3 ran it. The
-entry-failure and `CMD:BLE ON`/`OFF` branches are read off the code, not run:
-`begin()` was not made to fail, and `ENABLE_BLE_CMD` is not in `env:default`.
+`env:default`, `env:x4pro` and `env:simulator`.
+
+**Run on `t5s3pro-b` (S3, `env:t5s3pro`), 2026-11-29**, same source
+(`48f091e0`, archive `2026-11-29-t5s3pro-b-t2111-s3-4-good`): Observe and back
+to Follow, then the same tile, `OK 5944 0ba34bec`. So both chip families pass.
+That board runs `mapGnssPosition=1` (position from its receiver), and then the
+map never starts BLE at all (`ble: not started, position comes from the
+receiver`), so the test needs `CMD:SETTING mapGnssPosition 0` and a fresh map
+entry first; it was set back to 1 afterwards.
+
+`CMD:BLE OFF` on the map in Follow was run there too: `end()` logged
+`end: transfer hooks still set, receiver was not detached first`, the loop
+started the radio again 32 ms later, and the next push answered `OK`. The
+entry-failure branch is still read off the code only: `begin()` was not made
+to fail.
 
 Each Observe entry logs `heap: ... before end`, each exit `heap: ... before
 begin`, and no run logged the `hooks still set` line or any `[ERR]`. Not run:
