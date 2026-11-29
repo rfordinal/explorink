@@ -392,6 +392,21 @@ bool BlePositionServer::begin(const char* deviceName) {
   }
   LOG_DBG("BLEPOS", "begin: NimBLEDevice::init done");
 
+#if !defined(CONFIG_FREERTOS_UNICORE) || !CONFIG_FREERTOS_UNICORE
+  // The controller allocates its interrupt from ipc0 (btdm_intr_alloc ->
+  // esp_intr_alloc -> heap_caps_malloc), and a level-1 interrupt can stack its
+  // frame on top of that. At ESP-IDF's generic 1024 B that overflowed on an X4
+  // Pro (BUG-039, T-2086: "Stack canary watchpoint triggered (ipc0)"), so the S3
+  // envs set CONFIG_ESP_IPC_TASK_STACK_SIZE. The peak is printed here because
+  // the margin is the whole fix: a later config change that shrinks it again
+  // shows up as a falling number, not as a panic one boot in four.
+  if (TaskHandle_t ipc0 = xTaskGetHandle("ipc0")) {
+    LOG_INF("BLEPOS", "ipc0 stack: %u of %u B never used after controller init",
+            static_cast<unsigned>(uxTaskGetStackHighWaterMark(ipc0)),
+            static_cast<unsigned>(CONFIG_ESP_IPC_TASK_STACK_SIZE));
+  }
+#endif
+
   if (!g_indicateAckSem) {
     g_indicateAckSem = xSemaphoreCreateBinary();
   }
