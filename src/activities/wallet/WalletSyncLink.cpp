@@ -58,6 +58,8 @@ bool WalletSyncLink::start() {
     lock_ = nullptr;
     return false;
   }
+  stackLogged_ = UINT32_MAX;
+  frameCount_ = 0;
   receiver_.attachSealed({this, &sealTrampoline});
   freeink::BlePositionServer::TransferHooks hooks;
   hooks.ctx = this;
@@ -197,7 +199,23 @@ void WalletSyncLink::sealTrampoline(void* ctx, const char* line) {
   freeink::BlePositionServer::getInstance().sendTransferStatus(out);
 }
 
+void WalletSyncLink::probeHostStack(const char* step, const uint8_t op, const uint8_t innerOp) {
+  // The high-water mark is a lifetime minimum, so one number at the end of a
+  // transfer (MapTransferReceiver's "done" line) cannot say which step spent
+  // the stack. Logging each new minimum with the step that set it can: the
+  // connect and MTU exchange show up as the "frame in" baseline, the Noise
+  // handshake and each GCM open as "channel", the chunk's SD and ingest work as
+  // "receiver" (T-2116). A few lines per link: only a new low prints.
+  const uint32_t free = uxTaskGetStackHighWaterMark(nullptr);
+  if (free >= stackLogged_) return;
+  stackLogged_ = free;
+  LOG_INF(kLogTag, "host stack min %lu B after %s, frame #%lu op 0x%02x inner 0x%02x", static_cast<unsigned long>(free),
+          step, static_cast<unsigned long>(frameCount_), static_cast<unsigned>(op), static_cast<unsigned>(innerOp));
+}
+
 void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
+  ++frameCount_;
+  probeHostStack("frame in", len > 0 ? data[0] : 0, 0);
   // Bracketed for the sender-quiet close: a frame being handled -- the last
   // chunk's CRC pass can hold the host task for seconds -- is never quiet, and
   // quiet is counted from when its handling ended.
@@ -235,6 +253,8 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
       const uint32_t t0 = micros();
       const syncchannel::Outcome o = channel_.onFrame(data, len, millis());
       const uint32_t took = micros() - t0;
+      probeHostStack("channel", op,
+                     o == syncchannel::Outcome::DeliverInner && channel_.innerLen() > 0 ? channel_.inner()[0] : 0);
       if (op != syncchannel::kOpSealed) {
         LOG_INF(kLogTag, "%s handshake: %s (%lu us)", op == syncchannel::kOpPair ? "pairing" : "sync",
                 channel_.line()[0] == 'N' ? "ok" : channel_.line(), static_cast<unsigned long>(took));
@@ -274,9 +294,11 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
   if (out[0] != '\0') {
     if (std::strncmp(out, "ERR ", 4) == 0) LOG_ERR(kLogTag, "channel refused: %s", out + 4);
     ble.sendTransferStatus(out);
+    probeHostStack("reply sent", op, 0);
   }
   if (innerLen > 0) {
     receiver_.deliverFrame(inner_, innerLen);
+    probeHostStack("receiver", op, inner_[0]);
   } else if (!sessionLive_ && receiver_.status().active) {
     // The session is gone (the accept closed, or a bad frame ended it) and a
     // transfer was still in flight. Drop it now, on this task -- the receiver's
