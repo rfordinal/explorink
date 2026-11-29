@@ -94,6 +94,17 @@ built. So **never cite it as evidence about a particular build** (a claim off it
 names the date and the environment), and **never repair it in place** -- delete
 the whole directory and let PlatformIO fetch it again.
 
+**So a value that rides in on `sdkconfig` is checked in the ELF, not in the
+ini.** 2026-11-29 on T15: a base build for T-2116 had no
+`CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE` line of its own beyond `[base]`'s
+4,096, yet its `esp_nimble_enable()` loaded `5 << 10` and `pio` reported 840 B
+more RAM than the build it was the base for. The same commit rebuilt an hour
+later loaded `1 << 12`. Why is not established; the log only showed another
+`pio` had run there in between. A two-build cost is valid only once both ELFs
+show the setting they are supposed to differ in -- `objdump -d` on the
+function that consumes it (`map-memory.md`, "Measured: the S3 NimBLE host task
+stack in a sealed sync").
+
 **A second observed symptom, 2026-09-06/07**: `env:default` failed with
 `lib/hal/HalStorage.h:3:10: fatal error: Print.h: No such file or
 directory` in a file (`BmpViewerActivity.cpp`) untouched by the change being
