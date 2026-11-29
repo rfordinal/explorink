@@ -227,7 +227,10 @@ void WalletSyncLink::probeHostStack(const char* step, const uint8_t op, const ui
   // some, so it is a lead, not a backtrace.
   //
   // Read BEFORE anything is logged and formatted by hand: vsnprintf from here
-  // could reach down into the very words being read and overwrite them. The
+  // could reach down into the very words being read and overwrite them. This
+  // frame and esp_ptr_executable()'s still sit below the caller, so when the
+  // low is less than about 1 KB under the calling step the top of the window
+  // holds the probe's own live callers, not the deepest call's leftovers. The
   // scan stops at the top of this task's stack (the NimBLE host task, sized by
   // CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE in bytes).
   char line[16 * 9 + 1];

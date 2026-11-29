@@ -306,7 +306,10 @@ transfer, against 1,148 B on `9a63ef37` earlier the same day. The link negotiate
 517 this time and 256 then; with 231 B chunks under MTU 517 it was still 88 B,
 and the function frames on the path are the same in both ELFs within 16 B
 (`entry` sizes compared). So the MTU is the leading suspect, not proven -- the
-map path at MTU 517 left 428-540 B. Parent `docs/TODO.md`, T-2116.
+map path at MTU 517 left 428-540 B. **Settled since (T-2116): not the MTU**;
+one build left 60-64 B at both MTUs, and the fix is a 5,120 B host stack on
+every S3 env (`map-memory.md`, "Measured: the S3 NimBLE host task stack in a
+sealed sync").
 
 ### T-2097's bound, the whole suite, 2026-11-29
 

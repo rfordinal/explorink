@@ -715,7 +715,11 @@ afternoon (`[BLEPOS] MTU now ...`). The laptop does not choose it.
 **At MTU 517 the S3's NimBLE host task is nearly out of stack** during a
 sealed sync: 76-88 B left of 4,096 (`host task stack free` on every `done`
 line), against 1,148 B at MTU 256. Not this branch's code: the frames on the
-path match the `9a63ef37` ELF within 16 B. Parent `docs/TODO.md`, T-2116.
+path match the `9a63ef37` ELF within 16 B. **Settled since (T-2116): not the
+MTU** -- one build left 60-64 B at both MTUs; the S3's frames are deeper on
+the same path, and every S3 env now runs that task at 5,120 B
+(`map-memory.md`, "Measured: the S3 NimBLE host task stack in a sealed
+sync").
 
 ### Found on the board: the first code was too dense
 

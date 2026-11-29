@@ -557,8 +557,10 @@ the 1 KB just above the boundary. Those are the return addresses the deepest
 call left behind. Symbolise them with `nm` against the build's ELF, and
 `0x400xxxxx` against the chip's ROM ELF (`~/.platformio/packages/tool-esp-rom-elfs/`);
 on Xtensa many slots are noise (a zero word reads `40000000`).
-The probe is compiled only at `LOG_LEVEL` 2 (the bench envs): its own frame
-and log calls sit below `handleFrame`'s (its own frame is 240 B on the S3,
+The "lowest" column is the `done` line's `host task stack free`, a lifetime
+minimum that also holds the probe's own logging; the other two columns are the
+probe's lines. The probe is compiled only at `LOG_LEVEL` 2 (the bench envs): its own frame
+and log calls sit below `handleFrame`'s (its own frame is 240 B on both chips,
 `-fstack-usage`), so in the rows below a
 low may include the probe's own logging. The numbers are therefore an upper
 bound on what a release build spends, never a lower one. Since review it also
@@ -577,7 +579,7 @@ Measured 2026-11-29, a sealed `--wallet-tree` push (four files, 2.6 KB to
 | X3, `default` | `315e61c9` | 4,096 | 517 | 1,716 | 1,300 | **660**, a later BEGIN (the first left 740) |
 | X3, `default` | `d36e3d78` | 4,096 | 517 | 1,796 | 980 | **676**, the handshake reply |
 | T5 S3 Pro B, `t5s3pro` | `315e61c9` | 4,096 | 517 | 1,316 | 464 | **64**, the first BEGIN |
-| T5 S3 Pro B, `t5s3pro` | `315e61c9` | 4,096 | 256 | 1,440 | 460 | **60**, the first BEGIN |
+| T5 S3 Pro B, `t5s3pro` | `315e61c9` | 4,096 | 256 | 1,440 | 460 | **60**, the first BEGIN (frame #2; the line's head was lost on the wire) |
 | T5 S3 Pro B, `t5s3pro` | `5e87de04` | 4,096 | 517 | 1,288 | 456 | **68**, the first BEGIN |
 | T5 S3 Pro B, `t5s3pro` | `d36e3d78` | **5,120** | 517 | 2,292 | 1,568 | **1,088**, the first BEGIN |
 | T5 S3 Pro B, `t5s3pro` | `d36e3d78` | **5,120** | 256 | 2,464 | 1,468 | **1,084**, the first BEGIN |
@@ -585,13 +587,14 @@ Measured 2026-11-29, a sealed `--wallet-tree` push (four files, 2.6 KB to
 The canary guards the last 32 B, so 60 B was one interrupt frame from a panic
 mid-sync. The 5,120 / 256 row rests on three `done` lines over two syncs: a
 USB hub drop ate the rest of each (the sender read `OK` for all eight files).
-Its lowest point is still the first BEGIN, which both syncs logged.
+The first sync logged the first BEGIN as its low; the second logged no new
+low, and its `done` lines read the same 1,084 B.
 
 **What it is not: the MTU.** The same build at 256 and 517 lands within 4 B of
 itself on the S3 (60 / 64) and exactly on itself on the C3 (660 / 660). The
-1,148 B this board reported in the T-2097 run earlier on 2026-11-29 (parent
-repo `docs/TODO.md`, T-2116) is not explained by the MTU; what that run
-differed in is not known.
+1,148 B this board reported on build `9a63ef37` earlier on 2026-11-29
+(`wallet-test-scenarios.md`, "Found on the S3, not caused by this branch") is
+not explained by the MTU; what that run differed in is not known.
 
 **What it is: the same path is about 700 B deeper on an S3, spread over every
 frame, with an interrupt on top.**
@@ -607,7 +610,8 @@ frame, with an interrupt on top.**
    windowed ABI's register save area. **No single deep frame exists**: the
    biggest ones, the GCM frames, differ by the same 16 B (480 / 464) as the
    small ones.
-2. **Per step** (bytes used, C3 against S3, from the 4,096 rows): the connect
+2. **Per step** (bytes used, C3 against S3, from the 4,096 rows' `frame in`,
+   `channel` and lowest columns): the connect
    and dispatch 2,380-2,300 against 2,656-2,808; the handshake 2,796-3,116
    against 3,632-3,640; the BEGIN 3,356-3,436 against 4,028-4,036. The
    handshake is where the S3 adds the most over the C3: +836 B against the
