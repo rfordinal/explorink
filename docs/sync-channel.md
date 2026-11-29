@@ -613,7 +613,27 @@ nonce, so one sent before an older line reaches the phone undecryptable.
 older lines parked (indication slot busy), which could reorder the receiver's
 own lines as well as the close notice. It now parks behind anything parked, and
 `flushTransferStatus()` sends the queue in order. Review 2026-11-29; the
-reorder itself was never seen on a board.
+reorder itself was never seen on a board. Two things came with it. A disconnect
+that zeroed the ring while a flush was mid-indicate could leave the tail ahead
+of the head, after which every line read "full" and stale slots went out; a
+generation counter now stops that flush from advancing the new ring. And a
+screen that receives transfers must flush whenever the stack is up, so the map
+now flushes unconditionally (a devel `CMD:BLE ON` under a GNSS map attached the
+receiver while the flush was gated off).
+**Still per producer only**: lines are sealed under the channel lock and sent
+outside it, so a line the activity task seals (the close notice, or the
+receiver's `ERR` from `abandon()` during `stop()`) and one the host task seals
+can still be indicated in either order. The close notice is safe because the
+session ends before the lock is released, so no later line can be sealed; the
+`stop()` case is teardown, the link goes with it. And once a line parks, the
+next ones wait one activity tick each in a two-slot ring: a burst of more than
+two lines during a long map render drops the oldest, which for a sealed line
+is a gap the phone cannot open past. `blepush.py` waits for `RDY` before the
+chunks and for `OK` before the next begin, so it never makes that burst. The
+tile app waits for `RDY` too, but after an abort it can owe one verdict while
+the next begin goes out (`android`, `FilePusher.kt`, `owedVerdicts`): two lines
+at most, exactly the ring's size. The app's wallet sync is T-174, unbuilt;
+whether it keeps to two lines is for that task to show.
 
 **Open: 20 s may be short for a real phone.** Quiet counts the gap after OPEN
 and between documents too. A phone that renders or encrypts a large document

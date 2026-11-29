@@ -532,6 +532,7 @@ bool BlePositionServer::begin(const char* deviceName) {
   // is long gone. Same reasoning as the command ring above.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Redundant against end(), which clears it too, and kept anyway: every other
   // cross-task field here is cleared on both sides of the bracket, and the one
   // that is not is the one a later rewrite of end() silently leaves stale.
@@ -616,6 +617,7 @@ void BlePositionServer::end() {
   commandTail_ = 0;
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Not covered by onCentralDisconnect: the radio can be stopped with a phone
   // still connected -- entering Observe mode does exactly that
   // (docs/ble-advertising.md) -- and NimBLE fires no disconnect callback for a
@@ -999,6 +1001,7 @@ void BlePositionServer::onCentralDisconnect() {
   // would go out on the next link, about a transfer that connection never made.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Same reasoning as the MTU above: the client's version belongs to the
   // connection that stated it. The next phone may be a different build, or an
   // older one that never writes it at all -- and a stale string there would be
@@ -1283,9 +1286,11 @@ void BlePositionServer::flushTransferStatus() {
   char buf[kPendingStatusBytes];
   size_t length = 0;
   uint32_t slot = 0;
+  uint32_t gen = 0;
   portENTER_CRITICAL(&g_mux);
   if (pendingStatusHead_ != pendingStatusTail_) {
     slot = pendingStatusTail_;
+    gen = pendingStatusGen_;
     length = pendingStatusLen_[slot % kPendingStatusSlots];
     memcpy(buf, pendingStatus_[slot % kPendingStatusSlots], length);
   }
@@ -1301,7 +1306,11 @@ void BlePositionServer::flushTransferStatus() {
   portENTER_CRITICAL(&g_mux);
   // Only if it is still the line that was sent -- an overflow drop on the host
   // task moves the tail while the indicate above is in flight (see the header).
-  if (pendingStatusTail_ == slot) ++pendingStatusTail_;
+  // And only in the same generation: a disconnect on the host task can zero
+  // the ring in that window, and with slot 0 the tail check alone would pass
+  // and leave tail ahead of head -- every later line then reads "full" and the
+  // flush sends stale slots for the rest of the screen (review, 2026-11-29).
+  if (pendingStatusGen_ == gen && pendingStatusTail_ == slot) ++pendingStatusTail_;
   portEXIT_CRITICAL(&g_mux);
   LOG_DBG("BLEPOS", "parked transfer status sent: %.*s", static_cast<int>(length), buf);
 }

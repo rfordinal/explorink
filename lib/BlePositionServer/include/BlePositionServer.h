@@ -335,6 +335,14 @@ class BlePositionServer {
   // being retried or dropped, and the activity task sends it later --
   // flushTransferStatus() below.
   //
+  // **A line never overtakes a parked one**: with anything parked it parks
+  // too, and the flush sends the queue in order. A sealed sync-channel line
+  // carries the next Noise nonce, and one that arrives before an older line
+  // does not open on the phone. The cost: once one line parks, the ones after
+  // it wait for flushTransferStatus(), one per activity tick, and the two-slot
+  // ring drops the oldest on a burst. So every screen that can receive
+  // transfers must call flushTransferStatus() whenever the stack is up.
+  //
   // Returns true when the line went out immediately, false when it was parked
   // or could not be composed. A parked line is not a failure: `false` here
   // means "not on the link yet", and no caller retries on it.
@@ -541,6 +549,9 @@ class BlePositionServer {
   uint8_t pendingStatusLen_[kPendingStatusSlots] = {};
   uint32_t pendingStatusHead_ = 0;  // next write, host task
   uint32_t pendingStatusTail_ = 0;  // next send, activity task
+  // Bumped by every reset of the ring (disconnect, begin, end), so a flush
+  // that was mid-indicate across a reset does not advance the new ring's tail.
+  uint32_t pendingStatusGen_ = 0;
 
   BlePositionServer() = default;
   BlePositionServer(const BlePositionServer&) = delete;
