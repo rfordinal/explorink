@@ -108,7 +108,11 @@ void WalletActivity::loop() {
   // any button, so the timeout measures idleness and not how long the screen has
   // been open (docs/wallet-crypto.md, "The key's lifetime").
   auto& session = wallet::Session::instance();
-  if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) session.touch();
+  if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) {
+    session.touch();
+    // The same press is the accept cap's anchor: the rider is here.
+    if (link_) link_->noteRiderInput(millis());
+  }
   if (link_) {
     link_->service();
     const MapTransferReceiver::Status t = link_->transferStatus();

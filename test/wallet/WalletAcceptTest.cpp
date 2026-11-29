@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+
 #include "WalletAcceptDecide.h"
 
 using walletaccept::FrameGate;
@@ -76,4 +78,119 @@ TEST(WalletAccept, NoPhoneOrNoLinkMeansNoAccept) {
   EXPECT_FALSE(walletaccept::canOpen(true, 0));
   EXPECT_FALSE(walletaccept::canOpen(false, 3));
   EXPECT_TRUE(walletaccept::canOpen(true, 1));
+}
+
+// --- The bound on an accept the sender keeps open (T-2097 part 2 and 3) -----
+
+namespace {
+using walletaccept::AcceptClock;
+using walletaccept::Expiry;
+using walletaccept::kCapGraceMs;
+using walletaccept::kCapMs;
+using walletaccept::kSenderQuietMs;
+
+AcceptClock admitted(const uint32_t sinceRider, const uint32_t sinceFrame, const bool transfer = false,
+                     const bool inFrame = false) {
+  AcceptClock c;
+  c.acceptOpen = true;
+  c.admittedSync = true;
+  c.transferActive = transfer;
+  c.frameInProgress = inFrame;
+  c.msSinceRiderInput = sinceRider;
+  c.msSinceLastFrame = sinceFrame;
+  return c;
+}
+}  // namespace
+
+TEST(WalletAcceptBound, TheCapIsGenerousAgainstTheMeasuredSyncs) {
+  // 912 KB took about 85 s on an S3, 849 KB about 2 minutes on a C3 at 7.3 KB/s
+  // (sync-channel.md, "On the boards"). Ten such trees still fit under the cap.
+  EXPECT_GE(kCapMs, 10u * 120u * 1000u);
+  // Quiet is seconds, and longer than the last chunk's withheld CRC pass (~15 s).
+  EXPECT_GT(kSenderQuietMs, 15u * 1000u);
+  EXPECT_LT(kSenderQuietMs, 60u * 1000u);
+}
+
+TEST(WalletAcceptBound, NoNewTransferPastTheCap) {
+  // W69: a BEGIN at the cap is refused, one just before it is not.
+  EXPECT_TRUE(walletaccept::newTransferAllowed(0));
+  EXPECT_TRUE(walletaccept::newTransferAllowed(kCapMs - 1));
+  EXPECT_FALSE(walletaccept::newTransferAllowed(kCapMs));
+  EXPECT_FALSE(walletaccept::newTransferAllowed(kCapMs + kCapGraceMs));
+  EXPECT_LE(std::strlen(walletaccept::kCapRefusalLine), 20u);
+}
+
+TEST(WalletAcceptBound, ACapThatFramesExtendCannotBeWritten) {
+  // The cap reads only time since the rider. A sender keeping frames coming
+  // every second for the whole cap is closed all the same.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs, 0)), Expiry::Cap);
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs - 1, 0)), Expiry::Keep);
+}
+
+TEST(WalletAcceptBound, ATransferInFlightAtTheCapMayFinish) {
+  // Prefer refusing a new transfer over killing one in flight.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs, 0, true)), Expiry::Keep);
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs, 0, false, true)), Expiry::Keep);
+  // Once it has finished, the accept closes on the next check.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs + 5000, 100, false)), Expiry::Cap);
+}
+
+TEST(WalletAcceptBound, OneTransferTrickledForEverIsCutAtCapPlusGrace) {
+  // A sender holding one transfer open with a frame every second.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs + kCapGraceMs - 1, 0, true)), Expiry::Keep);
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs + kCapGraceMs, 0, true)), Expiry::CapAndGrace);
+  // Even mid-frame: the ceiling is absolute.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs + kCapGraceMs, 0, true, true)), Expiry::CapAndGrace);
+}
+
+TEST(WalletAcceptBound, TheCapRunsEvenBeforeAnySyncWasAdmitted) {
+  AcceptClock c;
+  c.acceptOpen = true;
+  c.msSinceRiderInput = kCapMs;
+  c.msSinceLastFrame = kCapMs;
+  EXPECT_EQ(walletaccept::checkExpiry(c), Expiry::Cap);
+}
+
+TEST(WalletAcceptBound, AQuietSenderClosesTheAcceptInSeconds) {
+  // W70: the phone walked off with the link up, or the app died.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(1000, kSenderQuietMs - 1)), Expiry::Keep);
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(1000, kSenderQuietMs)), Expiry::SenderQuiet);
+  // Mid-transfer too: a stalled transfer is the phone gone, not a long sync.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(1000, kSenderQuietMs, true)), Expiry::SenderQuiet);
+}
+
+TEST(WalletAcceptBound, AFrameBeingHandledIsNeverQuiet) {
+  // The last chunk's CRC pass holds the host task, and the sender waits for it.
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(1000, kSenderQuietMs * 3, true, true)), Expiry::Keep);
+}
+
+TEST(WalletAcceptBound, QuietNeedsAnAdmittedSync) {
+  // An accept opened and waiting for the phone's OPEN is the idle lock's job.
+  AcceptClock c;
+  c.acceptOpen = true;
+  c.msSinceRiderInput = 1000;
+  c.msSinceLastFrame = kSenderQuietMs * 10;
+  EXPECT_EQ(walletaccept::checkExpiry(c), Expiry::Keep);
+}
+
+TEST(WalletAcceptBound, AClosedAcceptHasNothingToExpire) {
+  AcceptClock c = admitted(kCapMs * 4, kSenderQuietMs * 4, true);
+  c.acceptOpen = false;
+  EXPECT_EQ(walletaccept::checkExpiry(c), Expiry::Keep);
+}
+
+TEST(WalletAcceptBound, TheCapWinsTheLogWhenBothHold) {
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(kCapMs, kSenderQuietMs)), Expiry::Cap);
+  EXPECT_EQ(walletaccept::expiryReason(Expiry::Keep), nullptr);
+  EXPECT_STRNE(walletaccept::expiryReason(Expiry::Cap), walletaccept::expiryReason(Expiry::SenderQuiet));
+}
+
+TEST(WalletAcceptBound, MillisWrapDoesNotFireOrHoldTheClock) {
+  // The link computes now - anchor in uint32_t; across the 49.7-day wrap the
+  // difference is still the elapsed time.
+  const uint32_t anchor = 0xFFFFFF00u;
+  const uint32_t now = anchor + 1000u;  // wraps
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(now - anchor, now - anchor)), Expiry::Keep);
+  const uint32_t later = anchor + kSenderQuietMs;
+  EXPECT_EQ(walletaccept::checkExpiry(admitted(later - anchor, later - anchor)), Expiry::SenderQuiet);
 }

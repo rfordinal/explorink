@@ -11,6 +11,7 @@
 #include "SyncPairingStore.h"
 #include "WalletAcceptDecide.h"
 #include "WalletCryptoDevice.h"
+#include "activities/map/MapTransferDecide.h"
 
 namespace {
 
@@ -108,6 +109,34 @@ void WalletSyncLink::service() {
   if (active && sessionLive_) wallet::Session::instance().touch();
   ble.serviceAdvertising(active);
   ble.flushTransferStatus();
+
+  // The bound on an accept the sender keeps open. Read under the lock so the
+  // decision and the close see one admittedSync_; the frame clock is the host
+  // task's and is read as it stands -- a frame that starts right after this
+  // check is refused by the closed accept, as any frame after a close is.
+  Lock l(lock_);
+  if (!acceptOpen_) return;
+  const uint32_t now = millis();
+  walletaccept::AcceptClock c;
+  c.acceptOpen = true;
+  c.admittedSync = admittedSync_;
+  c.transferActive = active;
+  c.frameInProgress = frameInProgress_;
+  c.msSinceRiderInput = now - riderInputMs_;
+  c.msSinceLastFrame = now - lastFrameEndMs_;
+  const walletaccept::Expiry e = walletaccept::checkExpiry(c);
+  if (e != walletaccept::Expiry::Keep) {
+    LOG_INF(kLogTag, "accept expiry: %lu ms since the rider, %lu ms since the last frame, transfer %s",
+            static_cast<unsigned long>(c.msSinceRiderInput), static_cast<unsigned long>(c.msSinceLastFrame),
+            active ? "running" : "idle");
+    closeAcceptLocked(walletaccept::expiryReason(e));
+  }
+}
+
+void WalletSyncLink::noteRiderInput(const uint32_t nowMs) {
+  // Unconditional: openAccept() sets it again, so a press before the accept
+  // opened anchors nothing it should not.
+  riderInputMs_ = nowMs;
 }
 
 void WalletSyncLink::frameTrampoline(void* ctx, const uint8_t* data, const size_t len) {
@@ -147,6 +176,16 @@ void WalletSyncLink::sealTrampoline(void* ctx, const char* line) {
 }
 
 void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
+  // Bracketed for the sender-quiet close: a frame being handled -- the last
+  // chunk's CRC pass can hold the host task for seconds -- is never quiet, and
+  // quiet is counted from when its handling ended.
+  frameInProgress_ = true;
+  handleFrame(data, len);
+  lastFrameEndMs_ = millis();
+  frameInProgress_ = false;
+}
+
+void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
   if (data == nullptr || len == 0) return;
   auto& ble = freeink::BlePositionServer::getInstance();
   const uint8_t op = data[0];
@@ -179,13 +218,29 @@ void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
                 channel_.line()[0] == 'N' ? "ok" : channel_.line(), static_cast<unsigned long>(took));
       }
       if (op == syncchannel::kOpOpen && channel_.sessionOpen()) admittedSync_ = true;
+      // The cap refuses a NEW transfer, never one in flight: a BEGIN past it is
+      // answered sealed and the accept closes, which ends the session. Checked
+      // here, after the frame opened, because the opcode is inside the seal.
+      bool capRefused = false;
+      if (o == syncchannel::Outcome::DeliverInner && channel_.inner()[0] == maptransfer::kOpBegin &&
+          !walletaccept::newTransferAllowed(millis() - riderInputMs_)) {
+        capRefused = true;
+        if (channel_.sealLine(walletaccept::kCapRefusalLine)) {
+          std::strncpy(out, channel_.line(), sizeof(out) - 1);
+          out[sizeof(out) - 1] = '\0';
+        }
+        closeAcceptLocked("the cap ran out; a new transfer refused");
+      }
       sessionLive_ = channel_.sessionOpen();
       if (walletaccept::closesOnSessionEnd(acceptOpen_, admittedSync_, sessionLive_)) {
         acceptOpen_ = false;
         admittedSync_ = false;
-        LOG_INF(kLogTag, "accept closed: the sync it admitted ended on a live link");
+        LOG_INF(kLogTag, "accept closed: %s",
+                channel_.endedByDone() ? "the sender said done" : "the sync it admitted ended on a live link");
       }
-      if (o == syncchannel::Outcome::Reply) {
+      if (capRefused) {
+        // Nothing to deliver; `out` already holds the sealed refusal.
+      } else if (o == syncchannel::Outcome::Reply) {
         std::strncpy(out, channel_.line(), sizeof(out) - 1);
         out[sizeof(out) - 1] = '\0';
       } else if (o == syncchannel::Outcome::DeliverInner) {
@@ -233,13 +288,26 @@ bool WalletSyncLink::openAccept() {
   }
   acceptOpen_ = true;
   admittedSync_ = false;
-  LOG_INF(kLogTag, "accept open");
+  riderInputMs_ = millis();
+  // No frame yet under this accept; quiet only counts once a sync is admitted,
+  // and the OPEN that admits one sets this again.
+  lastFrameEndMs_ = millis();
+  // The numbers in the log, so a capture says which cap ran -- a bench build
+  // can shorten it (WalletAcceptDecide.h, WALLET_ACCEPT_CAP_MS).
+  LOG_INF(kLogTag, "accept open: cap %lu s, grace %lu s, sender quiet %lu s",
+          static_cast<unsigned long>(walletaccept::kCapMs / 1000u),
+          static_cast<unsigned long>(walletaccept::kCapGraceMs / 1000u),
+          static_cast<unsigned long>(walletaccept::kSenderQuietMs / 1000u));
   return true;
 }
 
 void WalletSyncLink::closeAccept(const char* why) {
   if (!running_) return;
   Lock l(lock_);
+  closeAcceptLocked(why);
+}
+
+void WalletSyncLink::closeAcceptLocked(const char* why) {
   if (!acceptOpen_) return;
   acceptOpen_ = false;
   admittedSync_ = false;
