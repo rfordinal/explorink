@@ -166,6 +166,18 @@ TEST(MapTransferReplace, AnAsideFromACutSurvivesAFailedPushAfterIt) {
   EXPECT_EQ(card.files.count(kAside), 0u);
 }
 
+TEST(MapTransferReplace, AnAsideFromACutPutBackThenNotMovedAsideStaysLive) {
+  // Rename 1 (step 0) puts the aside back; rename 2 (step 1) fails. The old
+  // file must be live under its own name, not stranded.
+  FakeCard card;
+  card.files[kPart] = "new";
+  card.files[kAside] = "older";
+  card.failRenameCalls = {2};
+  EXPECT_EQ(run(card), Outcome::AsideFailed);
+  EXPECT_EQ(card.files.at(kFinal), "older");
+  EXPECT_EQ(card.files.count(kAside), 0u);
+}
+
 TEST(MapTransferReplace, AnAsideFromACutThatWillNotGoBackIsLeftAlone) {
   FakeCard card;
   card.files[kPart] = "new";
