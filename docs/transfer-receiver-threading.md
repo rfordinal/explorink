@@ -109,6 +109,13 @@ Follow, after Observe was entered and left from the menu:
 | this fix | 2 more | `OK 5944 0ba34bec` |
 | this fix | left the map from Observe, re-entered | `OK 5944 0ba34bec`, `Exiting activity: Map` clean |
 
+Re-run after three review rounds on build `ec34a868`
+(`2026-11-29-x3-t2111-ec34-e-good`): two round trips then a push, and leaving
+the map from Observe then a push, all `OK 5944 0ba34bec`. Built clean on
+`env:default`, `env:x4pro` and `env:simulator`; only the X3 ran it. The
+entry-failure and `CMD:BLE ON`/`OFF` branches are read off the code, not run:
+`begin()` was not made to fail, and `ENABLE_BLE_CMD` is not in `env:default`.
+
 Each Observe entry logs `heap: ... before end`, each exit `heap: ... before
 begin`, and no run logged the `hooks still set` line or any `[ERR]`. Not run:
 a transfer cut by the Observe stop (`ERR radio off`). It needs a begin frame
