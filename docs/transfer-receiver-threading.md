@@ -53,6 +53,39 @@ into another translation unit.
 The sealers' key comes from `wallet::KeyCopy`, a copy taken under the lock
 `Session::clear()` takes. `docs/wallet-crypto.md`, "How a caller borrows K".
 
+## Every `begin()` needs its own `attach()`
+
+`BlePositionServer::end()` clears the transfer hooks. So a receiver attached
+before an `end()` receives nothing after the next `begin()` until `attach()`
+runs again. `attach()` after `detach()` is supported: `FrameGate::open()` just
+sets "attached" again.
+
+The rule for an owner that stops and restarts the radio on one screen is the
+pair `onEnter()`/`onExit()` already use, in the same order:
+
+- stop: `detach()`, then `end()`. `detach()` waits out a frame inside; `end()`
+  then waits out anything already dispatched (above).
+- start: `begin()`, then `attach()`, and `attach()` only if `begin()`
+  succeeded. A receiver attached to a stack that does not exist is the same
+  lie as below.
+
+`MapActivity::loop()` does this when Observe stops the radio and Follow (or a
+transfer) brings it back. Until T-2111 it called only `end()` and `begin()`:
+the hooks were gone after the first Observe round trip, every later frame was
+dropped as "no hook attached" (a DBG line), and the receiver's gate still read
+"attached". Autosync is Follow-only and rides this channel, so the field
+symptom was tiles that never arrive. A transfer cut by the Observe stop gets
+`ERR radio off`, not `ERR screen closed`.
+
+**The miss is observable now.** `end()` logs
+`end: transfer hooks still set, owner did not detach first` when it finds
+hooks set. Every owner detaches first (`MapActivity`, `TileSyncActivity`,
+`WalletSyncLink::stop`), so that line means one did not.
+
+Keeping the hooks across `end()` was the other option and was not taken: the
+clear in `end()` is what stops a callback outliving an owner that forgot to
+detach, and it costs nothing while the owners pair their calls.
+
 ## What is not closed
 
 The second predates the gate.

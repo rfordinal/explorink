@@ -315,7 +315,7 @@ void MapTransferReceiver::sendStatus(const char* line) {
   freeink::BlePositionServer::getInstance().sendTransferStatus(line);
 }
 
-void MapTransferReceiver::detach() {
+void MapTransferReceiver::detach(const char* reason) {
   // Hooks off, then close the gate and wait. MapTransferGate.h has why the
   // order inside the gate is what makes this exclusive on two cores.
   //
@@ -356,7 +356,7 @@ void MapTransferReceiver::detach() {
     LOG_INF(kLogTag, "detach: frame left after a further %lu ms", static_cast<unsigned long>(nowMs() - waitStart));
   }
 
-  if (active_) abandon("screen closed");
+  if (active_) abandon(reason);
 }
 
 void MapTransferReceiver::frameTrampoline(void* ctx, const uint8_t* data, size_t len) {

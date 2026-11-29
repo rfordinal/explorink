@@ -4222,8 +4222,23 @@ void MapActivity::loop() {
         // and did not carry the guard onEnter() has.
         powerManager.setPowerSaving(false);
         bleStartFailed_ = !ble.begin();
+        // end() below cleared the transfer hooks, so a radio brought back
+        // without this takes position fixes and drops every transfer frame
+        // until the screen is left (T-2111). Only on success: a failed begin()
+        // leaves no stack to deliver frames, and an attached receiver with no
+        // stack is the same lie T-2111 was -- the gate saying "attached" while
+        // nothing can reach it.
+        if (!bleStartFailed_) transfer_.attach();
       }
     } else if (ble.isRunning()) {
+      // The same pair as onExit(), in the same order and for the same reason:
+      // detach() waits out a frame already inside, then end() takes the stack
+      // down. Without the detach, end() clears the hooks behind the receiver's
+      // back and its gate goes on reading "attached" (T-2111). needBle is false
+      // only with no transfer active, so this normally abandons nothing; a
+      // begin frame that lands in this window gets ERR "radio off" and the
+      // phone retries once Follow brings the radio back.
+      transfer_.detach("radio off");
       ble.end();
     }
     ble.serviceAdvertising(transferActive);

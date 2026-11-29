@@ -561,9 +561,20 @@ void BlePositionServer::end() {
   // Nothing can call a hook once the stack is down, and leaving a pointer to
   // an activity that is about to be deleted registered is how a callback
   // outlives its owner.
+  //
+  // Every owner detaches first (MapTransferReceiver::detach, WalletSyncLink::
+  // stop), so hooks still set here mean one did not. That is not harmless: the
+  // owner's receiver still believes it is attached, and if the same screen
+  // calls begin() again it receives nothing while saying it can. T-2111 was
+  // exactly that, silent, on the map screen's Observe round trip. The clear
+  // below stays as the safety net; the log is what makes the miss visible.
   portENTER_CRITICAL(&g_mux);
+  const bool hooksLeftSet = transferHooks_.onFrame != nullptr || transferHooks_.onDisconnect != nullptr;
   transferHooks_ = TransferHooks{};
   portEXIT_CRITICAL(&g_mux);
+  if (hooksLeftSet) {
+    LOG_ERR("BLEPOS", "end: transfer hooks still set, owner did not detach first");
+  }
   transferSubscribed_ = false;
   commandSubscribed_ = false;
   // Nothing is advertising once the stack is down, so there is nothing to be
@@ -1144,8 +1155,7 @@ void BlePositionServer::serviceConnParams(bool transferActive) {
                              kConnParamsIdleTimeoutUnits);
   LOG_INF("BLEPOS", "conn params: requested idle set (%u-%u units, latency %u) after %lu ms quiet",
           static_cast<unsigned>(kConnParamsIdleMinUnits), static_cast<unsigned>(kConnParamsIdleMaxUnits),
-          static_cast<unsigned>(kConnParamsIdleLatency),
-          static_cast<unsigned long>(now - connParamsQuietSinceMs_));
+          static_cast<unsigned>(kConnParamsIdleLatency), static_cast<unsigned long>(now - connParamsQuietSinceMs_));
   connParamsIdleRequested_ = true;
 }
 

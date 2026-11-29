@@ -135,7 +135,12 @@ class MapTransferReceiver {
   MapTransferReceiver(const MapTransferReceiver&) = delete;
   MapTransferReceiver& operator=(const MapTransferReceiver&) = delete;
 
-  // Registers the BLE hooks. Call after BlePositionServer::begin().
+  // Registers the BLE hooks. Call after **every** BlePositionServer::begin(),
+  // not only the first: end() clears the hooks (BlePositionServer.cpp, "Nothing
+  // can call a hook once the stack is down"), so a radio that is stopped and
+  // started again under one receiver delivers nothing until this runs again.
+  // That is T-2111: the map screen's Observe round trip did exactly that.
+  // Calling it again after detach() is supported -- the gate reopens.
   void attach();
 
   // Zeroes the landed/failed counters so a screen can start a second run without
@@ -154,7 +159,11 @@ class MapTransferReceiver {
   // frame and this call would otherwise mutate the same state from two tasks.
   // No bound (T-2112). A normal Back press mid-transfer hits this, so it is the
   // common case and not an error path.
-  void detach();
+  //
+  // `reason` is the ERR line a transfer cut off here gets. The map screen also
+  // detaches when Observe stops the radio mid-screen (T-2111), where "screen
+  // closed" would send the phone looking for a bug that is not there.
+  void detach(const char* reason = "screen closed");
 
   // --- The sealed path (T-2098) -------------------------------------------
   //
