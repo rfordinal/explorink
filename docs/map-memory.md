@@ -558,7 +558,8 @@ call left behind. Symbolise them with `nm` against the build's ELF, and
 `0x400xxxxx` against the chip's ROM ELF (`~/.platformio/packages/tool-esp-rom-elfs/`);
 on Xtensa many slots are noise (a zero word reads `40000000`).
 The probe is compiled only at `LOG_LEVEL` 2 (the bench envs): its own frame
-and log calls sit about 200 B below `handleFrame`'s, so in the rows below a
+and log calls sit below `handleFrame`'s (its own frame is 240 B on the S3,
+`-fstack-usage`), so in the rows below a
 low may include the probe's own logging. The numbers are therefore an upper
 bound on what a release build spends, never a lower one. Since review it also
 takes whatever its own logging spent as already reported, so it no longer
