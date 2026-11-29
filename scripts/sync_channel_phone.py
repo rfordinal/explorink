@@ -32,7 +32,7 @@ except ImportError:
 PROLOGUE = b"explorink-sync/1"
 QR_PREFIX = "EXPLORINK1:"
 B45 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
-OP_PAIR, OP_OPEN, OP_SEALED, INNER_PAIRED = 0x10, 0x11, 0x12, 0x30
+OP_PAIR, OP_OPEN, OP_SEALED, INNER_PAIRED, INNER_DONE = 0x10, 0x11, 0x12, 0x30, 0x31
 VERSION = 1
 # A begin frame for a tile: opcode, u32 total, u32 crc, u8 pathLen, path.
 BEGIN = bytes([0x01, 5, 0, 0, 0, 1, 2, 3, 4, 3]) + b"a/b"
@@ -138,6 +138,20 @@ def s_pair_and_sync(dev):
     assert phone.open(dev.ask("seal RDY 0 a/b")) == "RDY 0 a/b"
 
 
+def s_done(dev):
+    # W68: the end-of-sync marker, from the same Python noise stack blepush.py uses.
+    phone = Phone()
+    pair(dev, phone)
+    dev.ask("disconnect")
+    assert phone.finish(dev.frame(phone.hello(False))), "sync handshake"
+    assert dev.frame(phone.seal(BEGIN)).startswith("DELIVER ")
+    r = dev.frame(phone.seal(bytes([INNER_DONE])))
+    assert r.startswith("LINE NXS "), r
+    assert phone.open(r) == "OK done"
+    r = dev.frame(phone.seal(BEGIN))
+    assert r == "LINE ERR no session", r
+
+
 def s_unknown_phone(dev):
     paired = Phone()
     pair(dev, paired)
@@ -187,6 +201,7 @@ def main():
     binary = sys.argv[1]
     results = [
         scenario("pair by QR, then sync a transfer frame and read a sealed status", s_pair_and_sync, binary),
+        scenario("DONE ends the sync with a sealed OK done", s_done, binary),
         scenario("an unpaired phone gets no session", s_unknown_phone, binary),
         scenario("a wrong code never pairs, and spends the code", s_wrong_code, binary),
         scenario("a recorded sync does not replay", s_replay, binary),

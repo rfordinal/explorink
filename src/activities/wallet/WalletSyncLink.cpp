@@ -114,23 +114,38 @@ void WalletSyncLink::service() {
   // decision and the close see one admittedSync_; the frame clock is the host
   // task's and is read as it stands -- a frame that starts right after this
   // check is refused by the closed accept, as any frame after a close is.
-  Lock l(lock_);
-  if (!acceptOpen_) return;
-  const uint32_t now = millis();
-  walletaccept::AcceptClock c;
-  c.acceptOpen = true;
-  c.admittedSync = admittedSync_;
-  c.transferActive = active;
-  c.frameInProgress = frameInProgress_;
-  c.msSinceRiderInput = now - riderInputMs_;
-  c.msSinceLastFrame = now - lastFrameEndMs_;
-  const walletaccept::Expiry e = walletaccept::checkExpiry(c);
-  if (e != walletaccept::Expiry::Keep) {
+  char out[syncchannel::kMaxOutLineLen + 1];
+  out[0] = '\0';
+  {
+    Lock l(lock_);
+    if (!acceptOpen_) return;
+    const uint32_t now = millis();
+    walletaccept::AcceptClock c;
+    c.acceptOpen = true;
+    c.admittedSync = admittedSync_;
+    c.transferActive = active;
+    c.frameInProgress = frameInProgress_;
+    c.msSinceRiderInput = now - riderInputMs_;
+    c.msSinceLastFrame = now - lastFrameEndMs_;
+    const walletaccept::Expiry e = walletaccept::checkExpiry(c);
+    if (e == walletaccept::Expiry::Keep) return;
     LOG_INF(kLogTag, "accept expiry: %lu ms since the rider, %lu ms since the last frame, transfer %s",
             static_cast<unsigned long>(c.msSinceRiderInput), static_cast<unsigned long>(c.msSinceLastFrame),
             active ? "running" : "idle");
+    // Tell the sender why, sealed, while the session still exists. Not while
+    // the host task is inside a frame: the receiver may have sealed a status
+    // line it has not sent yet, and a notice sealed after it but indicated
+    // before it would reach the phone out of nonce order. Only the absolute
+    // ceiling can close mid-frame, and it then closes without a notice.
+    if (!c.frameInProgress && channel_.sessionOpen() && channel_.sealLine(walletaccept::expiryLine(e))) {
+      std::strncpy(out, channel_.line(), sizeof(out) - 1);
+      out[sizeof(out) - 1] = '\0';
+    }
     closeAcceptLocked(walletaccept::expiryReason(e));
   }
+  // Outside the lock, like sealTrampoline: indicate() reaches into NimBLE's
+  // own locking. flushTransferStatus() above already indicates from this task.
+  if (out[0] != '\0') ble.sendTransferStatus(out);
 }
 
 void WalletSyncLink::noteRiderInput(const uint32_t nowMs) {

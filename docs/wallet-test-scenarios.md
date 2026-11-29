@@ -215,8 +215,8 @@ Pairing and sealed transfer. The decision and the wire format are
 board the laptop is the phone: `tools/blepush.py --pair-image` / `--pair`,
 then `--sealed` or `--wallet-tree`, from the parent repo.
 **Every push needs the accept open first** (T-2097): back on the list, select
-**Receive documents**. It closes when the push disconnects, so a second push is
-a second Select. The row sits between the last document and Pair a phone.
+**Receive documents**. It closes when the sync ends -- `blepush.py` sends DONE
+at the end of a sealed push -- so a second push is a second Select. The row sits between the last document and Pair a phone.
 `WalletAcceptTest` covers the rules on the host.
 
 | # | Scenario | Expected | Why it is here |
@@ -238,6 +238,9 @@ a second Select. The row sits between the last document and Pair a phone.
 | W59 | Accept open, select the row again, push | Row reads "Off"; `ERR not accepted` | The rider can take the yes back |
 | W61 | Accept open, push, select the row again 20 s into it | `blepush.py` `ERR no session`; log `session ended under a transfer; dropping it`; the `.part` is dropped; row "Off" | A closed accept ends the sync now, not when the phone chooses to disconnect |
 | W60 | A second OPEN under one accept, on a link that stays up | `ERR not accepted` | One accept, one sync, against a phone that never disconnects. **Host only** (`WalletAcceptTest`): `blepush.py` opens one session per connection, so no bench tool sends this yet |
+| W68 | Accept open, `--wallet-tree` (DONE at the end, the default) | Last line `done: OK done`; log `accept closed: the sender said done`; row "Off" with no press, while the link is still up | T-2097 part 1: the honest sender's end closes the accept, not the disconnect after it |
+| W69 | **Bench build** with a short cap (`PLATFORMIO_BUILD_FLAGS='-DWALLET_ACCEPT_CAP_MS=... -DWALLET_ACCEPT_CAP_GRACE_MS=...'`). Accept open, then `--no-done --repeat N --gap 5` until the cap passes, no button pressed. Then again with one button press half-way. Then one transfer `--trickle` slow enough to outlive cap plus grace | (a) a BEGIN past the cap: `ERR accept expired`, log `the cap ran out; a new transfer refused`, row "Off"; a transfer that began before the cap finished `OK`. (b) the press moves the cap: the first refusal comes that much later. (c) the trickled transfer is cut at cap plus grace: log `the cap and its grace ran out`, `.part` dropped | T-2097 part 2, the defence. No frame extends it; only the rider does. The 30-minute number itself is host-tested (`WalletAcceptBound.*`); the bench build proves the mechanism |
+| W70 | Accept open, `--no-done --hold 40` after a push | About 20 s after the last `OK`: log `accept closed: the sender went quiet`; row "Off"; the link is still up | T-2097 part 3: the phone walked off, or forgot DONE |
 
 ## D. Reading (T-2094 and earlier)
 

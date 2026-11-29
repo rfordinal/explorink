@@ -194,3 +194,13 @@ TEST(WalletAcceptBound, MillisWrapDoesNotFireOrHoldTheClock) {
   const uint32_t later = anchor + kSenderQuietMs;
   EXPECT_EQ(walletaccept::checkExpiry(admitted(later - anchor, later - anchor)), Expiry::SenderQuiet);
 }
+
+TEST(WalletAcceptBound, TheDeviceSaysWhyItClosed) {
+  // The sender must tell "ask the rider again" from a broken session.
+  EXPECT_STREQ(walletaccept::expiryLine(Expiry::Cap), walletaccept::kCapRefusalLine);
+  EXPECT_STREQ(walletaccept::expiryLine(Expiry::CapAndGrace), walletaccept::kCapRefusalLine);
+  EXPECT_STREQ(walletaccept::expiryLine(Expiry::SenderQuiet), "ERR sync idle");
+  EXPECT_EQ(walletaccept::expiryLine(Expiry::Keep), nullptr);
+  // Sealed status lines cap at 63 characters; these stay short like every refusal.
+  EXPECT_LE(std::strlen(walletaccept::expiryLine(Expiry::SenderQuiet)), 20u);
+}

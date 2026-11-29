@@ -185,4 +185,23 @@ inline const char* expiryReason(const Expiry e) {
 // exists; under 20 characters like the other refusals.
 inline constexpr const char* kCapRefusalLine = "ERR accept expired";
 
+// The sealed line the device sends when IT closes the accept under a live
+// session, so the sender can tell "ask the rider again" from a broken session.
+// Without it a sender learns of the cap only from its next BEGIN, which reads
+// "ERR no session" -- measured on an X3, 2026-11-29: service() closes the accept
+// on the loop after the last transfer, long before the next BEGIN arrives, so
+// the BEGIN refusal above is reachable only in a narrow race.
+inline const char* expiryLine(const Expiry e) {
+  switch (e) {
+    case Expiry::Cap:
+    case Expiry::CapAndGrace:
+      return kCapRefusalLine;
+    case Expiry::SenderQuiet:
+      return "ERR sync idle";
+    case Expiry::Keep:
+      break;
+  }
+  return nullptr;
+}
+
 }  // namespace walletaccept
