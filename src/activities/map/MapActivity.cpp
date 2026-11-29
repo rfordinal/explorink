@@ -3354,8 +3354,12 @@ void MapActivity::onEnter() {
     }
     LOG_DBG(kLogTag, "BlePositionServer.begin() returned");
     // After begin(), so the characteristics exist before anything can be
-    // written to them.
-    transfer_.attach();
+    // written to them. Only on success, same as the loop's restart below: an
+    // attached receiver with no stack under it reads "attached" while nothing
+    // can reach it, which is the state T-2111 was about. bleStartFailed_ keeps
+    // the loop from retrying, and onExit()'s detach() is a no-op on a closed
+    // gate.
+    if (!bleStartFailed_) transfer_.attach();
   } else {
     // Not a failure -- nobody asked for it. bleStartFailed_ drives the waiting
     // banner's error line, and there is no error to report.
@@ -4222,8 +4226,35 @@ void MapActivity::loop() {
         // and did not carry the guard onEnter() has.
         powerManager.setPowerSaving(false);
         bleStartFailed_ = !ble.begin();
+        // end() below cleared the transfer hooks, so a radio brought back
+        // without this takes position fixes and drops every transfer frame
+        // until the screen is left (T-2111). Only on success: a failed begin()
+        // leaves no stack to deliver frames, and an attached receiver with no
+        // stack is the same lie T-2111 was -- the gate saying "attached" while
+        // nothing can reach it.
+        if (!bleStartFailed_) transfer_.attach();
+      } else if (ble.isRunning() && !transfer_.attached()) {
+        // A radio this screen did not start, under a receiver that is not
+        // attached: onEnter()'s begin() failed (no attach), and then CMD:BLE ON
+        // (main.cpp, devel builds) brought the stack up. Without this every
+        // frame is dropped until the screen is left. The branch above cannot
+        // be the only attach: after CMD:BLE OFF the gate still reads attached
+        // while end() cleared the hooks, so "not attached" alone would miss
+        // that case, and the begin() above is what re-registers them.
+        transfer_.attach();
       }
     } else if (ble.isRunning()) {
+      // The same pair as onExit(), in the same order and for the same reason:
+      // detach() waits out a frame already inside, then end() takes the stack
+      // down. Without the detach, end() clears the hooks behind the receiver's
+      // back and its gate goes on reading "attached" (T-2111). needBle is false
+      // only with no transfer active, so this normally abandons nothing. A
+      // begin frame that lands in this window is abandoned with ERR "radio
+      // off", but that line is only attempted: end() on the next line wipes a
+      // parked status line and can drop an accepted indication, so the phone
+      // may see nothing but the disconnect. onExit()'s "screen closed" has the
+      // same limit.
+      transfer_.detach("radio off");
       ble.end();
     }
     ble.serviceAdvertising(transferActive);

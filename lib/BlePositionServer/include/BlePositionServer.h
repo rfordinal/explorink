@@ -307,7 +307,9 @@ class BlePositionServer {
   };
 
   // Registered by MapActivity while the map screen is up. Passing a default
-  // TransferHooks{} unregisters, and end() does that too. Plain function
+  // TransferHooks{} unregisters, and end() does that too -- so a begin() after
+  // an end() starts with no hooks, and the owner registers again (T-2111).
+  // end() logs an error if it finds hooks still set. Plain function
   // pointers, not std::function -- firmware CLAUDE.md, "Template and
   // std::function Bloat".
   void setTransferHooks(const TransferHooks& hooks);
