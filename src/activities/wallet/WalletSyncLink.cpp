@@ -7,6 +7,10 @@
 
 #include <cstring>
 
+#if defined(ESP_PLATFORM)
+#include <esp_memory_utils.h>
+#endif
+
 #include "SyncCryptoDevice.h"
 #include "SyncPairingStore.h"
 #include "WalletAcceptDecide.h"
@@ -209,8 +213,41 @@ void WalletSyncLink::probeHostStack(const char* step, const uint8_t op, const ui
   const uint32_t free = uxTaskGetStackHighWaterMark(nullptr);
   if (free >= stackLogged_) return;
   stackLogged_ = free;
+#if defined(ESP_PLATFORM)
+  // Which frames were live at that low: the words just above the high-water
+  // boundary are what the deepest call left behind, and the code addresses
+  // among them are its callers' return addresses, deepest first. Symbolise
+  // them with addr2line against this build's ELF. On Xtensa a return address
+  // carries the call's window size in its top two bits, so they are put back
+  // to 0x4 before the check.
+  //
+  // Read BEFORE anything is logged and formatted by hand: vsnprintf from here
+  // could reach down into the very words being read and overwrite them.
+  char line[16 * 9 + 1];
+  size_t at = 0;
+  if (const uint8_t* base = pxTaskGetStackStart(nullptr); base != nullptr) {
+    const uint32_t* w = reinterpret_cast<const uint32_t*>(base + ((free + 3u) & ~3u));
+    unsigned found = 0;
+    for (unsigned i = 0; i < 1024 / 4 && found < 16; ++i) {
+      const uint32_t v = w[i];
+#if defined(__XTENSA__)
+      const uint32_t pc = (v & 0x3FFFFFFFu) | 0x40000000u;
+#else
+      const uint32_t pc = v;
+#endif
+      if (!esp_ptr_executable(reinterpret_cast<const void*>(pc))) continue;
+      line[at++] = ' ';
+      for (int nib = 7; nib >= 0; --nib) line[at++] = "0123456789abcdef"[(pc >> (nib * 4)) & 0xFu];
+      ++found;
+    }
+  }
+  line[at] = '\0';
+#endif
   LOG_INF(kLogTag, "host stack min %lu B after %s, frame #%lu op 0x%02x inner 0x%02x", static_cast<unsigned long>(free),
           step, static_cast<unsigned long>(frameCount_), static_cast<unsigned>(op), static_cast<unsigned>(innerOp));
+#if defined(ESP_PLATFORM)
+  LOG_INF(kLogTag, "host stack low trace (deepest first):%s", line);
+#endif
 }
 
 void WalletSyncLink::onFrame(const uint8_t* data, const size_t len) {
