@@ -193,7 +193,8 @@ compared: it declared nothing about it.
 A client builds a wallet for one panel at import, and the asset cannot be
 rescaled after (it is the framebuffer, rotated and dithered at its final size).
 Until T-185 nothing told the phone which panel it was talking to, so it built
-every wallet for an X4 and a T5 S3 Pro refused them. Now the board says it, in
+every wallet for an X4 and a T5 S3 Pro refused them (observed on hardware:
+`wallet-crypto.md`, "800x480 asset pushed to a 960x540 panel"). Now the board says it, in
 one field, in two places:
 
 ```
@@ -211,7 +212,9 @@ sync screens (`sync-channel.md`, "Where the channel lives"). So `INFO panel=`
 never arrives in the connection that sends documents, and the refusal is the
 only answer there. `ingestStatusReason()` stays a bare string table;
 `wrongPanelReason()` (`WalletAssetIngest.h`) appends the field, and
-`MapTransferReceiver::abandonWrongPanel()` sends it.
+`ingestRefusalReason()` picks it for any refused status (host-tested, since the
+receiver itself is not host-built) and `MapTransferReceiver::abandonIngest()`
+sends it.
 
 **The numbers are the answer, the name is a label.** The four numbers are what
 `checkAssetForIngest()` and `panelMatches()` compare. The name comes from
@@ -231,10 +234,15 @@ inside a paired session. Panel geometry is what a screenshot already shows, so
 it leaks nothing about the rider. Nothing else may join the field: no board
 name, no document title, no count (parent `CLAUDE.md`, "Security").
 
-**Stack.** The refusal's 53-byte buffer sits in `abandonWrongPanel()`, a
-`noinline` function reached only on that refusal. In `handleChunk()` it would
-grow the frame of every chunk, on the NimBLE host task under the SD write, where
-the S3 headroom is about 1 KB (T-2116).
+**Stack.** The refusal path costs about 105 B more than before T-185, plus saved
+registers: the 53-byte reason buffer and a 12-byte `PanelGeometry` in
+`abandonIngest()`, and the inline `wrongPanelReason()`'s own 40-byte field. All
+of it is in a `noinline` function reached only when an asset is refused, so
+`handleChunk()`'s frame, the one under every chunk's SD write on the NimBLE host
+task, is unchanged. The refusal path's deepest point is lower by that much;
+against the X3's measured 660 B free (`wallet-test-scenarios.md`, W73) it is
+**unmeasured** -- a W73-style high-water read with one wrong-panel refusal in
+the run would settle it.
 
 **What still leaves a trace.** A header-level refusal still leaves an empty
 shard directory behind; that is T-2110's, unchanged here.

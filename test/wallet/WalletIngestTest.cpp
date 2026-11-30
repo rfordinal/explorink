@@ -963,3 +963,24 @@ TEST(WalletPanelField, TheRefusalCarriesThePanelAndKeepsItsOldPrefix) {
   EXPECT_STREQ(r, "wrong panel other,65535,65535,65535,4294967295");
   EXPECT_LE(std::strlen("ERR ") + std::strlen(r), 63u);
 }
+
+TEST(WalletPanelField, OnlyTheWrongPanelRefusalCarriesTheField) {
+  // The choice the receiver makes for every refused asset. MapTransferReceiver
+  // is not host-built, so this is where routing WrongPanel back to the bare
+  // string would turn red.
+  char reason[wallet::kWrongPanelReasonBufBytes];
+  const wallet::PanelGeometry live = wallet::kPanelT5S3;
+  EXPECT_STREQ(wallet::ingestRefusalReason(wallet::IngestStatus::WrongPanel, &live, reason, sizeof(reason)),
+               "wrong panel t5s3,960,540,120,64800");
+  // No renderer: the pre-T-185 text exactly.
+  EXPECT_STREQ(wallet::ingestRefusalReason(wallet::IngestStatus::WrongPanel, nullptr, reason, sizeof(reason)),
+               "wrong panel");
+  // Every other refusal keeps its fixed string, and never the panel.
+  for (const auto status :
+       {wallet::IngestStatus::Malformed, wallet::IngestStatus::Encrypted, wallet::IngestStatus::BadLength,
+        wallet::IngestStatus::HashMismatch, wallet::IngestStatus::CrcMismatch, wallet::IngestStatus::Overrun,
+        wallet::IngestStatus::CipherFailed, wallet::IngestStatus::WriteFailed, wallet::IngestStatus::NotActive}) {
+    EXPECT_STREQ(wallet::ingestRefusalReason(status, &live, reason, sizeof(reason)),
+                 wallet::ingestStatusReason(status));
+  }
+}

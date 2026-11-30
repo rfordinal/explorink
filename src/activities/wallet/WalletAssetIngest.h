@@ -172,6 +172,17 @@ inline const char* wrongPanelReason(const PanelGeometry& live, char* out, size_t
   return out;
 }
 
+// The reason an ingest refusal sends, for any status: the wrong-panel one
+// carries this board's panel, every other one is the fixed string. One
+// function, so the choice is host-tested -- MapTransferReceiver.cpp is not
+// built by any host test, and a refactor that routed WrongPanel back to the
+// bare string would otherwise turn nothing red (T-185 review, 2026-11-30).
+// `live` null means no renderer: the bare reason, as before T-185.
+inline const char* ingestRefusalReason(IngestStatus status, const PanelGeometry* live, char* out, size_t outLen) {
+  if (status == IngestStatus::WrongPanel && live != nullptr) return wrongPanelReason(*live, out, outLen);
+  return ingestStatusReason(status);
+}
+
 // Is this header one this board can be handed, and does its geometry hold
 // together? `payloadLen` is what the transfer declared minus the header.
 //
