@@ -1107,6 +1107,7 @@ page and level ("Page 1 of 3, Fit"), the four front hints and the two side hints
 | a pan that moved | off -- the rider is already using the buttons |
 | `kOverlayMs` (5 s) after it was drawn, no press | off, one `FAST` frame |
 | a grey page | shown in its 1bpp form with the strip; the grey frame replaces it when the strip goes |
+| a grey level whose planes are not the page image's size | never grey: drawn in 1bpp, so it pans (see below) |
 
 Why each rule:
 
@@ -1143,6 +1144,21 @@ it has been looked at on.
 The code screen keeps its own single exception, one line naming the symbology,
 drawn only where the framebuffer proves there is no ink. See "The label, and why
 it reads the framebuffer".
+
+### Grey only where it is the same picture
+
+**2026-11-30, board A.** The phone bakes grey planes **one screen large at every
+level** (960x540 on the T5 S3 Pro), while the DETAIL and 1:1 page images are
+1920x1080 and 2576x1819 (serial log, `wallet-ux` `1584756b`, the maintainer's
+photo). Drawn grey, the view took its travel limits from the planes
+(`activeSpec()`), both were zero, and no arrow could move. The firmware already
+logged `grey ... and 1bpp ... disagree` and drew it anyway.
+
+Rule, `WalletViewActivity::showCurrent()`: a level is drawn grey only when its
+planes match its page image in width, height and row bytes. Otherwise it is
+1bpp, which pans. In practice a phone document is grey at FIT and 1bpp at DETAIL
+and 1:1. **Open:** whether the phone should bake grey at the page image's size
+instead -- that is a pipeline change on `feat/wallet`, not taken here.
 
 ## A level the card does not hold is skipped
 

@@ -536,7 +536,21 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   // (2026-11-30). Every grey level ships its 1bpp page image beside the planes
   // (WalletSyncPlan), so the fallback is the same page, drawn sooner.
   const bool overlayFirst = overlayWanted_ && page.pageImage.present;
-  if (greyWanted && page.greyPlanes.present && !overlayFirst) {
+  // Grey only where it is the same picture as the 1bpp page image. The phone bakes
+  // grey planes one screen large at every level (960x540 on board A) while DETAIL
+  // and 1:1 page images are 1920x1080 and 2576x1819: drawn grey, the view took its
+  // travel limits from the one-screen planes, both were zero, and no arrow could
+  // move -- "I cannot zoom, cannot pan, nothing", the maintainer on board A,
+  // 2026-11-30. A level whose grey does not match is shown in 1bpp, which pans.
+  const bool greyMatches = !page.pageImage.present || (page.greyPlanes.nativeWidth == page.pageImage.nativeWidth &&
+                                                       page.greyPlanes.nativeHeight == page.pageImage.nativeHeight &&
+                                                       page.greyPlanes.rowBytes == page.pageImage.rowBytes);
+  if (greyWanted && page.greyPlanes.present && !greyMatches) {
+    LOG_INF(kLogTag, "%s grey is %ux%u, the page image %ux%u: drawn in 1bpp so it pans", wallet::levelName(level_),
+            static_cast<unsigned>(page.greyPlanes.nativeWidth), static_cast<unsigned>(page.greyPlanes.nativeHeight),
+            static_cast<unsigned>(page.pageImage.nativeWidth), static_cast<unsigned>(page.pageImage.nativeHeight));
+  }
+  if (greyWanted && page.greyPlanes.present && greyMatches && !overlayFirst) {
     bool fatal = false;
     if (showGreyPage(page, fatal)) {
       // Grey never carries the overlay (header), so none is on the panel now.
