@@ -177,6 +177,7 @@ void WalletSyncLink::disconnectTrampoline(void* ctx) {
   {
     Lock l(self->lock_);
     self->channel_.onDisconnect();
+    self->pairAwaitingProof_ = false;
     if (walletaccept::closesOnDisconnect(self->acceptOpen_, self->admittedSync_)) {
       self->acceptOpen_ = false;
       LOG_INF(kLogTag, "accept closed: the sync it admitted ended");
@@ -322,6 +323,15 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
                 channel_.line()[0] == 'N' ? "ok" : channel_.line(), static_cast<unsigned long>(took));
       }
       if (op == syncchannel::kOpOpen && channel_.sessionOpen()) admittedSync_ = true;
+      // Bookkeeping for the pairing screen only (pairingsLanded()); nothing
+      // here decides whether a frame is accepted.
+      if (op == syncchannel::kOpSealed && pairAwaitingProof_ && o == syncchannel::Outcome::Reply &&
+          std::strncmp(channel_.line(), "NXS ", 4) == 0) {
+        pairingsLanded_.fetch_add(1);
+        LOG_INF(kLogTag, "pairing landed");
+      }
+      pairAwaitingProof_ = op == syncchannel::kOpPair && o == syncchannel::Outcome::Reply &&
+                           std::strncmp(channel_.line(), "NX2 ", 4) == 0;
       // The cap refuses a NEW transfer, never one in flight: a BEGIN past it is
       // answered sealed and the accept closes, which ends the session. Checked
       // here, after the frame opened, because the opcode is inside the seal.
@@ -383,6 +393,7 @@ void WalletSyncLink::endPairing() {
   Lock l(lock_);
   channel_.killCode();
   if (!channel_.sessionOpen()) channel_.onDisconnect();
+  pairAwaitingProof_ = false;
 }
 
 bool WalletSyncLink::openAccept() {

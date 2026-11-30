@@ -43,6 +43,7 @@ void WalletPairActivity::onExit() {
 }
 
 void WalletPairActivity::issue() {
+  landedAtIssue_ = link_ != nullptr ? link_->pairingsLanded() : 0;
   showingCode_ = link_ != nullptr && link_->issueCode(millis());
   if (link_ != nullptr && !showingCode_) LOG_INF(kLogTag, "no code: %u phones paired", link_->pairedCount());
 }
@@ -93,7 +94,10 @@ void WalletPairActivity::loop() {
   }
   // A phone paired while the screen was up (the code is spent by then, so the
   // branch above has usually already repainted; this catches the count).
-  if (link_ != nullptr && link_->pairedCount() != shownPaired_) renderScreen(HalDisplay::HALF_REFRESH);
+  if (link_ != nullptr && (link_->pairedCount() != shownPaired_ || link_->pairingsLanded() != shownLanded_ ||
+                           link_->pairingInProgress() != shownInProgress_)) {
+    renderScreen(HalDisplay::HALF_REFRESH);
+  }
 }
 
 void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
@@ -114,6 +118,9 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   renderer.drawCenteredText(UI_10_FONT_ID, y, line, true);
   y += lineHeight + metrics.verticalSpacing;
 
+  const bool justPaired = link_ != nullptr && link_->pairingsLanded() != landedAtIssue_;
+  shownLanded_ = link_ != nullptr ? link_->pairingsLanded() : 0;
+  shownInProgress_ = link_ != nullptr && link_->pairingInProgress();
   char qr[syncchannel::kQrTextLen + 1];
   if (link_ == nullptr) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_FAILED), true, EpdFontFamily::BOLD);
@@ -141,6 +148,17 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     y += side + metrics.verticalSpacing;
     snprintf(line, sizeof(line), tr(STR_SYNC_PAIR_ONCE), static_cast<int>(syncchannel::kCodeLifetimeMs / 1000));
     renderer.drawCenteredText(UI_10_FONT_ID, y, line, true);
+  } else if (justPaired) {
+    // Checked before "full": the pairing that filled the fourth slot is still a
+    // success first, and the rider needs to hear that before the limit. The
+    // count goes in the same sentence, so the line under the header and this one
+    // cannot be read as two different stories (T-2119).
+    snprintf(line, sizeof(line), tr(STR_SYNC_PAIR_DONE), static_cast<int>(paired));
+    renderer.drawCenteredText(UI_10_FONT_ID, y, line, true, EpdFontFamily::BOLD);
+    y += lineHeight + metrics.verticalSpacing;
+    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_DONE_SUB), true);
+  } else if (link_->pairingInProgress()) {
+    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_CHECKING), true, EpdFontFamily::BOLD);
   } else if (paired >= syncchannel::kMaxPhones) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_FULL), true, EpdFontFamily::BOLD);
   } else {
@@ -154,7 +172,8 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   }
 
   const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), tr(STR_SYNC_NEW_CODE), paired > 0 ? tr(STR_SYNC_FORGET) : "", "");
+      mappedInput.mapLabels(tr(STR_BACK), justPaired ? tr(STR_SYNC_PAIR_ANOTHER) : tr(STR_SYNC_NEW_CODE),
+                            paired > 0 ? tr(STR_SYNC_FORGET) : "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(mode);
 }

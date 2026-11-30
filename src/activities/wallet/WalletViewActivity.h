@@ -62,12 +62,27 @@
 // is not one. `CMD:WALLETGREY` is the same switch from a host, which is how the
 // verification runs without hands.
 //
-// ## No overlay
+// ## The overlay is a visitor, not a fixture (T-2122)
 //
-// The asset fills the panel; nothing is drawn on top of it. A level or page
-// badge would sit over the document, and every pixel here belongs to a paper the
-// rider may have to show to somebody. The failure screen is the only frame this
-// activity draws itself.
+// The asset fills the panel. Every pixel belongs to a paper the rider may have to
+// show to somebody, so nothing stays on top of it. But a page with no controls on
+// it was the one screen where nobody could tell what to do: "no buttons,
+// nothing", the maintainer's report off board A. So a strip -- page and level,
+// and the button hints -- is drawn over the bottom of the page on entry, on a
+// level change, and on any press that changed nothing (a wall, the last page),
+// and taken off again by one FAST frame kOverlayMs later. A pan does not bring it
+// back: a rider who is panning already knows the buttons, and paying a second
+// refresh per pan would double the cost of the interaction design B was measured
+// against. Grey frames never carry it -- grey is a lab path, and a FAST frame on
+// top of grey residue ghosts.
+//
+// ## A level the card does not hold is skipped (T-2123)
+//
+// The phone defers the 1:1 level until the rider asks for full resolution, so a
+// page that synced whole can still have no 1:1 file. CONFIRM used to land on
+// "This page is not on the card" with nothing offered. Now a level whose file is
+// missing is remembered for the page and skipped, the cycle goes on to the next
+// level that is there, and the overlay says where the missing one is.
 //
 // Read-only: no write path of any kind.
 class WalletViewActivity final : public Activity {
@@ -80,7 +95,18 @@ class WalletViewActivity final : public Activity {
   void loop() override;
 
  private:
-  void showCurrent(HalDisplay::RefreshMode mode);
+  // True when a frame of the document reached the panel. False when it did not:
+  // a failure screen was drawn instead, or -- only while cycleLevel() is probing
+  // -- the level's file is missing and nothing was drawn at all.
+  bool showCurrent(HalDisplay::RefreshMode mode);
+  bool fail();
+  // The strip over the bottom of the page: page, level, hints. Called under the
+  // RenderLock, between the window read and the refresh.
+  void drawOverlay();
+  // The level CONFIRM goes to next, skipping a level already known to be missing.
+  wallet::Level nextShownLevel() const;
+  // Called when a press moved nothing: brings the overlay back over the same view.
+  void showOverlayAgain();
   // The grey frame for the page on screen. `fatal` comes back true when the grey
   // asset itself is wrong, i.e. the caller must show a failure screen rather than
   // quietly drawing the 1bpp version of the same page.
@@ -156,4 +182,14 @@ class WalletViewActivity final : public Activity {
   // pass that fetched the asset. What the arrows clamp against.
   wallet::LevelGrid grid_[wallet::kLevelCount] = {};
   wallet::Error error_ = wallet::Error::None;
+  // Levels whose file this page turned out not to have. Per page: cleared on a
+  // page change and on entry.
+  bool levelMissing_[wallet::kLevelCount] = {};
+  // cycleLevel() is trying a level: a missing file then returns quietly instead of
+  // drawing the failure screen, so the cycle can go on to the next level.
+  bool probingLevel_ = false;
+  // The next document frame carries the overlay; and the one on the panel does.
+  bool overlayWanted_ = true;
+  bool overlayOnPanel_ = false;
+  uint32_t overlayShownMs_ = 0;
 };

@@ -231,9 +231,11 @@ void PatternLockActivity::onBack() {
     // this door was still open.
     settleEntry();
     lastAttemptWrong_ = false;
+    tooShort_ = false;
     redraw(HalDisplay::FAST_REFRESH);
     return;
   }
+  tooShort_ = false;
   if (config_.enroll) {
     // One phase back rather than out: the second walk returns to the first, and
     // the first returns to the start picker. A rider who mistyped the confirm
@@ -297,6 +299,7 @@ void PatternLockActivity::onStep(const patternlock::Step step) {
   if (!entry_.step(step)) return;
   lastAttemptWrong_ = false;
   mismatch_ = false;
+  tooShort_ = false;
 
   // Auto-submit is the gate's only, and enrollment ignores it (onEnter says so):
   // a first walk submitted without a press would be stored unconfirmed.
@@ -332,7 +335,14 @@ void PatternLockActivity::onConfirm() {
     beginWalk();
     return;
   }
-  if (!entry_.longEnough()) return;
+  if (!entry_.longEnough()) {
+    // Not an attempt: nothing reaches the verifier and nothing is billed. But the
+    // press has to change the panel, or it cannot be told from a dead button
+    // (T-2121). FAST: one line of text changes.
+    tooShort_ = true;
+    redraw(HalDisplay::FAST_REFRESH);
+    return;
+  }
   if (config_.enroll) {
     submitEnroll();
     return;
@@ -341,6 +351,7 @@ void PatternLockActivity::onConfirm() {
 }
 
 void PatternLockActivity::beginWalk() {
+  tooShort_ = false;
   // The entry is rebuilt rather than told its start, because the start cell is
   // the first point of the path and `Entry` writes it in its constructor.
   entry_ = patternlock::Entry(startPick_, config_.minPoints, config_.maxPoints);
@@ -351,6 +362,7 @@ void PatternLockActivity::beginWalk() {
 }
 
 void PatternLockActivity::restartEnrollWalk(const bool mismatch) {
+  tooShort_ = false;
   patternlock::secureWipe(firstWalk_, sizeof(firstWalk_));
   entry_.wipe();
   phase_ = Phase::Walk;
@@ -362,6 +374,7 @@ void PatternLockActivity::restartEnrollWalk(const bool mismatch) {
 }
 
 void PatternLockActivity::submitEnroll() {
+  tooShort_ = false;
   // Zero-initialised, and it has to stay that way: samePattern() compares the
   // whole buffer including the tail past the terminator.
   char path[patternlock::kPathBufBytes] = {0};
@@ -417,6 +430,7 @@ void PatternLockActivity::settleEntry() {
 }
 
 void PatternLockActivity::submit(const bool speculative) {
+  tooShort_ = false;
   char path[patternlock::kPathBufBytes] = {0};
   entry_.encode(path);
 
@@ -515,7 +529,9 @@ PatternLockActivity::Layout PatternLockActivity::layout() const {
   // the block is centred on a height that includes it. Without this the
   // arithmetic and the drawing disagree about how tall the screen is -- survivable
   // on today's panels only because the band has slack (review, 2026-11-26).
-  const int statusLines = config_.enroll ? lineHeight * 3 / 2 : 0;
+  // The gate draws a caption line too since T-2121 ("You are on the start
+  // cell"), so both kinds of screen reserve it.
+  const int statusLines = lineHeight * 3 / 2;
   const int belowGrid = l.pitch + l.meterHeight + lineHeight * 2 + statusLines;
   const int contentHeight = l.pitch * (patternlock::kRows - 1) + belowGrid;
   const int slack = band - contentHeight;
@@ -604,10 +620,21 @@ void PatternLockActivity::draw(const HalDisplay::RefreshMode mode) {
                               phase_ == Phase::Walk ? tr(STR_PATTERN_ENROLL_PASS1) : tr(STR_PATTERN_ENROLL_PASS2), true,
                               EpdFontFamily::BOLD);
     statusY += renderer.getLineHeight(UI_10_FONT_ID) * 3 / 2;
+  } else if (!config_.enroll) {
+    // The gate opens with the cursor already on the start cell and that cell
+    // already counted as point 1 (Entry writes it in its constructor). Nothing
+    // said so, and the first person to open board A's gate who had not written
+    // it could not tell where the walk began or that it had (T-2121). Only while
+    // the walk is at that one point: after the first step the ring is the
+    // cursor, not the start, and the sentence would be false.
+    if (entry_.points() == 1 && !lockedOut_ && !lastAttemptWrong_) {
+      renderer.drawCenteredText(UI_10_FONT_ID, l.statusY, tr(STR_PATTERN_LOCK_AT_START), true, EpdFontFamily::BOLD);
+    }
+    statusY += renderer.getLineHeight(UI_10_FONT_ID) * 3 / 2;
   }
   renderer.drawCenteredText(
       UI_10_FONT_ID, statusY, line, true,
-      (lockedOut_ || lastAttemptWrong_ || mismatch_) ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+      (lockedOut_ || lastAttemptWrong_ || mismatch_ || tooShort_) ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
 
   if (l.ownTouch) {
     // This screen's own BACK and OK, drawn only where the theme draws none.
@@ -665,6 +692,11 @@ void PatternLockActivity::writeStatusLine(char* out, const size_t outLen) {
     snprintf(out, outLen, "%s", config_.enroll ? tr(STR_PATTERN_ENROLL_FAILED) : tr(STR_PATTERN_LOCK_WRONG));
   } else if (phase_ == Phase::PickStart) {
     snprintf(out, outLen, "%s", tr(STR_PATTERN_ENROLL_START));
+  } else if (tooShort_) {
+    // The refused CONFIRM names the count it was refused at, so the rider sees
+    // both what they did and what is missing (T-2121).
+    snprintf(out, outLen, tr(STR_PATTERN_LOCK_TOO_SHORT), static_cast<int>(entry_.points()),
+             static_cast<int>(entry_.minPoints()));
   } else if (!entry_.longEnough()) {
     // The floor is the caller's, and during an enrollment it is the number a
     // rider is being asked to reach rather than the one they are failing.
@@ -677,8 +709,17 @@ void PatternLockActivity::writeStatusLine(char* out, const size_t outLen) {
       snprintf(out, outLen, tr(STR_PATTERN_ENROLL_RANGE), static_cast<int>(entry_.minPoints()),
                static_cast<int>(entry_.maxPoints()));
     } else {
-      snprintf(out, outLen, tr(STR_PATTERN_LOCK_SHORT), static_cast<int>(entry_.minPoints()));
+      // A live count toward the floor. The static "At least 8 points" it
+      // replaced was true before and after every press, so it told a rider at 6
+      // nothing (T-2121). The floor is public -- it is in the setup screen's own
+      // "8 to 12 points" -- so naming it costs nothing.
+      snprintf(out, outLen, tr(STR_PATTERN_LOCK_PROMPT), static_cast<int>(entry_.points()),
+               static_cast<int>(entry_.minPoints()));
     }
+  } else if (!config_.enroll) {
+    // Past the floor the count stops being a target and OK becomes the action,
+    // so the line says that instead of "9 of 12", which reads as unfinished.
+    snprintf(out, outLen, tr(STR_PATTERN_LOCK_READY), static_cast<int>(entry_.points()));
   } else {
     snprintf(out, outLen, tr(STR_PATTERN_LOCK_PROMPT), static_cast<int>(entry_.points()),
              static_cast<int>(entry_.maxPoints()));

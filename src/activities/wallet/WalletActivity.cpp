@@ -388,8 +388,24 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   // Moving the selection is the side pair, which has no hint box on the X4 -- the
   // device-wide convention for a list, and the reason the front pair could be given
   // to codes at all.
-  const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_WALLET_CODE_PREV), tr(STR_WALLET_CODE_NEXT));
+  //
+  // And only where there is a code to walk. The same four labels used to be
+  // drawn on every row, so "Receive documents" and "Pair a phone" promised a
+  // code walk that does nothing there -- "absurd", the maintainer's word off
+  // board A (T-2120). One code: either button opens it, so one box says so and
+  // the other stays empty rather than suggesting a second code.
+  const char* prevLabel = "";
+  const char* nextLabel = "";
+  if (selected_ >= 0 && selected_ < static_cast<int>(stored_)) {
+    const uint16_t codes = entries_[selected_].codeCount;
+    if (codes >= 2) {
+      prevLabel = tr(STR_WALLET_CODE_PREV);
+      nextLabel = tr(STR_WALLET_CODE_NEXT);
+    } else if (codes == 1) {
+      nextLabel = tr(STR_WALLET_CODE_NEXT);
+    }
+  }
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), prevLabel, nextLabel);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(mode);
 }

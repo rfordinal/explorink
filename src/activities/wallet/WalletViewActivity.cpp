@@ -22,6 +22,29 @@ constexpr const char* kLogTag = "WALLETVIEW";
 // enough to be usable in gloves.
 constexpr uint32_t kGreyHoldMs = 700;
 
+// How long the overlay stays over the page. Long enough to read two lines and
+// four boxes standing at a roadside, short enough that a rider showing the page
+// to somebody does not have to wait long for it to clear.
+constexpr uint32_t kOverlayMs = 5000;
+
+// A missing file, as opposed to a damaged or foreign one. Only these mean "this
+// level is not here"; anything else is a real fault and keeps its failure screen.
+bool levelFileMissing(const wallet::Error e) {
+  return e == wallet::Error::NoAsset || e == wallet::Error::NotInManifest;
+}
+
+const char* levelLabel(const wallet::Level level) {
+  switch (level) {
+    case wallet::Level::Fit:
+      return tr(STR_WALLET_LEVEL_FIT);
+    case wallet::Level::Detail:
+      return tr(STR_WALLET_LEVEL_DETAIL);
+    case wallet::Level::OneToOne:
+      return tr(STR_WALLET_LEVEL_FULL);
+  }
+  return "";
+}
+
 }  // namespace
 
 WalletViewActivity::WalletViewActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const int itemIndex,
@@ -46,6 +69,9 @@ void WalletViewActivity::onEnter() {
   usingGrey_ = false;
   lastFrameWasGrey_ = false;
   confirmDownMs_ = 0;
+  for (bool& m : levelMissing_) m = false;
+  overlayWanted_ = true;
+  overlayOnPanel_ = false;
   // A switch flipped while the browse list was up has already been accounted for by
   // the frame below; without this the first loop() would repaint the same window a
   // second time, which is 1.7 s of HALF for nothing.
@@ -80,6 +106,14 @@ void WalletViewActivity::loop() {
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     finish();
+    return;
+  }
+
+  // The overlay has been read; take it off the page. FAST: only the strip changes,
+  // and the window under it is read again from the card (283 ms on the X4).
+  if (overlayOnPanel_ && !mappedInput.wasAnyPressed() && millis() - overlayShownMs_ >= kOverlayMs) {
+    overlayWanted_ = false;
+    showCurrent(HalDisplay::FAST_REFRESH);
     return;
   }
 
@@ -130,12 +164,22 @@ void WalletViewActivity::loop() {
   const int stepAcross =
       usingPageImage_ ? static_cast<int>(spec.windowStepY > 0 ? spec.windowStepY : renderer.getDisplayHeight()) : 1;
 
+  // A press that moves nothing brings the overlay back: it is the moment a rider
+  // is unsure what the buttons do, and silence there is what T-2122 reported.
   if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-    if (stepView(0, +stepAcross)) showCurrent(HalDisplay::FAST_REFRESH);
+    if (stepView(0, +stepAcross)) {
+      showCurrent(HalDisplay::FAST_REFRESH);
+    } else {
+      showOverlayAgain();
+    }
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-    if (stepView(0, -stepAcross)) showCurrent(HalDisplay::FAST_REFRESH);
+    if (stepView(0, -stepAcross)) {
+      showCurrent(HalDisplay::FAST_REFRESH);
+    } else {
+      showOverlayAgain();
+    }
     return;
   }
 
@@ -144,17 +188,31 @@ void WalletViewActivity::loop() {
   const bool idle = verticalAxisIdle();
   if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
     if (idle) {
-      if (stepPage(-1)) showCurrent(HalDisplay::HALF_REFRESH);
+      if (stepPage(-1)) {
+        overlayWanted_ = true;  // a new page: say which one
+        showCurrent(HalDisplay::HALF_REFRESH);
+      } else {
+        showOverlayAgain();
+      }
     } else if (stepView(-stepDown, 0)) {
       showCurrent(HalDisplay::FAST_REFRESH);
+    } else {
+      showOverlayAgain();
     }
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
     if (idle) {
-      if (stepPage(+1)) showCurrent(HalDisplay::HALF_REFRESH);
+      if (stepPage(+1)) {
+        overlayWanted_ = true;  // a new page: say which one
+        showCurrent(HalDisplay::HALF_REFRESH);
+      } else {
+        showOverlayAgain();
+      }
     } else if (stepView(+stepDown, 0)) {
       showCurrent(HalDisplay::FAST_REFRESH);
+    } else {
+      showOverlayAgain();
     }
     return;
   }
@@ -210,15 +268,50 @@ void WalletViewActivity::jumpToLevelDefault() {
 }
 
 void WalletViewActivity::cycleLevel() {
-  level_ = wallet::nextLevel(level_);
   // Not the top-left of the new level: it opens at that level's own focal point
   // (page image) or focal tile (tile grid). Carrying the old position across
   // would land the rider somewhere they never pointed at -- the levels are
   // different sizes, so there is no honest mapping between their coordinates.
-  needsReposition_ = true;
-  // HALF on a level change: the whole image changes, and the previous level is
-  // a different picture, not a shifted one.
-  showCurrent(HalDisplay::HALF_REFRESH);
+  //
+  // A level whose file is missing is skipped rather than shown as a failure: the
+  // phone holds 1:1 back until the rider asks for it (T-2123), so it is the normal
+  // case, not a fault. At most kLevelCount tries, so a page with no level on the
+  // card at all ends on the failure screen instead of spinning.
+  const wallet::Level from = level_;
+  for (uint8_t tries = 0; tries < wallet::kLevelCount; ++tries) {
+    level_ = nextShownLevel();
+    needsReposition_ = true;
+    overlayWanted_ = true;
+    probingLevel_ = true;
+    // HALF on a level change: the whole image changes, and the previous level is
+    // a different picture, not a shifted one.
+    const bool shown = showCurrent(HalDisplay::HALF_REFRESH);
+    probingLevel_ = false;
+    if (shown || !levelFileMissing(error_)) return;  // drawn, or a real fault already on screen
+    LOG_INF(kLogTag, "item %d page %d has no %s file; skipped", itemIndex_, pageIndex_, wallet::levelName(level_));
+    levelMissing_[static_cast<uint8_t>(level_)] = true;
+    if (level_ == from) break;
+  }
+  drawFailure(HalDisplay::HALF_REFRESH);
+}
+
+wallet::Level WalletViewActivity::nextShownLevel() const {
+  wallet::Level next = wallet::nextLevel(level_);
+  for (uint8_t i = 0; i < wallet::kLevelCount && levelMissing_[static_cast<uint8_t>(next)]; ++i) {
+    next = wallet::nextLevel(next);
+  }
+  return next;
+}
+
+void WalletViewActivity::showOverlayAgain() {
+  // Already up: a second identical frame would be a refresh that changes nothing.
+  // Restart its clock instead, so it stays while the rider is still pressing.
+  if (overlayOnPanel_) {
+    overlayShownMs_ = millis();
+    return;
+  }
+  overlayWanted_ = true;
+  showCurrent(HalDisplay::FAST_REFRESH);
 }
 
 // ## The axis note
@@ -282,6 +375,8 @@ bool WalletViewActivity::stepPage(const int delta) {
   // whatever that level's focal point turns out to be.
   level_ = wallet::Level::Fit;
   needsReposition_ = true;
+  // Another page may hold levels this one did not.
+  for (bool& m : levelMissing_) m = false;
   return true;
 }
 
@@ -376,7 +471,7 @@ void WalletViewActivity::logOneBppCost(const uint32_t cardUs, const uint32_t ref
           static_cast<unsigned long>(cardBytes));
 }
 
-void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
+bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   wallet::PageLookup page;
   if (!wallet::Store::lookupPage(itemIndex_, pageIndex_, level_, col_, row_, page, error_)) {
     // Zero the grid so the arrows have nowhere to step: a failed lookup means we
@@ -387,8 +482,7 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
     usingGrey_ = false;
     page_.close();
     greyPage_.close();
-    drawFailure(HalDisplay::HALF_REFRESH);
-    return;
+    return fail();
   }
   // The grid is refreshed on every screen, so the arrows always clamp against
   // the page actually on the panel.
@@ -418,10 +512,14 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   const bool greyWanted = wallet::grey::enabled() || page.wantsGrey;
   if (greyWanted && page.greyPlanes.present) {
     bool fatal = false;
-    if (showGreyPage(page, fatal)) return;
+    if (showGreyPage(page, fatal)) {
+      // Grey never carries the overlay (header), so none is on the panel now.
+      overlayOnPanel_ = false;
+      return true;
+    }
     if (fatal) {
       drawFailure(HalDisplay::HALF_REFRESH);
-      return;
+      return false;
     }
     // A capability answer: this panel cannot nudge, or there was no heap for the
     // 8 KB band. The 1bpp page below is the same document.
@@ -435,8 +533,7 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   if (page.pageImage.present) {
     if (!page_.open(page.pageImage, renderer, error_)) {
       usingPageImage_ = false;
-      drawFailure(HalDisplay::HALF_REFRESH);
-      return;
+      return fail();
     }
     usingPageImage_ = true;
     usingGrey_ = false;
@@ -461,12 +558,14 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
       drawn = page_.readWindow(winNativeX_, winNativeY_, renderer, error_);
       const uint32_t t1 = micros();
       cardUs = t1 - t0;
-      if (drawn) renderer.displayBuffer(bwMode);
+      if (drawn) {
+        drawOverlay();
+        renderer.displayBuffer(bwMode);
+      }
       refreshUs = micros() - t1;
     }
     if (!drawn) {
-      drawFailure(HalDisplay::HALF_REFRESH);
-      return;
+      return fail();
     }
     noteBwFrameOnPanel();
     // The comparison point the grey numbers are read against, measured on the same
@@ -477,7 +576,7 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
     LOG_INF(kLogTag, "item %d page %d %s window %lu,%lu of %ux%u", itemIndex_, pageIndex_, wallet::levelName(level_),
             static_cast<unsigned long>(winNativeX_), static_cast<unsigned long>(winNativeY_),
             static_cast<unsigned>(page_.spec().nativeWidth), static_cast<unsigned>(page_.spec().nativeHeight));
-    return;
+    return true;
   }
 
   // Tile grid.
@@ -490,14 +589,12 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
     // The focal tile is not the tile the lookup above asked for, so the assetId in
     // hand is the wrong one. Re-run for the tile actually wanted.
     if (!wallet::Store::lookupPage(itemIndex_, pageIndex_, level_, col_, row_, page, error_)) {
-      drawFailure(HalDisplay::HALF_REFRESH);
-      return;
+      return fail();
     }
   }
   if (!page.assetFound) {
     error_ = wallet::Error::NotInManifest;
-    drawFailure(HalDisplay::HALF_REFRESH);
-    return;
+    return fail();
   }
 
   wallet::AssetHeader header;
@@ -510,12 +607,14 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
     drawn = wallet::Store::loadAssetIntoFrameBuffer(page.assetId, renderer, header, error_);
     const uint32_t t1 = micros();
     cardUs = t1 - t0;
-    if (drawn) renderer.displayBuffer(bwMode);
+    if (drawn) {
+      drawOverlay();
+      renderer.displayBuffer(bwMode);
+    }
     refreshUs = micros() - t1;
   }
   if (!drawn) {
-    drawFailure(HalDisplay::HALF_REFRESH);
-    return;
+    return fail();
   }
   noteBwFrameOnPanel();
   logOneBppCost(cardUs, refreshUs, header.rawLen);
@@ -529,6 +628,61 @@ void WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   // the UI already uses -- confirmed on real output (docs/wallet-viewer.md,
   // "What the pictures showed"). Nothing acts on the field: the device rotates
   // nothing either way.
+  return true;
+}
+
+bool WalletViewActivity::fail() {
+  // While cycleLevel() probes, a missing file is its business: nothing is drawn,
+  // so the panel keeps the last good frame while the next level is tried.
+  if (probingLevel_ && levelFileMissing(error_)) return false;
+  drawFailure(HalDisplay::HALF_REFRESH);
+  return false;
+}
+
+void WalletViewActivity::drawOverlay() {
+  if (!overlayWanted_) {
+    overlayOnPanel_ = false;
+    return;
+  }
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+
+  // Where the rider is and, when the page's 1:1 is still on the phone, where the
+  // missing level went. One or two lines, on a white band with a rule on top so
+  // it reads as laid over the page rather than as part of it.
+  char where[96];
+  snprintf(where, sizeof(where), tr(STR_WALLET_VIEW_WHERE), pageIndex_ + 1,
+           static_cast<int>(pageCount_ > 0 ? pageCount_ : 1), levelLabel(level_));
+  const bool fullOnPhone = levelMissing_[static_cast<uint8_t>(wallet::Level::OneToOne)];
+  const int lines = fullOnPhone ? 2 : 1;
+  const int bandHeight = metrics.verticalSpacing * 2 + lineHeight * lines;
+  const int bandTop = pageHeight - metrics.buttonHintsHeight - bandHeight;
+  renderer.fillRect(0, bandTop, pageWidth, pageHeight - bandTop, false);
+  renderer.drawLine(0, bandTop, pageWidth - 1, bandTop, true);
+  int y = bandTop + metrics.verticalSpacing;
+  renderer.drawCenteredText(UI_10_FONT_ID, y, where, true, EpdFontFamily::BOLD);
+  if (fullOnPhone) {
+    y += lineHeight;
+    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_WALLET_FULL_ON_PHONE), true);
+  }
+
+  // The hints name what each button does from here, not a generic map: OK names
+  // the level it goes to, and a pair that cannot move says nothing.
+  const bool panAcross = usingPageImage_ ? acrossLimit() > 0 : currentGrid().cols > 1;
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), levelLabel(nextShownLevel()),
+                                            panAcross ? tr(STR_DIR_LEFT) : "", panAcross ? tr(STR_DIR_RIGHT) : "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  if (verticalAxisIdle()) {
+    const int pages = pageCount_ > 0 ? pageCount_ : 1;
+    GUI.drawSideButtonHints(renderer, pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
+                            pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
+  } else {
+    GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  }
+  overlayOnPanel_ = true;
+  overlayShownMs_ = millis();
 }
 
 void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {
@@ -548,7 +702,13 @@ void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {
 
   int y = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing * 2;
   renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, wallet::errorText(error_), true, EpdFontFamily::BOLD);
-  y += lineHeight * 2;
+  y += lineHeight;
+  // A missing file is the one failure the rider can fix, and only from the phone.
+  // Saying so is what turns this from a dead end into an errand (T-2123).
+  if (levelFileMissing(error_)) {
+    renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, tr(STR_WALLET_ASSET_MISSING_SUB), true);
+  }
+  y += lineHeight;
 
   char where[80];
   snprintf(where, sizeof(where), tr(STR_WALLET_PAGE_OF), pageIndex_ + 1,
@@ -562,4 +722,5 @@ void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {
   // every failure screen here is HALF and why this is the right place to forget the
   // grey frame that was on the panel.
   noteBwFrameOnPanel();
+  overlayOnPanel_ = false;
 }
