@@ -151,6 +151,27 @@ inline const char* ingestStatusReason(IngestStatus status) {
   return "bad asset";
 }
 
+// The wrong-panel refusal, with the panel this board is: `wrong panel
+// t5s3,960,540,120,64800` (WalletAsset.h, formatPanelField, for the field).
+//
+// Why the refusal says it: the wallet screen runs no `info` console, so this
+// line is the only place the phone can learn the panel inside the connection
+// that sends documents (T-185). A bare "wrong panel" was a dead end; with the
+// field the phone tells the rider which panel the board is and remembers it.
+//
+// **Still starts with "wrong panel"**, so an app that matches the old reason by
+// prefix keeps working. A board whose renderer answered zero sends the bare
+// reason, which is the old line exactly.
+inline constexpr size_t kWrongPanelReasonBufBytes = sizeof("wrong panel ") + kPanelFieldBufBytes;
+
+inline const char* wrongPanelReason(const PanelGeometry& live, char* out, size_t outLen) {
+  char field[kPanelFieldBufBytes];
+  if (!formatPanelField(live, field, sizeof(field))) return ingestStatusReason(IngestStatus::WrongPanel);
+  const int n = snprintf(out, outLen, "%s %s", ingestStatusReason(IngestStatus::WrongPanel), field);
+  if (n <= 0 || static_cast<size_t>(n) >= outLen) return ingestStatusReason(IngestStatus::WrongPanel);
+  return out;
+}
+
 // Is this header one this board can be handed, and does its geometry hold
 // together? `payloadLen` is what the transfer declared minus the header.
 //

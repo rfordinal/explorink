@@ -22,6 +22,9 @@
 #include "MissingTilesStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+#include "activities/wallet/WalletStore.h"
+#endif
 
 namespace {
 
@@ -171,6 +174,16 @@ void TileSyncActivity::onEnter() {
   // version transfers fine, passes CRC and is then refused on open, so the
   // supplier needs the number before it sends anything (MapTileReader.h).
   consoleState_.setTileFormatVersion(MapTileReader::kFormatVersion);
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // `INFO panel=`: the phone builds wallet assets for this panel at import
+  // (T-185). Read off the live renderer, the same geometry every asset is
+  // checked against (wallet::livePanel). No wallet in the build, no line.
+  {
+    static_assert(MapConsoleState::kPanelFieldBytes >= wallet::kPanelFieldBufBytes, "panel field would be cut");
+    char panel[wallet::kPanelFieldBufBytes];
+    if (wallet::formatPanelField(wallet::livePanel(renderer), panel, sizeof(panel))) consoleState_.setPanelField(panel);
+  }
+#endif
   // Same grammar as the map screen: rebuild the active set from the card, then
   // point `pin set`/`pin del`/`pin list`/`pin log` at it. Alongside the other
   // setters above, not inside the `rowCount_ == 0` branch below -- pin

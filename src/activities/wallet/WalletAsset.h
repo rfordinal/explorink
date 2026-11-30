@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "GrayShade.h"
@@ -429,6 +430,60 @@ struct PanelGeometry {
 // device never uses these -- it reads the live renderer.
 inline constexpr PanelGeometry kPanelX4 = {800, 480, 100, 48000};
 inline constexpr PanelGeometry kPanelX3 = {792, 528, 99, 52272};
+// LilyGo T5 S3 Pro. The same numbers as PANELS["t5s3"] in tools/walletgen.py;
+// its framebuffer is 64,800 B and CMD:SCREENSHOT returns exactly that.
+inline constexpr PanelGeometry kPanelT5S3 = {960, 540, 120, 64800};
+
+// The panel as one wire field: `name,width,height,rowBytes,assetBytes`.
+//
+// Two lines carry it and must stay one format, so one parser on the phone
+// reads both (T-185): `INFO panel=<field>` from the map and tile sync
+// consoles, and `ERR wrong panel <field>` from a refused wallet asset. The
+// second one is the only answer the phone gets inside the wallet connection,
+// because the wallet screen runs no `info` console (docs/sync-channel.md,
+// "Where the channel lives").
+//
+// **The numbers are the answer; the name is a label.** The phone builds from
+// the four numbers when it does not know the name, so a board whose geometry
+// matches none of the rows below still answers usefully, as `other`. The name
+// is looked up from the exact numbers and never from a model or a firmware
+// version, both of which travel between boards by merge.
+//
+// Nothing else may join this field. It goes out on a channel anyone in radio
+// range can read (the refusal is sealed only inside a paired session, the
+// `info` reply is not sealed at all). Panel geometry is what a screenshot
+// already shows; a board name, a document title or a count is not
+// (CLAUDE.md in the parent repo, "Security").
+inline const char* panelName(const PanelGeometry& p) {
+  auto same = [&p](const PanelGeometry& k) {
+    return p.width == k.width && p.height == k.height && p.rowBytes == k.rowBytes && p.bufferBytes == k.bufferBytes;
+  };
+  if (same(kPanelX4)) return "x4";
+  if (same(kPanelX3)) return "x3";
+  if (same(kPanelT5S3)) return "t5s3";
+  return "other";
+}
+
+// Longest field: "other,65535,65535,65535,4294967295", 34 chars plus the NUL.
+// The host test formats exactly that; it caught a first count of 30 here.
+inline constexpr size_t kPanelFieldBufBytes = 40;
+
+// False when the renderer answered zero for anything: a field of zeros would
+// read as a real panel to a phone that trusts the numbers, and "has not said"
+// (no field at all) is the honest answer then.
+inline bool formatPanelField(const PanelGeometry& p, char* out, size_t outLen) {
+  if (outLen == 0) return false;
+  out[0] = '\0';
+  if (p.width == 0 || p.height == 0 || p.rowBytes == 0 || p.bufferBytes == 0) return false;
+  const int n = snprintf(out, outLen, "%s,%u,%u,%u,%lu", panelName(p), static_cast<unsigned>(p.width),
+                         static_cast<unsigned>(p.height), static_cast<unsigned>(p.rowBytes),
+                         static_cast<unsigned long>(p.bufferBytes));
+  if (n <= 0 || static_cast<size_t>(n) >= outLen) {
+    out[0] = '\0';
+    return false;
+  }
+  return true;
+}
 
 // What the manifest's "panel" object declares. One asset set per wallet, and the
 // wallet says which panel it was built for.
