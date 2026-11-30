@@ -26,7 +26,7 @@ namespace {
 constexpr const char* kLogTag = "WALLET";
 // Title on one line, page count under it -- a document name and its length do
 // not fit side by side at 480 px in gloves (RouteSelectActivity.cpp).
-constexpr int kRowGap = 8;
+constexpr int kRowGap = 16;
 
 }  // namespace
 
@@ -506,11 +506,13 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
   const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
   // The phone rows are settings, not papers: a rule above the first one says so.
   if (index == static_cast<int>(stored_) && stored_ > 0) {
-    renderer.drawLine(lx, y - kRowGap / 2 - 2, lx + lw - 1, y - kRowGap / 2 - 2, true);
+    renderer.drawLine(lx, y - kRowGap / 2, lx + lw - 1, y - kRowGap / 2, true);
   }
   const bool highlighted = index == selected_;
   if (highlighted) {
-    renderer.fillRect(lx, y - 2, lw, rowHeight - kRowGap + 4, true);
+    // Four pixels of the gap above and below, so the rule between the papers and the
+    // phone rows (at the gap's middle) never touches a highlight.
+    renderer.fillRect(lx, y - 4, lw, rowHeight - kRowGap + 8, true);
   }
   const bool ink = !highlighted;
 

@@ -732,8 +732,8 @@ void PatternLockActivity::writeStatusLine(char* out, const size_t outLen) {
       // replaced was true before and after every press, so it told a rider at 6
       // nothing (T-2121). The floor is public -- it is in the setup screen's own
       // "8 to 12 points" -- so naming it costs nothing.
-      snprintf(out, outLen, tr(STR_PATTERN_LOCK_NEED), static_cast<int>(entry_.points()),
-               static_cast<int>(entry_.minPoints()));
+      snprintf(out, outLen, entry_.points() == 1 ? tr(STR_PATTERN_LOCK_NEED_ONE) : tr(STR_PATTERN_LOCK_NEED),
+               static_cast<int>(entry_.points()), static_cast<int>(entry_.minPoints()));
     }
   } else if (!config_.enroll) {
     // Past the floor the count stops being a target and OK becomes the action,

@@ -762,6 +762,8 @@ STR_PATTERN_LOCK_AT_START: "Start at the ringed dot"
 STR_PATTERN_LOCK_TOO_SHORT: "Too short: %d of %d minimum"
 STR_PATTERN_LOCK_READY: "%d points. Press OK to try"
 STR_PATTERN_LOCK_NEED: "%d points, need %d or more"
+# The same line at the first point. Both arguments are kept so one call fits both.
+STR_PATTERN_LOCK_NEED_ONE: "%d point, need %d or more"
 STR_PATTERN_UNDO: "Undo"
 STR_PATTERN_LOCK_WRONG: "Wrong pattern. Start again"
 STR_PATTERN_LOCK_LOCKED_OUT: "Too many wrong patterns"
