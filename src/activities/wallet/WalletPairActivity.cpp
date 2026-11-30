@@ -60,25 +60,42 @@ void WalletPairActivity::loop() {
     return;
   }
 
+  if (forgetArmed_) {
+    // Its own question, with its own two answers: OK forgets, BACK keeps. It used
+    // to be a second press of a box that sat next to "New code", armed until
+    // something else happened (wallet UX review, 2026-11-30).
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      forgetArmed_ = false;
+      if (!link_->forgetAllPhones()) LOG_ERR(kLogTag, "forget not stored");
+      issue();
+      renderScreen(HalDisplay::HALF_REFRESH);
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      forgetArmed_ = false;
+      issue();
+      renderScreen(HalDisplay::HALF_REFRESH);
+    }
+    return;
+  }
+
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     finish();
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    forgetArmed_ = false;
     issue();
     renderScreen(HalDisplay::HALF_REFRESH);
     return;
   }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Left) && link_ != nullptr && link_->pairedCount() > 0) {
-    if (!forgetArmed_) {
-      forgetArmed_ = true;
-      renderScreen(HalDisplay::FAST_REFRESH);
-      return;
-    }
-    forgetArmed_ = false;
-    if (!link_->forgetAllPhones()) LOG_ERR(kLogTag, "forget not stored");
-    issue();
+  // RIGHT, the box furthest from "New code": forgetting every phone is the one
+  // destructive act here and it does not sit beside the routine one.
+  if (mappedInput.wasReleased(MappedInputManager::Button::Right) && link_ != nullptr && link_->pairedCount() > 0) {
+    forgetArmed_ = true;
+    // The live code comes off the panel with the question: a secret nobody is
+    // using must not stay readable while the rider decides something else.
+    link_->killCode();
+    showingCode_ = false;
     renderScreen(HalDisplay::HALF_REFRESH);
     return;
   }
@@ -122,10 +139,25 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   shownLanded_ = link_ != nullptr ? link_->pairingsLanded() : 0;
   shownInProgress_ = link_ != nullptr && link_->pairingInProgress();
   char qr[syncchannel::kQrTextLen + 1];
+  if (forgetArmed_) {
+    snprintf(line, sizeof(line), tr(STR_SYNC_FORGET_CONFIRM), static_cast<int>(paired));
+    renderer.drawCenteredText(UI_12_FONT_ID, y, line, true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(UI_12_FONT_ID) + metrics.verticalSpacing;
+    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_FORGET_SUB), true);
+    const auto confirm = mappedInput.mapLabels(tr(STR_SYNC_KEEP), tr(STR_SYNC_FORGET), "", "");
+    GUI.drawButtonHints(renderer, confirm.btn1, confirm.btn2, confirm.btn3, confirm.btn4);
+    renderer.displayBuffer(mode);
+    return;
+  }
   if (link_ == nullptr) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_FAILED), true, EpdFontFamily::BOLD);
   } else if (showingCode_ && link_->qrText(millis(), qr, sizeof(qr))) {
-    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_SCAN), true, EpdFontFamily::BOLD);
+    // Where to go on the phone, in the app's own words ("Send to device", "Pair:
+    // scan code", app strings.xml). The screen used to say "Scan with the
+    // ExplorInk app" and leave the finding to the rider.
+    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_STEP1), true, EpdFontFamily::BOLD);
+    y += lineHeight;
+    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_STEP2), true, EpdFontFamily::BOLD);
     y += lineHeight + metrics.verticalSpacing;
     // Version and level from the payload's real size (SyncChannel.h,
     // qrVersionForAlphanumericM): 107 characters is version 5 at level M, 37x37
@@ -153,9 +185,8 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     // success first, and the rider needs to hear that before the limit. The
     // count goes in the same sentence, so the line under the header and this one
     // cannot be read as two different stories (T-2119).
-    snprintf(line, sizeof(line), tr(STR_SYNC_PAIR_DONE), static_cast<int>(paired));
-    renderer.drawCenteredText(UI_10_FONT_ID, y, line, true, EpdFontFamily::BOLD);
-    y += lineHeight + metrics.verticalSpacing;
+    renderer.drawCenteredText(UI_12_FONT_ID, y, tr(STR_SYNC_PAIR_DONE), true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(UI_12_FONT_ID) + metrics.verticalSpacing;
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_DONE_SUB), true);
   } else if (link_->pairingInProgress()) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_CHECKING), true, EpdFontFamily::BOLD);
@@ -165,15 +196,9 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_EXPIRED), true, EpdFontFamily::BOLD);
   }
 
-  if (forgetArmed_) {
-    snprintf(line, sizeof(line), tr(STR_SYNC_FORGET_CONFIRM), static_cast<int>(paired));
-    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight - metrics.buttonHintsHeight - lineHeight * 2, line, true,
-                              EpdFontFamily::BOLD);
-  }
-
   const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), justPaired ? tr(STR_SYNC_PAIR_ANOTHER) : tr(STR_SYNC_NEW_CODE),
-                            paired > 0 ? tr(STR_SYNC_FORGET) : "", "");
+      mappedInput.mapLabels(tr(STR_BACK), justPaired ? tr(STR_SYNC_PAIR_ANOTHER) : tr(STR_SYNC_NEW_CODE), "",
+                            paired > 0 ? tr(STR_SYNC_FORGET) : "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(mode);
 }

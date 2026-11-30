@@ -58,7 +58,8 @@ class WalletCodeActivity final : public Activity {
   // Draws the symbology label, and the unverified marker when there is one, into
   // the bottom margin. False when the band that would hold it is not blank -- see
   // the placement note in the .cpp.
-  bool drawLabel();
+  // `reserveBottom` lifts the label above the hint boxes when they are drawn.
+  bool drawLabel(int reserveBottom);
 
   const int itemIndex_;
   char title_[wallet::kTitleBufBytes] = {0};

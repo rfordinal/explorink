@@ -10,9 +10,11 @@
 
 #include "MappedInputManager.h"
 #include "WalletCryptoDevice.h"
+#include "WalletTitle.h"
 #include "activities/ActivityManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/ContentTap.h"
 
 namespace {
 
@@ -23,27 +25,10 @@ constexpr const char* kLogTag = "WALLETVIEW";
 // enough to be usable in gloves.
 constexpr uint32_t kGreyHoldMs = 700;
 
-// How long the overlay stays over the page. Long enough to read two lines and
-// four boxes standing at a roadside, short enough that a rider showing the page
-// to somebody does not have to wait long for it to clear.
-constexpr uint32_t kOverlayMs = 5000;
-
 // A missing file, as opposed to a damaged or foreign one. Only these mean "this
 // level is not here"; anything else is a real fault and keeps its failure screen.
 bool levelFileMissing(const wallet::Error e) {
   return e == wallet::Error::NoAsset || e == wallet::Error::NotInManifest;
-}
-
-const char* levelLabel(const wallet::Level level) {
-  switch (level) {
-    case wallet::Level::Fit:
-      return tr(STR_WALLET_LEVEL_FIT);
-    case wallet::Level::Detail:
-      return tr(STR_WALLET_LEVEL_DETAIL);
-    case wallet::Level::OneToOne:
-      return tr(STR_WALLET_LEVEL_FULL);
-  }
-  return "";
 }
 
 }  // namespace
@@ -110,14 +95,6 @@ void WalletViewActivity::loop() {
     return;
   }
 
-  // The overlay has been read; take it off the page. FAST: only the strip changes,
-  // and the window under it is read again from the card (283 ms on the X4).
-  if (overlayOnPanel_ && !mappedInput.wasAnyPressed() && millis() - overlayShownMs_ >= kOverlayMs) {
-    overlayWanted_ = false;
-    showCurrent(HalDisplay::FAST_REFRESH);
-    return;
-  }
-
   // A host flipped the grey switch (CMD:WALLETGREY) while this document was on the
   // panel. Repaint it rather than making somebody leave the screen and come back:
   // the whole value of the A/B is seeing the same window both ways.
@@ -165,74 +142,111 @@ void WalletViewActivity::loop() {
   const int stepAcross =
       usingPageImage_ ? static_cast<int>(spec.windowStepY > 0 ? spec.windowStepY : renderer.getDisplayHeight()) : 1;
 
-  // A press that moves nothing brings the overlay back: it is the moment a rider
-  // is unsure what the buttons do, and silence there is what T-2122 reported.
   if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-    if (stepView(0, +stepAcross)) {
-      showCurrent(HalDisplay::FAST_REFRESH);
-    } else {
-      showOverlayAgain();
-    }
+    moveAcross(+stepAcross);
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-    if (stepView(0, -stepAcross)) {
-      showCurrent(HalDisplay::FAST_REFRESH);
+    // Where nothing can move across -- FIT, always -- the right-hand box is
+    // "Hide", so the same key takes the controls off the page and puts them back.
+    if (acrossLimitOfView() == 0) {
+      toggleChrome();
     } else {
-      showOverlayAgain();
+      moveAcross(-stepAcross);
     }
     return;
   }
-
-  // The overloaded pair. Where the view cannot move vertically at all -- always
-  // the case at FIT -- the side buttons turn the page instead.
-  const bool idle = verticalAxisIdle();
   if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
-    if (idle) {
-      if (stepPage(-1)) {
-        overlayWanted_ = true;  // a new page: say which one
-        showCurrent(HalDisplay::HALF_REFRESH);
-      } else {
-        showOverlayAgain();
-      }
-    } else if (stepView(-stepDown, 0)) {
-      showCurrent(HalDisplay::FAST_REFRESH);
-    } else {
-      showOverlayAgain();
-    }
+    moveDown(-1, stepDown);
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
-    if (idle) {
-      if (stepPage(+1)) {
-        overlayWanted_ = true;  // a new page: say which one
-        showCurrent(HalDisplay::HALF_REFRESH);
-      } else {
-        showOverlayAgain();
-      }
-    } else if (stepView(+stepDown, 0)) {
-      showCurrent(HalDisplay::FAST_REFRESH);
+    moveDown(+1, stepDown);
+    return;
+  }
+
+  // A tap on the page itself. On the T5 S3 Pro only Back and OK are keys; every
+  // other action was an 80x40 or 30 px box (the wallet UX review, 2026-11-30), so
+  // the page answers by zone: its outer columns and rows step, its middle shows or
+  // hides the controls. The boxes, when shown, are the labelled copy of the same
+  // actions, and a tap inside their bands is the theme's (contenttap).
+  int tapX = 0;
+  int tapY = 0;
+  if (contenttap::wasTapped(mappedInput, renderer, tapX, tapY)) {
+    onPageTap(tapX, tapY, stepDown, stepAcross);
+    return;
+  }
+}
+
+void WalletViewActivity::moveAcross(const int across) {
+  if (stepView(0, across)) {
+    // Panning is the rider using the controls, so the page gets the whole panel.
+    overlayWanted_ = false;
+    showCurrent(HalDisplay::FAST_REFRESH);
+  } else {
+    showOverlayAgain();  // against an edge: show what the keys do from here
+  }
+}
+
+void WalletViewActivity::moveDown(const int dir, const int stepDown) {
+  if (verticalAxisIdle()) {
+    if (stepPage(dir)) {
+      overlayWanted_ = true;  // a new page: say which one
+      showCurrent(HalDisplay::HALF_REFRESH);
     } else {
       showOverlayAgain();
     }
     return;
   }
-
-  // A tap anywhere on the page brings the strip back -- what a phone's photo
-  // viewer does. On a touch board the hint boxes are the controls, and once the
-  // strip has faded they are invisible: board A (T5 S3 Pro, BOOT and one user
-  // button, everything else touch) left the maintainer looking at a photo with no
-  // way to tell what to touch, 2026-11-30. Read off the HAL rather than through
-  // wasScreenTapped(), which answers only in TOUCH_ANYWHERE and board A runs
-  // TOUCH_BUTTONS_ONLY. Checked last: a tap on a box has already become a button
-  // above and returned.
-  float tapX = 0.0f;
-  float tapY = 0.0f;
-  if (gpio.wasTouchTap(tapX, tapY)) {
-    LOG_INF(kLogTag, "tap on the page: overlay back");
+  if (stepView(dir * stepDown, 0)) {
+    overlayWanted_ = false;
+    showCurrent(HalDisplay::FAST_REFRESH);
+  } else {
     showOverlayAgain();
+  }
+}
+
+void WalletViewActivity::toggleChrome() {
+  // Hiding is the moment a grey page turns grey: it is drawn only without the
+  // strip (showCurrent), so the 2.6 s grey frame happens when the rider asks for
+  // the clean page and never on a timer while somebody else holds the device.
+  overlayWanted_ = !overlayOnPanel_;
+  showCurrent(HalDisplay::FAST_REFRESH);
+}
+
+void WalletViewActivity::onPageTap(const int x, const int y, const int stepDown, const int stepAcross) {
+  const int w = renderer.getScreenWidth();
+  const int h = renderer.getScreenHeight();
+  const bool zoomed = acrossLimitOfView() > 0 || !verticalAxisIdle();
+  if (!zoomed) {
+    // FIT: thirds. Outer thirds turn the page, the middle shows or hides.
+    if (pageCount_ > 1 && x < w / 3) {
+      moveDown(-1, stepDown);
+    } else if (pageCount_ > 1 && x >= w - w / 3) {
+      moveDown(+1, stepDown);
+    } else {
+      toggleChrome();
+    }
     return;
   }
+  // Zoomed: a quarter at each side pans across, a fifth at top and bottom pans
+  // down the page, the middle shows or hides.
+  if (x < w / 4) {
+    moveAcross(+stepAcross);
+  } else if (x >= w - w / 4) {
+    moveAcross(-stepAcross);
+  } else if (y < h / 5) {
+    moveDown(-1, stepDown);
+  } else if (y >= h - h / 5) {
+    moveDown(+1, stepDown);
+  } else {
+    toggleChrome();
+  }
+}
+
+uint32_t WalletViewActivity::acrossLimitOfView() const {
+  if (usingPageImage_) return acrossLimit();
+  return currentGrid().cols > 1 ? 1 : 0;
 }
 
 const wallet::PageImageSpec& WalletViewActivity::activeSpec() const {
@@ -322,11 +336,7 @@ wallet::Level WalletViewActivity::nextShownLevel() const {
 
 void WalletViewActivity::showOverlayAgain() {
   // Already up: a second identical frame would be a refresh that changes nothing.
-  // Restart its clock instead, so it stays while the rider is still pressing.
-  if (overlayOnPanel_) {
-    overlayShownMs_ = millis();
-    return;
-  }
+  if (overlayOnPanel_) return;
   overlayWanted_ = true;
   showCurrent(HalDisplay::FAST_REFRESH);
 }
@@ -681,6 +691,9 @@ bool WalletViewActivity::fail() {
 
 void WalletViewActivity::drawOverlay() {
   if (!overlayWanted_) {
+    // Taking the boxes off the glass takes them off the input too: a tap where
+    // "Right" used to be must reach the page's zones, not pan blind.
+    GUI.forgetHintTargets();
     overlayOnPanel_ = false;
     return;
   }
@@ -688,41 +701,106 @@ void WalletViewActivity::drawOverlay() {
   const int pageWidth = renderer.getScreenWidth();
   const int pageHeight = renderer.getScreenHeight();
   const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+  const int pages = pageCount_ > 0 ? pageCount_ : 1;
 
-  // Where the rider is and, when the page's 1:1 is still on the phone, where the
-  // missing level went. One or two lines, on a white band with a rule on top so
-  // it reads as laid over the page rather than as part of it.
-  char where[96];
-  snprintf(where, sizeof(where), tr(STR_WALLET_VIEW_WHERE), pageIndex_ + 1,
-           static_cast<int>(pageCount_ > 0 ? pageCount_ : 1), levelLabel(level_));
-  const bool fullOnPhone = levelMissing_[static_cast<uint8_t>(wallet::Level::OneToOne)];
-  const int lines = fullOnPhone ? 2 : 1;
-  const int bandHeight = metrics.verticalSpacing * 2 + lineHeight * lines;
+  // Levels the rider can actually reach on this page, for "Zoom 2/3".
+  int levels = 0;
+  int levelNo = 1;
+  for (uint8_t i = 0; i < wallet::kLevelCount; ++i) {
+    if (levelMissing_[i]) continue;
+    ++levels;
+    if (i < static_cast<uint8_t>(level_)) ++levelNo;
+  }
+  if (levels < 1) levels = 1;
+
+  // What the band names: the document at FIT, the zoom when zoomed. Never a level
+  // word ("Detail", "1:1"): the review read those as jargon, and the box under a
+  // band that said "Fit" read "Detail", which looked like a contradiction.
+  char line[96];
+  if (level_ == wallet::Level::Fit) {
+    char title[wallet::kTitleBufBytes];
+    wallet::displayTitle(title_[0] != '\0' ? title_ : tr(STR_WALLET_UNTITLED), tr(STR_WALLET_PHOTO_TITLE), title,
+                         sizeof(title));
+    if (pages > 1) {
+      snprintf(line, sizeof(line), tr(STR_WALLET_VIEW_PAGE), title, pageIndex_ + 1, pages);
+    } else {
+      snprintf(line, sizeof(line), "%s", title);
+    }
+  } else if (pages > 1) {
+    snprintf(line, sizeof(line), tr(STR_WALLET_VIEW_ZOOM_PAGE), levelNo, levels, pageIndex_ + 1, pages);
+  } else {
+    snprintf(line, sizeof(line), tr(STR_WALLET_VIEW_ZOOM), levelNo, levels);
+  }
+
+  // Zoomed into a page image: a small outline of the page with the visible window
+  // filled, so the rider sees where on the paper they are. Drawn in the same frame,
+  // so it costs no refresh of its own.
+  constexpr int kMapH = 48;
+  const bool showMap = level_ != wallet::Level::Fit && usingPageImage_;
+  const int bandHeight = metrics.verticalSpacing * 2 + (showMap ? kMapH : lineHeight);
   const int bandTop = pageHeight - metrics.buttonHintsHeight - bandHeight;
   renderer.fillRect(0, bandTop, pageWidth, pageHeight - bandTop, false);
   renderer.drawLine(0, bandTop, pageWidth - 1, bandTop, true);
-  int y = bandTop + metrics.verticalSpacing;
-  renderer.drawCenteredText(UI_10_FONT_ID, y, where, true, EpdFontFamily::BOLD);
-  if (fullOnPhone) {
-    y += lineHeight;
-    renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_WALLET_FULL_ON_PHONE), true);
-  }
 
-  // The hints name what each button does from here, not a generic map: OK names
-  // the level it goes to, and a pair that cannot move says nothing.
-  const bool panAcross = usingPageImage_ ? acrossLimit() > 0 : currentGrid().cols > 1;
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), levelLabel(nextShownLevel()),
-                                            panAcross ? tr(STR_DIR_LEFT) : "", panAcross ? tr(STR_DIR_RIGHT) : "");
+  if (showMap) {
+    const wallet::PageImageSpec& spec = activeSpec();
+    const uint32_t docDown = spec.nativeWidth > 0 ? spec.nativeWidth : 1;  // native x runs down the page
+    const uint32_t docAcross = spec.nativeHeight > 0 ? spec.nativeHeight : 1;
+    int mapW = static_cast<int>(kMapH * docAcross / docDown);
+    if (mapW < 12) mapW = 12;
+    if (mapW > kMapH * 2) mapW = kMapH * 2;
+    const int mapX = pageWidth - metrics.contentSidePadding - mapW;
+    const int mapY = bandTop + metrics.verticalSpacing;
+    renderer.drawRect(mapX, mapY, mapW, kMapH, true);
+    // Native y runs across the page inverted (the axis note), so the window's
+    // left edge in page terms is the across travel still to its left.
+    const uint32_t viewDown = renderer.getDisplayWidth();
+    const uint32_t viewAcross = renderer.getDisplayHeight();
+    const uint32_t leftAcross = acrossLimit() >= winNativeY_ ? acrossLimit() - winNativeY_ : 0;
+    const int wx = mapX + static_cast<int>(static_cast<uint64_t>(mapW) * leftAcross / docAcross);
+    const int wy = mapY + static_cast<int>(static_cast<uint64_t>(kMapH) * winNativeX_ / docDown);
+    int ww = static_cast<int>(static_cast<uint64_t>(mapW) * viewAcross / docAcross);
+    int wh = static_cast<int>(static_cast<uint64_t>(kMapH) * viewDown / docDown);
+    if (ww < 3) ww = 3;
+    if (wh < 3) wh = 3;
+    if (wx + ww > mapX + mapW) ww = mapX + mapW - wx;
+    if (wy + wh > mapY + kMapH) wh = mapY + kMapH - wy;
+    renderer.fillRect(wx, wy, ww, wh, true);
+  }
+  // A long title is cut with "..." rather than run under the edge: the band is one
+  // line on a 480 px panel.
+  const int maxW = pageWidth - metrics.contentSidePadding * 2;
+  size_t len = strlen(line);
+  while (len > 4 && renderer.getTextWidth(UI_10_FONT_ID, line, EpdFontFamily::BOLD) > maxW) {
+    len -= 1;
+    line[len - 3] = '.';
+    line[len - 2] = '.';
+    line[len - 1] = '.';
+    line[len] = '\0';
+  }
+  const int textY = bandTop + (bandHeight - lineHeight) / 2;
+  const int textW = renderer.getTextWidth(UI_10_FONT_ID, line, EpdFontFamily::BOLD);
+  const int textX = showMap ? metrics.contentSidePadding : (pageWidth - textW) / 2;
+  renderer.drawText(UI_10_FONT_ID, textX, textY, line, true, EpdFontFamily::BOLD);
+
+  // OK names where it goes: "Zoom +" while there is a deeper level, "Fit" from the
+  // deepest. The right-hand pair pans where the view can move across, and where it
+  // cannot, the right box is "Hide": the same key that puts the controls back.
+  const wallet::Level next = nextShownLevel();
+  const char* okLabel = next == wallet::Level::Fit ? tr(STR_WALLET_LEVEL_FIT) : tr(STR_WALLET_ZOOM_IN);
+  const bool panAcross = acrossLimitOfView() > 0;
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), okLabel, panAcross ? tr(STR_DIR_LEFT) : "",
+                                            panAcross ? tr(STR_DIR_RIGHT) : tr(STR_WALLET_HIDE));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (verticalAxisIdle()) {
-    const int pages = pageCount_ > 0 ? pageCount_ : 1;
-    GUI.drawSideButtonHints(renderer, pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
-                            pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
+    // At FIT the side pair turns pages, so it is labelled only when there is a page
+    // to turn to -- a one-page document gets no side boxes at all.
+    GUI.drawSideButtonHints(renderer, pages > 1 && pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
+                            pages > 1 && pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
   } else {
     GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   }
   overlayOnPanel_ = true;
-  overlayShownMs_ = millis();
 }
 
 void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {

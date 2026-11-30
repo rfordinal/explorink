@@ -10,6 +10,7 @@
 #include "TouchPolicy.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/ContentTap.h"
 
 namespace {
 
@@ -165,20 +166,26 @@ bool PatternLockActivity::handleTouch() {
   // nothing: layout() reaches UITheme::getMetrics(), which mutates a shared cache,
   // and running that from the main task on every loop iteration widens a window
   // the render task is also in.
+  // contenttap, not wasScreenTapped(): the T5 S3 Pro runs TOUCH_BUTTONS_ONLY, where
+  // wasScreenTapped() answers nothing, so a tap on a cell did nothing and every
+  // step hung on a 30 px side box (wallet UX review, 2026-11-30). In that mode the
+  // theme's boxes are buttons already, and contenttap leaves their bands alone.
   int x = 0;
   int y = 0;
-  if (!mappedInput.wasScreenTapped(x, y)) return false;
+  if (!contenttap::wasTapped(mappedInput, renderer, x, y)) return false;
 
   const Layout l = layout();
-  if (!l.ownTouch) return false;
-
-  if (inside(x, y, l.backLeft, l.boxTop, l.boxWidth, l.boxHeight)) {
-    onBack();
-    return true;
-  }
-  if (lockedOut_) return true;  // the tap landed on the screen and means nothing here
-  if (inside(x, y, l.okLeft, l.boxTop, l.boxWidth, l.boxHeight)) {
-    onConfirm();
+  if (l.ownTouch) {
+    if (inside(x, y, l.backLeft, l.boxTop, l.boxWidth, l.boxHeight)) {
+      onBack();
+      return true;
+    }
+    if (lockedOut_) return true;  // the tap landed on the screen and means nothing here
+    if (inside(x, y, l.okLeft, l.boxTop, l.boxWidth, l.boxHeight)) {
+      onConfirm();
+      return true;
+    }
+  } else if (lockedOut_) {
     return true;
   }
 
@@ -641,7 +648,8 @@ void PatternLockActivity::draw(const HalDisplay::RefreshMode mode) {
     renderer.drawRoundedRect(l.backLeft, l.boxTop, l.boxWidth, l.boxHeight, 2, l.boxHeight / 4, true);
     renderer.drawRoundedRect(l.okLeft, l.boxTop, l.boxWidth, l.boxHeight, 2, l.boxHeight / 4, true);
     const int textY = l.boxTop + (l.boxHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
-    const char* backLabel = tr(STR_BACK);
+    const char* backLabel =
+        phase_ != Phase::PickStart && entry_.points() > 1 && !lockedOut_ ? tr(STR_PATTERN_UNDO) : tr(STR_BACK);
     const char* okLabel = tr(STR_OK_BUTTON);
     renderer.drawText(UI_10_FONT_ID, l.backLeft + (l.boxWidth - renderer.getTextWidth(UI_10_FONT_ID, backLabel)) / 2,
                       textY, backLabel);
@@ -651,7 +659,12 @@ void PatternLockActivity::draw(const HalDisplay::RefreshMode mode) {
     // UP/DOWN are the side buttons and they are fixed there, so they get labels --
     // the two directions a rider cannot find by looking at the bottom band.
     GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_OK_BUTTON), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+    // BACK undoes a step while there is one to undo, and only leaves from the
+    // first point. "« Back" said "leave" on every frame, so a rider who mis-stepped
+    // did not know the key that fixes it (wallet UX review, 2026-11-30).
+    const bool undo = phase_ != Phase::PickStart && entry_.points() > 1 && !lockedOut_;
+    const auto labels = mappedInput.mapLabels(undo ? tr(STR_PATTERN_UNDO) : tr(STR_BACK), tr(STR_OK_BUTTON),
+                                              tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
   renderer.displayBuffer(mode);
@@ -662,12 +675,18 @@ void PatternLockActivity::drawMeter(const Layout& l) {
   const int segInset = l.meterHeight / kMeterInsetDiv;
   const int innerLeft = l.meterLeft + kMeterBorder + segInset / 2;
   const int innerWidth = l.meterWidth - (kMeterBorder + segInset / 2) * 2;
-  for (size_t i = 0; i < entry_.maxPoints(); ++i) {
-    const int x0 = innerLeft + static_cast<int>(i) * innerWidth / static_cast<int>(entry_.maxPoints());
-    const int x1 = innerLeft + static_cast<int>(i + 1) * innerWidth / static_cast<int>(entry_.maxPoints());
+  // The gate's meter counts to the floor, not to the cap: twelve slots under
+  // "1 of 8 points" read as two different targets (wallet UX review, 2026-11-30),
+  // and the cap is the one number the gate never states. Past the floor it grows
+  // a slot per point. Enrolment keeps the whole range, which it states.
+  size_t slots = entry_.maxPoints();
+  if (!config_.enroll) slots = entry_.points() > entry_.minPoints() ? entry_.points() : entry_.minPoints();
+  for (size_t i = 0; i < slots; ++i) {
+    const int x0 = innerLeft + static_cast<int>(i) * innerWidth / static_cast<int>(slots);
+    const int x1 = innerLeft + static_cast<int>(i + 1) * innerWidth / static_cast<int>(slots);
     if (i < entry_.points()) {
       renderer.fillRect(x0, l.meterTop + segInset, x1 - x0 - kMeterBorder, l.meterHeight - segInset * 2, true);
-    } else if (i + 1 < entry_.maxPoints()) {
+    } else if (i + 1 < slots) {
       // A hairline between the slots still to come, so the scale is readable when
       // it is nearly empty. No tick after the last one: that is the border.
       renderer.drawLine(x1, l.meterTop + segInset, x1, l.meterTop + l.meterHeight - segInset, true);
@@ -713,7 +732,7 @@ void PatternLockActivity::writeStatusLine(char* out, const size_t outLen) {
       // replaced was true before and after every press, so it told a rider at 6
       // nothing (T-2121). The floor is public -- it is in the setup screen's own
       // "8 to 12 points" -- so naming it costs nothing.
-      snprintf(out, outLen, tr(STR_PATTERN_LOCK_PROMPT), static_cast<int>(entry_.points()),
+      snprintf(out, outLen, tr(STR_PATTERN_LOCK_NEED), static_cast<int>(entry_.points()),
                static_cast<int>(entry_.minPoints()));
     }
   } else if (!config_.enroll) {

@@ -24,7 +24,7 @@ class WalletSyncLink;
 // ## Buttons
 //
 //   CONFIRM   a new code (always a new secret -- a code is never shown twice)
-//   LEFT      forget every paired phone; a second press confirms
+//   RIGHT     forget every paired phone: asks first, OK forgets, BACK keeps
 //   BACK      back to the wallet list; the code dies with the screen
 class WalletPairActivity final : public Activity {
  public:

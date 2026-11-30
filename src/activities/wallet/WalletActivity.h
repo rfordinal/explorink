@@ -53,6 +53,8 @@ class WalletActivity final : public Activity {
   void drawRow(int index, int y, int rowHeight);
   void listRect(int& x, int& y, int& w, int& h) const;
   int visibleRowCount() const;
+  // One row's height: the title line in UI_12, the detail line in UI_10, the gap.
+  int rowPitch() const;
   int firstVisibleRow() const;
   // The documents, then two more rows: "Receive documents" (T-2097) and "Pair
   // a phone" (T-2098). After the documents, so a CMD:GOTO_WALLET item index

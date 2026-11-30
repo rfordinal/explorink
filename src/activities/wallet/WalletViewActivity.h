@@ -62,19 +62,23 @@
 // is not one. `CMD:WALLETGREY` is the same switch from a host, which is how the
 // verification runs without hands.
 //
-// ## The overlay is a visitor, not a fixture (T-2122)
+// ## The controls are asked for, never timed (T-2122)
 //
-// The asset fills the panel. Every pixel belongs to a paper the rider may have to
-// show to somebody, so nothing stays on top of it. But a page with no controls on
-// it was the one screen where nobody could tell what to do: "no buttons,
-// nothing", the maintainer's report off board A. So a strip -- page and level,
-// and the button hints -- is drawn over the bottom of the page on entry, on a
-// level change, and on any press that changed nothing (a wall, the last page),
-// and taken off again by one FAST frame kOverlayMs later. A pan does not bring it
-// back: a rider who is panning already knows the buttons, and paying a second
-// refresh per pan would double the cost of the interaction design B was measured
-// against. A grey page shows its 1bpp form while the strip is up and turns grey
-// when it goes: a grey frame itself never carries the strip.
+// The asset fills the panel, and every pixel belongs to a paper the rider may
+// have to show to somebody. So a strip -- the document's name or "Zoom 2/3", and
+// the hint boxes -- is laid over the bottom of the page on entry, on a level or
+// page change and on a press against an edge, and stays until the rider hides
+// it: the right-hand box reads "Hide" wherever nothing can move across, and a tap
+// on the middle of the page does the same. A pan takes it off with the frame it
+// draws anyway. Nothing redraws on its own: the first version faded the strip
+// after 5 s, which is a flicker -- and on a grey photo a 2.6 s grey frame --
+// while an officer holds the device (wallet UX review, 2026-11-30).
+//
+// When the strip is off, its boxes are off the input too
+// (BaseTheme::forgetHintTargets), and a tap on the page answers by zone
+// (onPageTap): on the T5 S3 Pro only Back and OK are keys, so the page itself
+// has to be the control. A grey frame never carries the strip; a grey page is
+// shown in 1bpp while the strip is up and turns grey when it is hidden.
 //
 // ## A level the card does not hold is skipped (T-2123)
 //
@@ -107,6 +111,15 @@ class WalletViewActivity final : public Activity {
   wallet::Level nextShownLevel() const;
   // Called when a press moved nothing: brings the overlay back over the same view.
   void showOverlayAgain();
+  // The four ways a press or a tap moves the view, shared by the keys, the hint
+  // boxes and the page's tap zones so all three mean the same thing.
+  void moveAcross(int across);
+  void moveDown(int dir, int stepDown);
+  void toggleChrome();
+  void onPageTap(int x, int y, int stepDown, int stepAcross);
+  // Travel across, for either source: a page image's pixels, or 1 when a tile
+  // grid has more than one column. Zero means LEFT/RIGHT have nothing to move.
+  uint32_t acrossLimitOfView() const;
   // The grey frame for the page on screen. `fatal` comes back true when the grey
   // asset itself is wrong, i.e. the caller must show a failure screen rather than
   // quietly drawing the 1bpp version of the same page.
@@ -191,5 +204,4 @@ class WalletViewActivity final : public Activity {
   // The next document frame carries the overlay; and the one on the panel does.
   bool overlayWanted_ = true;
   bool overlayOnPanel_ = false;
-  uint32_t overlayShownMs_ = 0;
 };

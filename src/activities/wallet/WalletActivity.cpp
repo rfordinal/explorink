@@ -14,10 +14,12 @@
 #include "WalletCodeActivity.h"
 #include "WalletCryptoDevice.h"
 #include "WalletPairActivity.h"
+#include "WalletTitle.h"
 #include "WalletViewActivity.h"
 #include "activities/ActivityManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/ContentTap.h"
 
 namespace {
 
@@ -154,6 +156,27 @@ void WalletActivity::loop() {
     }
   }
   if (moved) renderScreen(HalDisplay::FAST_REFRESH);
+
+  // A tap on a row is that row's Select. On the T5 S3 Pro the side boxes are the
+  // only Up/Down and they are 30 px wide; the rows themselves are the target a
+  // finger can hit (wallet UX review, 2026-11-30).
+  int tapX = 0;
+  int tapY = 0;
+  if (contenttap::wasTapped(mappedInput, renderer, tapX, tapY)) {
+    int lx, ly, lw, lh;
+    listRect(lx, ly, lw, lh);
+    const int pitch = rowPitch();
+    if (pitch > 0 && tapY >= ly && tapY < ly + lh) {
+      const int row = firstVisibleRow() + (tapY - ly) / pitch;
+      if (row >= 0 && row < rows && row < firstVisibleRow() + visibleRowCount()) {
+        // No repaint of the selection first: the screen it opens, or the toggle,
+        // paints anyway, and a second refresh would be a flicker for nothing.
+        selected_ = row;
+        openSelected();
+        return;
+      }
+    }
+  }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     openSelected();
@@ -306,8 +329,8 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   const int pageWidth = renderer.getScreenWidth();
 
   renderer.clearScreen();
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_WALLET),
-                 tr(STR_WALLET_HINT));
+  // No subtitle: "your papers, offline" was a tagline on a working screen.
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_WALLET), nullptr);
 
   const int y = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing / 2;
   char status[112];
@@ -371,7 +394,9 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     // review, 2026-11-27, against this screen's own rule about quiet lies.
     snprintf(status, sizeof(status), "%s", tr(STR_WALLET_OLD_LIST));
   } else {
-    snprintf(status, sizeof(status), tr(STR_WALLET_COUNT), static_cast<int>(stored_));
+    // Nothing to say: the rows are the count. "1 documents" was the only thing this
+    // line said on a healthy wallet, and it said it wrong.
+    status[0] = '\0';
   }
   renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, status, true);
 
@@ -436,7 +461,7 @@ void WalletActivity::listRect(int& x, int& y, int& w, int& h) const {
 int WalletActivity::visibleRowCount() const {
   int lx, ly, lw, lh;
   listRect(lx, ly, lw, lh);
-  const int rowHeight = renderer.getLineHeight(UI_10_FONT_ID) * 2 + kRowGap;
+  const int rowHeight = rowPitch();
   const int fits = rowHeight > 0 ? lh / rowHeight : 0;
   return fits < 1 ? 1 : fits;
 }
@@ -451,12 +476,19 @@ int WalletActivity::firstVisibleRow() const {
   return first;
 }
 
+int WalletActivity::rowPitch() const {
+  // The document's name in the larger face, its details under it in the small
+  // one: one size for everything gave the eye nothing to land on (wallet UX
+  // review, 2026-11-30).
+  return renderer.getLineHeight(UI_12_FONT_ID) + renderer.getLineHeight(UI_10_FONT_ID) + kRowGap;
+}
+
 void WalletActivity::drawList() {
   int lx, ly, lw, lh;
   listRect(lx, ly, lw, lh);
   renderer.fillRect(lx, ly, lw, lh, false);
 
-  const int rowHeight = renderer.getLineHeight(UI_10_FONT_ID) * 2 + kRowGap;
+  const int rowHeight = rowPitch();
   const int first = firstVisibleRow();
   const int fits = visibleRowCount();
   const int rows = rowCount();
@@ -471,6 +503,11 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
   listRect(lx, ly, lw, lh);
   const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
 
+  const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
+  // The phone rows are settings, not papers: a rule above the first one says so.
+  if (index == static_cast<int>(stored_) && stored_ > 0) {
+    renderer.drawLine(lx, y - kRowGap / 2 - 2, lx + lw - 1, y - kRowGap / 2 - 2, true);
+  }
   const bool highlighted = index == selected_;
   if (highlighted) {
     renderer.fillRect(lx, y - 2, lw, rowHeight - kRowGap + 4, true);
@@ -486,15 +523,15 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
     snprintf(paired, sizeof(paired), tr(STR_SYNC_PAIRED_COUNT), static_cast<int>(pairedPhones_));
     renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y, tr(STR_SYNC_PAIR_ROW), ink,
                       EpdFontFamily::BOLD);
-    renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + lineHeight, paired, ink);
+    renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + titleHeight, paired, ink);
     return;
   }
 
   const wallet::ItemEntry& entry = entries_[index];
-  char detail[96];
-  if (entry.pageCount == 1) {
-    snprintf(detail, sizeof(detail), "%s", tr(STR_WALLET_PAGE_ONE));
-  } else {
+  // Only what tells documents apart: a page count above one, and codes. "1 page"
+  // under every photo was noise.
+  char detail[96] = {0};
+  if (entry.pageCount > 1) {
     snprintf(detail, sizeof(detail), tr(STR_WALLET_PAGES), static_cast<int>(entry.pageCount));
   }
   // A code count on the row is what makes LEFT/RIGHT discoverable: without it a
@@ -507,12 +544,14 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
     } else {
       snprintf(codes, sizeof(codes), tr(STR_WALLET_CODES), static_cast<int>(entry.codeCount));
     }
-    snprintf(detail + at, sizeof(detail) - at, ", %s", codes);
+    snprintf(detail + at, sizeof(detail) - at, at > 0 ? ", %s" : "%s", codes);
   }
 
-  const char* title = entry.title[0] != '\0' ? entry.title : tr(STR_WALLET_UNTITLED);
-  renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y, title, ink, EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + lineHeight, detail, ink);
+  char title[wallet::kTitleBufBytes];
+  wallet::displayTitle(entry.title[0] != '\0' ? entry.title : tr(STR_WALLET_UNTITLED), tr(STR_WALLET_PHOTO_TITLE),
+                       title, sizeof(title));
+  renderer.drawText(UI_12_FONT_ID, lx + metrics.contentSidePadding / 2, y, title, ink, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + titleHeight, detail, ink);
 }
 
 void WalletActivity::drawReceiveRow(const int y, const bool ink) {
@@ -539,5 +578,7 @@ void WalletActivity::drawReceiveRow(const int y, const bool ink) {
   }
   renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y, tr(STR_SYNC_RECEIVE_ROW), ink,
                     EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + lineHeight, detail, ink);
+  renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y + renderer.getLineHeight(UI_12_FONT_ID),
+                    detail, ink);
+  (void)lineHeight;
 }

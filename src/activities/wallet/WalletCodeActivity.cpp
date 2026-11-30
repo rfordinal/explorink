@@ -8,6 +8,7 @@
 
 #include "MappedInputManager.h"
 #include "WalletCryptoDevice.h"
+#include "WalletTitle.h"
 #include "activities/ActivityManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -79,7 +80,7 @@ bool WalletCodeActivity::stepCode(const int delta) {
   return true;
 }
 
-bool WalletCodeActivity::drawLabel() {
+bool WalletCodeActivity::drawLabel(const int reserveBottom) {
   // ## Where the label may go
   //
   // Not "the bottom of the screen": the bottom of the screen may be part of the
@@ -97,7 +98,7 @@ bool WalletCodeActivity::drawLabel() {
   // (docs/wallet-viewer.md).
   const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
   const int height = renderer.getScreenHeight();
-  const int y = height - kLabelBottomMargin - lineHeight;
+  const int y = height - reserveBottom - kLabelBottomMargin - lineHeight;
   if (y <= 0) return false;
 
   if (renderer.getOrientation() != GfxRenderer::Portrait) {
@@ -151,9 +152,44 @@ void WalletCodeActivity::showCurrent() {
     // and the refresh would put half a barcode on the glass.
     RenderLock lock;
     loaded = wallet::Store::loadCodeIntoFrameBuffer(code_, renderer, header, error_);
+    // Chrome around the code -- which document, which code, how to step -- in the
+    // same frame, and only where the framebuffer proves there is no ink. A code
+    // screen with nothing but the code left a rider unable to tell which of two
+    // codes was up or that there was a second (wallet UX review, 2026-11-30). Both
+    // bands are tested on the pristine frame, before anything is drawn into it.
+    const auto& metrics = UITheme::getInstance().getMetrics();
+    const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+    const int height = renderer.getScreenHeight();
+    const bool portrait = renderer.getOrientation() == GfxRenderer::Portrait;
+    const wallet::PanelGeometry live = wallet::livePanel(renderer);
+    const bool hintsFit = loaded && portrait && codeCount_ > 1 &&
+                          wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live,
+                                                     height - metrics.buttonHintsHeight - kLabelBandPad, height);
+    const bool titleFits =
+        loaded && portrait &&
+        wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live, 0, kLabelBottomMargin + lineHeight + kLabelBandPad);
     // The label goes in before the verdict, because the verdict depends on whether
-    // it could be placed. Nothing has reached the panel yet either way.
-    if (loaded) marked = drawLabel();
+    // it could be placed. Nothing has reached the panel yet either way. With hint
+    // boxes at the bottom it sits above them.
+    if (loaded) marked = drawLabel(hintsFit ? metrics.buttonHintsHeight : 0);
+    if (titleFits) {
+      char title[wallet::kTitleBufBytes];
+      wallet::displayTitle(title_[0] != '\0' ? title_ : tr(STR_WALLET), tr(STR_WALLET_PHOTO_TITLE), title,
+                           sizeof(title));
+      char which[96];
+      snprintf(which, sizeof(which), tr(STR_WALLET_CODE_TITLE), title, codeIndex_ + 1,
+               static_cast<int>(codeCount_ > 0 ? codeCount_ : 1));
+      renderer.drawCenteredText(UI_10_FONT_ID, kLabelBottomMargin, which, true, EpdFontFamily::BOLD);
+    }
+    if (hintsFit) {
+      const auto labels =
+          mappedInput.mapLabels(tr(STR_BACK), nullptr, tr(STR_WALLET_CODE_PREV), tr(STR_WALLET_CODE_NEXT));
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    } else {
+      // No boxes drawn means no boxes on the input either: the list's "< Code" and
+      // "Code >" would otherwise stay live as invisible targets over the code.
+      GUI.forgetHintTargets();
+    }
     verdict = wallet::codeVerdict(loaded, code_.verified, marked);
     if (verdict == wallet::CodeVerdict::Draw) {
       // ## Refresh: HALF, and never FAST

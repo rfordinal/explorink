@@ -93,7 +93,9 @@ void WalletUnlockActivity::openGate() {
 
   PatternLockActivity::Config config;
   config.title = tr(STR_WALLET_UNLOCK);
-  config.hint = tr(STR_WALLET_UNLOCK_HINT);
+  // No subtitle: "trace your pattern" was small, right-aligned and named a
+  // gesture the keys do not make (wallet UX review, 2026-11-30).
+  config.hint = "";
   // The start cell the wrap was made against. Read before the gate is built,
   // because a gate opened on any other cell refuses every pattern a rider can
   // walk (PatternLock.h, isWellFormed).
@@ -188,7 +190,7 @@ void WalletUnlockActivity::openEnrollment() {
 
   PatternLockActivity::Config config;
   config.title = tr(STR_WALLET_SETUP);
-  config.hint = tr(STR_WALLET_SETUP_HINT);
+  config.hint = "";  // no subtitle, same reason as the gate above
   config.enroll = true;
   // Where the picker opens, not where the walk must start -- the rider moves it.
   // The interior default is the better opening guess: a first step branches four
@@ -283,8 +285,7 @@ void WalletUnlockActivity::draw(const HalDisplay::RefreshMode mode) {
 
   renderer.clearScreen();
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight},
-                 offerSetup_ ? tr(STR_WALLET_SETUP) : tr(STR_WALLET_UNLOCK),
-                 offerSetup_ ? tr(STR_WALLET_SETUP_HINT) : tr(STR_WALLET_UNLOCK_HINT));
+                 offerSetup_ ? tr(STR_WALLET_SETUP) : tr(STR_WALLET_UNLOCK), nullptr);
 
   const int y = metrics.topPadding + metrics.headerHeight + lineHeight * 4;
   // Two lines, bold label over plain detail, mirroring RouteEmptyActivity --
