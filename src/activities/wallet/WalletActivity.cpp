@@ -407,6 +407,16 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   }
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), prevLabel, nextLabel);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  // The side pair moves the selection, so it gets labels. On the X4 they name two
+  // physical buttons nothing else on screen names. On a touch board in
+  // TOUCH_BUTTONS_ONLY they are the only way to move at all: a hint box is a tap
+  // target only when it carries a label (BaseTheme::sideBoxActive), and the T5 S3
+  // Pro has no physical Up or Down. Without them board A's list could not reach
+  // "Pair a phone" by touch -- the maintainer's report after T-2120 emptied the
+  // code boxes, 2026-11-30. Disabled at the ends, the same hard stops loop() keeps.
+  const int rows = rowCount();
+  GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN), SMALL_FONT_ID, selected_ <= 0,
+                          selected_ + 1 >= rows);
   renderer.displayBuffer(mode);
 }
 
