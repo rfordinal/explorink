@@ -1425,9 +1425,8 @@ TEST(MapCommandConsole, ASkipDuringAListingSurvivesTheAnswer) {
 // Every reason word means the same thing to this half: no new bytes landed.
 // The device cannot verify the phone's vocabulary and must not depend on it.
 TEST(MapCommandConsole, EverySkipReasonRearms) {
-  for (const char* line : {"skip 13 4482 2839 nosource", "skip 13 4482 2839 refused",
-                           "skip 13 4482 2839 fmt3", "skip 13 4482 2839 oldcopy",
-                           "skip 13 4482 2839 offline"}) {
+  for (const char* line : {"skip 13 4482 2839 nosource", "skip 13 4482 2839 refused", "skip 13 4482 2839 fmt3",
+                           "skip 13 4482 2839 oldcopy", "skip 13 4482 2839 offline"}) {
     MapConsoleState state;
     MapCommandConsole console(state);
     CollectingWriter out;
@@ -1938,6 +1937,39 @@ TEST(MapCommandConsole, InfoReportsTheScreenOnlyWhenSet) {
   state.setScreenName("map");
   feedLine(console, out, "info");
   EXPECT_NE(std::find(out.lines.begin(), out.lines.end(), "INFO screen=map"), out.lines.end());
+}
+
+// T-185. The panel line is omitted when nothing set it (a build with no
+// wallet), so a phone reads the absence as "has not said" and never as a
+// panel. A field that would not fit is dropped whole, never cut: a cut field
+// is a wrong panel.
+TEST(MapCommandConsole, InfoReportsThePanelOnlyWhenSet) {
+  MapConsoleState state;
+  MapCommandConsole console(state);
+  CollectingWriter out;
+  auto panelLines = [&out]() {
+    return std::count_if(out.lines.begin(), out.lines.end(),
+                         [](const std::string& l) { return l.rfind("INFO panel=", 0) == 0; });
+  };
+
+  feedLine(console, out, "info");
+  EXPECT_EQ(panelLines(), 0);
+
+  out.lines.clear();
+  state.setPanelField("t5s3,960,540,120,64800");
+  feedLine(console, out, "info");
+  EXPECT_NE(std::find(out.lines.begin(), out.lines.end(), "INFO panel=t5s3,960,540,120,64800"), out.lines.end());
+  EXPECT_EQ(panelLines(), 1);
+
+  out.lines.clear();
+  state.setPanelField("other,65535,65535,65535,4294967295-and-then-some");
+  feedLine(console, out, "info");
+  EXPECT_EQ(panelLines(), 0);
+
+  out.lines.clear();
+  state.setPanelField(nullptr);
+  feedLine(console, out, "info");
+  EXPECT_EQ(panelLines(), 0);
 }
 
 // Regression for the code review finding, 2026-09-13: setLastKnownPosition()

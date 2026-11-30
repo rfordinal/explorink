@@ -821,7 +821,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
     if (!active_) return;
     if (fed != wallet::IngestStatus::Ok && fed != wallet::IngestStatus::Complete) {
       LOG_ERR(kLogTag, "wallet ingest refused %s: %s", finalPath_, wallet::ingestStatusReason(fed));
-      abandon(wallet::ingestStatusReason(fed));
+      abandonIngest(fed);
       return;
     }
     // The commit below is keyed on the receiver's own byte count. Asked of the
@@ -1134,6 +1134,22 @@ void MapTransferReceiver::abandon(const char* reason) {
   sendStatus(reply);
   LOG_ERR(kLogTag, "transfer failed: %s", reason);
 }
+
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+__attribute__((noinline)) void MapTransferReceiver::abandonIngest(wallet::IngestStatus status) {
+  char reason[wallet::kWrongPanelReasonBufBytes];
+  // renderer_ is non-null here: a wallet ingest only starts when it is
+  // (handleBegin's livePanel(*renderer_) call), and this is that ingest's
+  // refusal. Checked anyway -- a null would be a crash from radio range.
+  wallet::PanelGeometry live;
+  const wallet::PanelGeometry* livePtr = nullptr;
+  if (renderer_ != nullptr) {
+    live = wallet::livePanel(*renderer_);
+    livePtr = &live;
+  }
+  abandon(wallet::ingestRefusalReason(status, livePtr, reason, sizeof(reason)));
+}
+#endif
 
 void MapTransferReceiver::refuse(const char* reason) {
 #if defined(ENABLE_WALLET) && ENABLE_WALLET

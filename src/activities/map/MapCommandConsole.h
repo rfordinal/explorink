@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 
 #include "HeldTilesStore.h"
@@ -498,6 +499,27 @@ class MapConsoleState {
   // reason as the missing list: this half stays free of the map's headers.
   void setTileFormatVersion(uint16_t version) { tileFormatVersion_ = version; }
 
+  // The panel this board draws on, as `name,width,height,rowBytes,assetBytes`
+  // (wallet::formatPanelField). Reported by `info` as `INFO panel=` so the
+  // phone builds a wallet for this panel at import time -- the asset is the
+  // framebuffer, dithered and rotated at its final size, and cannot be
+  // rescaled after (T-185, docs/wallet-viewer.md).
+  //
+  // Pushed as text rather than included, for the same reason as the tile
+  // format: this half stays free of the wallet's headers. Copied, not
+  // borrowed. Left unset (no wallet in this build, e.g. env:simulator) the
+  // line is omitted, and the phone reads the absence as "has not said" -- a
+  // real state, not an error (docs/ble-version-handshake.md).
+  static constexpr size_t kPanelFieldBytes = 40;
+  void setPanelField(const char* field) {
+    panelField_[0] = '\0';
+    if (field == nullptr) return;
+    const size_t n = strnlen(field, kPanelFieldBytes);
+    if (n == 0 || n >= kPanelFieldBytes) return;  // a cut field would be a wrong panel
+    memcpy(panelField_, field, n);
+    panelField_[n] = '\0';
+  }
+
   // Where `missing` reads its list from. Not owned; must outlive this state.
   // Left unset (the default) `missing` answers `INFO missing=unavailable`,
   // which is what a native test with no SD card behind it should see.
@@ -638,6 +660,7 @@ class MapConsoleState {
   // 0 until MapActivity pushes the real one -- `info` then omits the line
   // rather than claiming version 0, which is not a version that ever existed.
   uint16_t tileFormatVersion_ = 0;
+  char panelField_[kPanelFieldBytes] = {0};
 };
 
 // Line assembler + parser + a reference to the shared state. One of these

@@ -293,6 +293,15 @@ class MapTransferReceiver {
   // is nullptr for a clean end (the file was already renamed away), otherwise
   // it is sent as `ERR <reason>` and counted as a failure.
   void abandon(const char* reason);
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // abandon() for a refused wallet asset; a wrong-panel refusal carries this
+  // board's panel in the reason (T-185, wallet::ingestRefusalReason). Its own
+  // function, kept out of line, so the reason's buffer lives in this frame only
+  // on the refusal path: handleChunk runs on the NimBLE host task under the SD
+  // write, where the stack headroom is about 1 KB (T-2116), and a buffer there
+  // would cost every chunk.
+  void abandonIngest(wallet::IngestStatus status);
+#endif
   // Refuses a frame without touching a transfer in flight.
   void refuse(const char* reason);
   // Every status line leaves through here: plain on the transfer

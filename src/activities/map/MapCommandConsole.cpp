@@ -562,6 +562,15 @@ void MapConsoleState::writeInfo(IMapReplyWriter& out) const {
     out.reply(line);
   }
 
+  // Which panel this board draws on, so the phone builds wallet assets for it
+  // at import (T-185). The numbers are what the board's own header check
+  // compares; the name is only a label. Same field as the wrong-panel refusal,
+  // and nothing else may join it -- this reply is unauthenticated.
+  if (panelField_[0] != '\0') {
+    snprintf(line, sizeof(line), "INFO panel=%s", panelField_);
+    out.reply(line);
+  }
+
   // The link's real ATT MTU and what it leaves for a file chunk. The phone side
   // cannot see this from its end, and it decides the whole transfer speed.
   if (linkMtuProvider_ != nullptr) {

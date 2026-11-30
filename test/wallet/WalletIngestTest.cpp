@@ -902,3 +902,85 @@ TEST(WalletIngest, TheDeviceSealedFixtureIsWhatThisSealerWrites) {
   EXPECT_STREQ(hex, kEwa2FixtureSha256)
       << "fixture regenerated: move the pin here AND in the parent's test_walletgen.py";
 }
+
+// T-185. The panel field the phone builds from: `INFO panel=` and the
+// wrong-panel refusal carry the same text, so one parser on the phone reads
+// both. The field order is the contract with tools/walletgen.py's PANELS and
+// the app's Panels.kt.
+TEST(WalletPanelField, NamesTheThreeKnownPanelsByTheirNumbers) {
+  char field[wallet::kPanelFieldBufBytes];
+  ASSERT_TRUE(wallet::formatPanelField(wallet::kPanelX4, field, sizeof(field)));
+  EXPECT_STREQ(field, "x4,800,480,100,48000");
+  ASSERT_TRUE(wallet::formatPanelField(wallet::kPanelX3, field, sizeof(field)));
+  EXPECT_STREQ(field, "x3,792,528,99,52272");
+  ASSERT_TRUE(wallet::formatPanelField(wallet::kPanelT5S3, field, sizeof(field)));
+  EXPECT_STREQ(field, "t5s3,960,540,120,64800");
+}
+
+TEST(WalletPanelField, AnUnknownGeometryStillSendsItsNumbers) {
+  // The numbers are the answer. A board none of the rows match is `other`, and
+  // a phone that builds from the numbers can still serve it.
+  const wallet::PanelGeometry odd = {1024, 600, 128, 76800};
+  char field[wallet::kPanelFieldBufBytes];
+  ASSERT_TRUE(wallet::formatPanelField(odd, field, sizeof(field)));
+  EXPECT_STREQ(field, "other,1024,600,128,76800");
+  // One number off a known row is not that row.
+  wallet::PanelGeometry nearX4 = wallet::kPanelX4;
+  nearX4.bufferBytes += 1;
+  EXPECT_STREQ(wallet::panelName(nearX4), "other");
+}
+
+TEST(WalletPanelField, AZeroFromTheRendererSaysNothing) {
+  // Zeros would read as a real panel to a phone that trusts the numbers.
+  char field[wallet::kPanelFieldBufBytes] = "stale";
+  EXPECT_FALSE(wallet::formatPanelField(wallet::PanelGeometry{}, field, sizeof(field)));
+  EXPECT_STREQ(field, "");
+  wallet::PanelGeometry noRow = wallet::kPanelT5S3;
+  noRow.rowBytes = 0;
+  EXPECT_FALSE(wallet::formatPanelField(noRow, field, sizeof(field)));
+}
+
+TEST(WalletPanelField, TheWidestFieldFitsAndAShortBufferRefuses) {
+  const wallet::PanelGeometry widest = {65535, 65535, 65535, 4294967295u};
+  char field[wallet::kPanelFieldBufBytes];
+  ASSERT_TRUE(wallet::formatPanelField(widest, field, sizeof(field)));
+  EXPECT_STREQ(field, "other,65535,65535,65535,4294967295");
+  char tiny[8] = "x";
+  EXPECT_FALSE(wallet::formatPanelField(wallet::kPanelT5S3, tiny, sizeof(tiny)));
+  EXPECT_STREQ(tiny, "");
+}
+
+TEST(WalletPanelField, TheRefusalCarriesThePanelAndKeepsItsOldPrefix) {
+  char reason[wallet::kWrongPanelReasonBufBytes];
+  EXPECT_STREQ(wallet::wrongPanelReason(wallet::kPanelT5S3, reason, sizeof(reason)),
+               "wrong panel t5s3,960,540,120,64800");
+  // A renderer that answered zero sends the old bare reason.
+  EXPECT_STREQ(wallet::wrongPanelReason(wallet::PanelGeometry{}, reason, sizeof(reason)), "wrong panel");
+  // The worst case still fits the sealed status line (SyncChannel.h,
+  // kMaxStatusLineLen 63) with "ERR " in front.
+  const wallet::PanelGeometry widest = {65535, 65535, 65535, 4294967295u};
+  const char* r = wallet::wrongPanelReason(widest, reason, sizeof(reason));
+  EXPECT_STREQ(r, "wrong panel other,65535,65535,65535,4294967295");
+  EXPECT_LE(std::strlen("ERR ") + std::strlen(r), 63u);
+}
+
+TEST(WalletPanelField, OnlyTheWrongPanelRefusalCarriesTheField) {
+  // The choice the receiver makes for every refused asset. MapTransferReceiver
+  // is not host-built, so this is where routing WrongPanel back to the bare
+  // string would turn red.
+  char reason[wallet::kWrongPanelReasonBufBytes];
+  const wallet::PanelGeometry live = wallet::kPanelT5S3;
+  EXPECT_STREQ(wallet::ingestRefusalReason(wallet::IngestStatus::WrongPanel, &live, reason, sizeof(reason)),
+               "wrong panel t5s3,960,540,120,64800");
+  // No renderer: the pre-T-185 text exactly.
+  EXPECT_STREQ(wallet::ingestRefusalReason(wallet::IngestStatus::WrongPanel, nullptr, reason, sizeof(reason)),
+               "wrong panel");
+  // Every other refusal keeps its fixed string, and never the panel.
+  for (const auto status :
+       {wallet::IngestStatus::Malformed, wallet::IngestStatus::Encrypted, wallet::IngestStatus::BadLength,
+        wallet::IngestStatus::HashMismatch, wallet::IngestStatus::CrcMismatch, wallet::IngestStatus::Overrun,
+        wallet::IngestStatus::CipherFailed, wallet::IngestStatus::WriteFailed, wallet::IngestStatus::NotActive}) {
+    EXPECT_STREQ(wallet::ingestRefusalReason(status, &live, reason, sizeof(reason)),
+                 wallet::ingestStatusReason(status));
+  }
+}

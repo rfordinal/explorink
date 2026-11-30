@@ -357,7 +357,7 @@ the header:
 | `ERR no panel` | no live renderer, so the geometry gate cannot run |
 | `ERR already encrypted` | the sender used a key this board does not have; sealing again buries the payload under two keystreams |
 | `ERR bad asset` | magic, header parse, bit depth, an `assetType` this firmware does not know, or geometry that cannot be true |
-| `ERR wrong panel` | built for another panel in the line |
+| `ERR wrong panel <field>` | built for another panel in the line. Since T-185 it carries this board's panel, `name,width,height,rowBytes,assetBytes` (`wallet-viewer.md`, "The board says its panel"); bare when the renderer answered zero |
 | `ERR asset length` | the header's `rawLen` and the transfer's declared length disagree |
 | `ERR hash mismatch` | the plaintext does not hash to the prefix the keystream came from |
 

@@ -50,6 +50,9 @@
 #include "MapStyleDefaults.h"
 #include "MapStyleTable.h"
 #include "MapViewport.h"
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+#include "activities/wallet/WalletStore.h"
+#endif
 #include "MissingTilesConsoleSource.h"
 #include "MissingTilesStore.h"
 #include "PinGeo.h"
@@ -3519,6 +3522,16 @@ void MapActivity::onEnter() {
   // Constant for the build, so once here rather than per reset. `info` reports
   // it; the tile sync screen quotes the same number in NEED_TILES.
   consoleState_.setTileFormatVersion(MapTileReader::kFormatVersion);
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // `INFO panel=`: the phone builds wallet assets for this panel at import
+  // (T-185). Read off the live renderer, the same geometry every asset is
+  // checked against (wallet::livePanel). No wallet in the build, no line.
+  {
+    static_assert(MapConsoleState::kPanelFieldBytes >= wallet::kPanelFieldBufBytes, "panel field would be cut");
+    char panel[wallet::kPanelFieldBufBytes];
+    if (wallet::formatPanelField(wallet::livePanel(renderer), panel, sizeof(panel))) consoleState_.setPanelField(panel);
+  }
+#endif
   consoleState_.setLinkMtuProvider(
       +[]() -> uint16_t { return freeink::BlePositionServer::getInstance().negotiatedMtu(); });
   consoleState_.setLinkIntervalProvider(
