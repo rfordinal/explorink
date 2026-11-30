@@ -543,6 +543,32 @@ provisioned board shows the gate whatever the card holds. **Measured
 buttons, the gate on both; the S3 then unlocked by its pattern to "No wallet on
 the card". `wallet-test-scenarios.md`, "W9a on both chip families".
 
+## What the gate says while it is walked
+
+**2026-11-30, T-2121.** The gate's status line used to be the static "At least 8
+points" before and after every press. The first person to open board A's gate
+who had not written it walked six points, pressed OK, and saw nothing change: a
+refused OK and a dead button looked the same, and nothing said the cursor
+already sat on the start cell or that the cell counted. The gate now says:
+
+| moment | caption (bold) | status line |
+|---|---|---|
+| walk at its first point | "You are on the start cell" | "1 of 8 points" |
+| below the floor | -- | "N of 8 points" (the floor, live) |
+| OK pressed below the floor | -- | **"Too short: N of 8 points"** (bold), until the next step or undo |
+| at or past the floor | -- | "N points. OK to unlock" |
+| a wrong pattern | -- | "Wrong pattern" (bold), caption suppressed |
+
+The refused OK is not an attempt: nothing reaches the verifier and nothing is
+billed (`PatternLockActivity::onConfirm`). It costs one `FAST` frame. The floor
+was already public -- the setup screen says "8 to 12 points" -- so naming it on
+the gate costs nothing; the maximum still never appears there. The caption line
+is reserved in the layout for the gate as well as for enrolment, so the block is
+centred on what it really draws.
+
+The same refusal now reads "Too short: N of 8 points" during enrolment too, where
+it used to be equally silent.
+
 ## The first real caller: the wallet
 
 Until 2026-11-26 the only thing that pushed this screen was the bench harness.
@@ -601,8 +627,8 @@ walk" / "Second walk, to check" -- over the count. Without the caption the
 second walk is the first one over again with no sign that anything happened:
 same grid, same empty meter, same sentence about points. And the count gives
 **both ends** of the range, "8 to 12 points", because a rider is choosing how
-long to make it; the gate keeps its floor-only "At least 8 points", where the
-length is already decided and the maximum would be a hint about a secret.
+long to make it. The gate never names the maximum, where the length is already
+decided and the maximum would be a hint about a secret.
 All three were missing from the first cut and all three were found by the first
 person to use the screen who had not written it.
 

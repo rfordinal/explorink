@@ -288,7 +288,7 @@ therefore does two jobs.
 
 | button | in the viewer |
 |---|---|
-| CONFIRM (front) | cycle level: FIT -> DETAIL -> 1:1 -> FIT |
+| CONFIRM (front) | cycle level: FIT -> DETAIL -> 1:1 -> FIT, skipping a level the card does not hold |
 | LEFT / RIGHT (front) | move the view across the document, clamped |
 | UP / DOWN (side) | move the view down/up the document, clamped |
 | UP / DOWN (side), where the view cannot travel down at all | previous / next page |
@@ -358,6 +358,12 @@ is where this device puts list movement everywhere else, and the front pair's
 hints now read `< Code` and `Code >`, which is the thing a rider would never have
 guessed. The row itself says how many codes a document has, so LEFT/RIGHT doing
 nothing is explained on screen rather than felt as a dead button.
+
+**The code hints follow the selected row** (2026-11-30, T-2120). `< Code` and
+`Code >` are drawn only on a document row with two or more codes; a document
+with one code shows `Code >` alone, since either button opens it; a document
+with none, and the "Receive documents" and "Pair a phone" rows, show neither.
+Drawing them on every row promised a code walk where there is none.
 
 ## Whole-screen paging was rejected, and design B replaced it
 
@@ -1082,17 +1088,84 @@ Grey has its own rows, and its own reason for each
 | a grey frame | the base frame's `HALF`, then the grey nudge | a grey frame is a BW base plus a plane nudge; it is never a `FAST` |
 | the first BW frame after a grey one | `HALF`, promoted from `FAST` | grey residue ghosts the next frame and a fast diff cannot clear it (`EpubReaderActivity.cpp:1560-1567`) |
 
-## No overlay
+## The overlay: a visitor, not a fixture
 
-The asset fills the panel and nothing is drawn on top of it -- no level badge, no
-page counter, no button hints. Every pixel belongs to a paper somebody may have
-to read. The cost is discoverability: the button map is only in this document and
-in the user guide, not on the screen. **Open** -- worth revisiting after the
-first real use, and worth measuring rather than guessing.
+**Replaced "no overlay", 2026-11-30, T-2122.** The first rider to open a real
+document on board A said "no buttons, nothing": the page filled the panel, the
+only screen with hints was the failure screen, and the button map lived only in
+this document. So the viewer now draws a strip over the bottom of the page --
+page and level ("Page 1 of 3, Fit"), the four front hints and the two side hints
+-- and takes it off again.
 
-The code screen has **one** exception, and it is not a relaxation of this rule:
-one line naming the symbology, drawn only where the framebuffer proves there is
-no ink. See "The label, and why it reads the framebuffer".
+| when | strip |
+|---|---|
+| entering a document | on |
+| a level change (CONFIRM) | on |
+| a page change | on |
+| a press that moved nothing (a wall, the first or last page) | on; if already on, its clock restarts |
+| a pan that moved | off -- the rider is already using the buttons |
+| `kOverlayMs` (5 s) after it was drawn, no press | off, one `FAST` frame |
+| a grey frame | never |
+
+Why each rule:
+
+- **Transient, not a band.** Every pixel belongs to a paper somebody may have to
+  read; a permanent strip costs rows of the document for the life of the screen.
+- **A pan does not bring it back.** A pan is about 850 ms (design B, measured on
+  the X4); a second refresh per pan would double the cost the design was judged
+  against.
+- **A press that moved nothing does.** That is the moment a rider is unsure what
+  the buttons do, and silence there is the defect T-2122 reported.
+- **Grey never carries it.** Grey is a lab path, and the `FAST` frame that takes
+  the strip off would sit on grey residue.
+
+The hints name what each button does **from here**: OK names the level it goes
+to ("Detail", "1:1", "Fit"), LEFT/RIGHT are blank when the view cannot move
+across, and the side pair reads "Prev"/"Next" at FIT and "Up"/"Down" when it
+pans -- blank at the first or last page. Code:
+`WalletViewActivity::drawOverlay()`, the timeout at the top of `loop()`.
+
+**Cost of taking it off:** the window under it is read again from the card (283
+ms on the X4 for a page image, measured; ~65 ms for a tile) plus a 500 ms `FAST`
+waveform. Not yet measured on the T5 S3 Pro.
+
+**Open -- judged on one board so far.** The form was chosen against a real
+document on board A; see `docs/TODO.md`, T-2122, for which boards and documents
+it has been looked at on.
+
+The code screen keeps its own single exception, one line naming the symbology,
+drawn only where the framebuffer proves there is no ink. See "The label, and why
+it reads the framebuffer".
+
+## A level the card does not hold is skipped
+
+**2026-11-30, T-2123.** CONFIRM used to move to the next level unconditionally
+(FIT -> DETAIL -> 1:1), so a page with no 1:1 file landed on "This page is not on
+the card" with nothing offered. That page is normal, not broken: the phone
+defers the whole 1:1 level until the rider asks for full resolution
+(`WalletSyncQueue.isWanted`, app `feat/wallet`). The manifest still names the 1:1
+assets; only the files are absent.
+
+The rule, `WalletViewActivity::cycleLevel()`:
+
+1. CONFIRM tries the next level not already known to be missing.
+2. If its file is missing (`Error::NoAsset` or `Error::NotInManifest`) nothing is
+   drawn, the level is marked missing **for this page**, and the next one is
+   tried. At most `kLevelCount` tries.
+3. Any other error (damaged, wrong panel, decrypt) keeps its failure screen. A
+   missing file is the only error a skip may hide.
+4. A page change clears the marks: another page may hold levels this one did
+   not.
+5. Once 1:1 is known missing, the overlay adds "Full resolution is still on your
+   phone" and OK's hint names the level it really goes to.
+
+**Not probed ahead.** The first time a page's 1:1 is missing, the rider learns it
+by pressing OK at DETAIL: the cycle wraps to FIT with the note. Probing every
+level on entry would cost a manifest pass per level, which is unmeasured on the
+device and paid on every page open.
+
+A page whose FIT itself is missing still shows "This page is not on the card",
+now with "Send it again from the phone" under it.
 
 ## Failure states
 

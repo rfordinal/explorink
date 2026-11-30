@@ -330,7 +330,7 @@ decrypted with K (`walletgen.py` `read_asset_file`, `decrypt_manifest`).
 | W1-W4, W8, W9 | **not run**: each needs a board with no wrap or a pre-pattern wrap, which means erasing NVS on a provisioned bench board | not run |
 | W5 | after a reset, Home > Wallet, the saved pattern walked with `CMD:BUTTON`: unlocked, `attempts=0` | unlocked by its pattern walked with `CMD:BUTTON` from Home |
 | W6 | a mirrored legal 8-point walk: `unlock refused: wrong_pattern (1 failures)` | not run |
-| W7 | a 4-point walk and Confirm: "At least 8 points", `attempts=0`, no unwrap logged | not run |
+| W7 | a 4-point walk and Confirm: "Too short: 4 of 8 points" (since T-2121), `attempts=0`, no unwrap logged | not run |
 | W9a, W9b | **not run**: each needs files removed from or put on the card | not run |
 | W10 | list up, untouched: `wallet locked (idle)` 120 s after the last touch, `unlocked=0` | not run |
 | W11 | **not run**: needs the power button; `CMD:BUTTON power` hangs an X3 (`device-test-protocol.md`) | not run |

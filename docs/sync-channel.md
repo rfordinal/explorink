@@ -458,6 +458,18 @@ transcript-checked option, and three independent things agree with it:
 8. **Status lines grew to 128 bytes** (`BlePositionServer`, `kPendingStatusBytes`):
    a sealed line is `NXS ` plus base64 of up to 79 bytes, 112 characters.
    +128 B DRAM, two parking slots.
+9. **The pairing screen has four outcomes, not two** (2026-11-30, T-2119). It
+   draws the QR while a code is alive; "Checking the phone..." between the
+   handshake (which spends the code) and the phone's `PAIRED`; "Phone paired.
+   N paired now" once `OK paired` went out; and "Code expired" only for a code
+   that lapsed or a PAIR that failed. Before this a used code and a lapsed one
+   were both "not alive", and the screen told the rider a pairing that worked
+   had expired. The paired count cannot tell them apart -- a phone that pairs
+   again leaves it unchanged (`PairedPhones::add`) -- so `WalletSyncLink` counts
+   completed pairings itself, `pairingsLanded()`, from the channel's public
+   replies only: an `NX2` answer to a PAIR arms it, and the next sealed frame
+   answered `NXS` (every refusal on that path is plain `ERR`) counts. The
+   channel itself is unchanged.
 
 ### What is wired and what is not
 
