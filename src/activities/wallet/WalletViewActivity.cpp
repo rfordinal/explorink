@@ -1,6 +1,7 @@
 #include "WalletViewActivity.h"
 
 #include <Arduino.h>
+#include <HalGPIO.h>
 #include <I18n.h>
 #include <Logging.h>
 
@@ -214,6 +215,22 @@ void WalletViewActivity::loop() {
     } else {
       showOverlayAgain();
     }
+    return;
+  }
+
+  // A tap anywhere on the page brings the strip back -- what a phone's photo
+  // viewer does. On a touch board the hint boxes are the controls, and once the
+  // strip has faded they are invisible: board A (T5 S3 Pro, BOOT and one user
+  // button, everything else touch) left the maintainer looking at a photo with no
+  // way to tell what to touch, 2026-11-30. Read off the HAL rather than through
+  // wasScreenTapped(), which answers only in TOUCH_ANYWHERE and board A runs
+  // TOUCH_BUTTONS_ONLY. Checked last: a tap on a box has already become a button
+  // above and returned.
+  float tapX = 0.0f;
+  float tapY = 0.0f;
+  if (gpio.wasTouchTap(tapX, tapY)) {
+    LOG_INF(kLogTag, "tap on the page: overlay back");
+    showOverlayAgain();
     return;
   }
 }

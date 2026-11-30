@@ -1103,6 +1103,7 @@ page and level ("Page 1 of 3, Fit"), the four front hints and the two side hints
 | a level change (CONFIRM) | on |
 | a page change | on |
 | a press that moved nothing (a wall, the first or last page) | on; if already on, its clock restarts |
+| a tap anywhere on the page (touch boards) | on; a tap on a hint box is that button instead |
 | a pan that moved | off -- the rider is already using the buttons |
 | `kOverlayMs` (5 s) after it was drawn, no press | off, one `FAST` frame |
 | a grey page | shown in its 1bpp form with the strip; the grey frame replaces it when the strip goes |
