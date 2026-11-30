@@ -152,6 +152,7 @@ against 48,000:
 |---|---|---|---|
 | X4 / X4 Pro | 800x480 | 100 | 48,000 |
 | X3 | 792x528 | 99 | 52,272 |
+| LilyGo T5 S3 Pro | 960x540 | 120 | 64,800 |
 
 `freeink-sdk/libs/display/FreeInkDisplay/include/FreeInkDisplay.h:47-54`,
 `freeink-sdk/libs/hardware/BoardConfig/include/BoardConfig.h:685-690` (X4).
@@ -183,8 +184,65 @@ old tree on the wrong device fails per asset instead of up front, which is worse
 messaging and equally safe. A field the manifest states as 0 is likewise not
 compared: it declared nothing about it.
 
-`--panel x4|x3` on the generator side; X4 = 800x480 / 100 / 48,000, X3 =
-792x528 / 99 / 52,272.
+`--panel x4|x3|t5s3` on the generator side; X4 = 800x480 / 100 / 48,000, X3 =
+792x528 / 99 / 52,272, T5 S3 Pro = 960x540 / 120 / 64,800 (`kPanelT5S3`,
+`WalletAsset.h`).
+
+### The board says its panel (T-185)
+
+A client builds a wallet for one panel at import, and the asset cannot be
+rescaled after (it is the framebuffer, rotated and dithered at its final size).
+Until T-185 nothing told the phone which panel it was talking to, so it built
+every wallet for an X4 and a T5 S3 Pro refused them. Now the board says it, in
+one field, in two places:
+
+```
+INFO panel=t5s3,960,540,120,64800          info, map and tile sync screens
+ERR wrong panel t5s3,960,540,120,64800     a refused wallet asset, wallet screen
+```
+
+`name,width,height,rowBytes,assetBytes`. One formatter writes both,
+`wallet::formatPanelField()` (`WalletAsset.h`), so one parser on the phone
+reads both.
+
+**Why two places.** The wallet screen runs no `info` console: it owns the BLE
+server and its own sync channel, and the console lives only on the map and tile
+sync screens (`sync-channel.md`, "Where the channel lives"). So `INFO panel=`
+never arrives in the connection that sends documents, and the refusal is the
+only answer there. `ingestStatusReason()` stays a bare string table;
+`wrongPanelReason()` (`WalletAssetIngest.h`) appends the field, and
+`MapTransferReceiver::abandonWrongPanel()` sends it.
+
+**The numbers are the answer, the name is a label.** The four numbers are what
+`checkAssetForIngest()` and `panelMatches()` compare. The name comes from
+`panelName()`: an exact match against `kPanelX4`, `kPanelX3`, `kPanelT5S3`, else
+`other`. Never from a model string or a firmware version, both of which travel
+between boards by merge.
+
+**Absent is a state.** No wallet in the build (`env:simulator`) means no
+`setPanelField()` call and no line. A renderer that answers zero for any number
+makes `formatPanelField()` refuse, so the line is omitted and the refusal falls
+back to the bare `wrong panel`, which is the pre-T-185 text exactly. A field that
+would not fit `MapConsoleState::kPanelFieldBytes` (40) is dropped whole, never
+cut.
+
+**Security.** `info` is unauthenticated and the refusal is readable by anyone
+inside a paired session. Panel geometry is what a screenshot already shows, so
+it leaks nothing about the rider. Nothing else may join the field: no board
+name, no document title, no count (parent `CLAUDE.md`, "Security").
+
+**Stack.** The refusal's 53-byte buffer sits in `abandonWrongPanel()`, a
+`noinline` function reached only on that refusal. In `handleChunk()` it would
+grow the frame of every chunk, on the NimBLE host task under the SD write, where
+the S3 headroom is about 1 KB (T-2116).
+
+**What still leaves a trace.** A header-level refusal still leaves an empty
+shard directory behind; that is T-2110's, unchanged here.
+
+Host tests: `WalletPanelField.*` (`test/wallet/WalletIngestTest.cpp`, the field,
+the zero case, the widest field fitting the 63-byte sealed status line) and
+`MapCommandConsole.InfoReportsThePanelOnlyWhenSet`
+(`test/map_command_parser/MapCommandParserTest.cpp`).
 
 ## The manifest is streamed, never held
 

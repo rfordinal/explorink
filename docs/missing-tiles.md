@@ -1436,6 +1436,13 @@ installs `"map"`.
 missing `screen=` as "this firmware cannot say" -- which an older build
 genuinely is -- and never as either screen.
 
+### 2b. `INFO panel=` -- which panel the board draws on
+
+One more `info` line on a build with the wallet, for the phone's wallet import,
+not for tiles: `INFO panel=t5s3,960,540,120,64800`. Omitted with no wallet.
+`wallet-viewer.md`, "The board says its panel (T-185)", has the field and the
+reason.
+
 ### 3. What the panel says while a batch runs
 
 A reactive sync moves 6 kB to 75 kB tiles. A city tile is 258 kB on average and
