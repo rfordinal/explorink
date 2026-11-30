@@ -510,7 +510,16 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   // 2,604 ms a frame against ~570 ms, so it is not something to hand a rider by
   // default (../../../docs/wallet-grey.md).
   const bool greyWanted = wallet::grey::enabled() || page.wantsGrey;
-  if (greyWanted && page.greyPlanes.present) {
+  // While the overlay is wanted, a grey page is shown in its 1bpp form with the
+  // strip on it, and the grey frame replaces it when the strip times out. A grey
+  // frame cannot carry the strip: the plane nudge would darken it, and taking it
+  // off would cost a whole grey frame anyway. The first version simply drew no
+  // strip on grey -- and a photo from the phone is grey by default, so the first
+  // real document on board A showed no controls at all, the exact T-2122 report
+  // (2026-11-30). Every grey level ships its 1bpp page image beside the planes
+  // (WalletSyncPlan), so the fallback is the same page, drawn sooner.
+  const bool overlayFirst = overlayWanted_ && page.pageImage.present;
+  if (greyWanted && page.greyPlanes.present && !overlayFirst) {
     bool fatal = false;
     if (showGreyPage(page, fatal)) {
       // Grey never carries the overlay (header), so none is on the panel now.

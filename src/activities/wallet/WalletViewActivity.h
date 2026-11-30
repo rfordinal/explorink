@@ -73,8 +73,8 @@
 // and taken off again by one FAST frame kOverlayMs later. A pan does not bring it
 // back: a rider who is panning already knows the buttons, and paying a second
 // refresh per pan would double the cost of the interaction design B was measured
-// against. Grey frames never carry it -- grey is a lab path, and a FAST frame on
-// top of grey residue ghosts.
+// against. A grey page shows its 1bpp form while the strip is up and turns grey
+// when it goes: a grey frame itself never carries the strip.
 //
 // ## A level the card does not hold is skipped (T-2123)
 //

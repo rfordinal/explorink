@@ -1105,7 +1105,7 @@ page and level ("Page 1 of 3, Fit"), the four front hints and the two side hints
 | a press that moved nothing (a wall, the first or last page) | on; if already on, its clock restarts |
 | a pan that moved | off -- the rider is already using the buttons |
 | `kOverlayMs` (5 s) after it was drawn, no press | off, one `FAST` frame |
-| a grey frame | never |
+| a grey page | shown in its 1bpp form with the strip; the grey frame replaces it when the strip goes |
 
 Why each rule:
 
@@ -1116,8 +1116,14 @@ Why each rule:
   against.
 - **A press that moved nothing does.** That is the moment a rider is unsure what
   the buttons do, and silence there is the defect T-2122 reported.
-- **Grey never carries it.** Grey is a lab path, and the `FAST` frame that takes
-  the strip off would sit on grey residue.
+- **A grey frame never carries it; a grey page still gets it.** The plane nudge
+  would darken the strip, and taking it off would cost a whole grey frame. So
+  while the strip is wanted the page is drawn from its 1bpp page image, which
+  every grey level ships beside its planes, and when the strip times out the grey
+  frame replaces it. The first cut drew no strip on grey at all, on the belief
+  that grey was a lab path. A photo from the phone is grey by default, so the
+  first real document on board A showed no controls, the exact T-2122 report
+  (2026-11-30, maintainer on the glass).
 
 The hints name what each button does **from here**: OK names the level it goes
 to ("Detail", "1:1", "Fit"), LEFT/RIGHT are blank when the view cannot move
