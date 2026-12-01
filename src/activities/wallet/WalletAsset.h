@@ -736,9 +736,9 @@ inline AssetCheck checkGreyGeometry(const AssetHeader& header, const PageImageSp
   if (payloadBytes != page.rawLen) return AssetCheck::PageImageMismatch;
   if (header.rawLen != page.rawLen) return AssetCheck::PageImageMismatch;
   // The window has to fit. Checked in the plane's own 1bpp stride, because that is
-  // what a panel row is read out of; the 2bpp form is not read by the device at
-  // all, so it is checked against the same 1bpp requirement on purpose -- a grey
-  // image narrower than the panel is a wrong-device asset either way.
+  // what a panel row is read out of, for the 2bpp form too: the device windows it
+  // in plane bytes and reads two 2bpp bytes per plane byte (WalletGreyPage.cpp).
+  // A grey image narrower than the panel is a wrong-device asset either way.
   const uint32_t planeRowBytes = pixelsPerByte == 8u ? page.rowBytes : greyPlaneRowBytes(page.nativeWidth);
   if (planeRowBytes < live.rowBytes || page.nativeHeight < live.height) return AssetCheck::WrongPanel;
   return AssetCheck::Ok;
@@ -753,14 +753,19 @@ inline AssetCheck checkGreyPlanes(const uint8_t* bytes, size_t len, const PageIm
   return checkGreyGeometry(out, page, live, greyPlaneBytes(page) * kGreyPlaneCount, 8u);
 }
 
-// The 2bpp form. Gated here rather than in the host tool so both forms are
-// refused by the same file -- the device does not read it, and the moment
-// something does, this is the gate it goes through.
+// The 2bpp form, which the viewer draws at DETAIL and 1:1 (T-196). Gated here
+// rather than in the host tool so both forms are refused by the same file.
 inline AssetCheck checkGreyImage(const uint8_t* bytes, size_t len, const PageImageSpec& page, const PanelGeometry& live,
                                  AssetHeader& out, bool allowEncrypted = false) {
   const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2);
   if (common != AssetCheck::Ok) return common;
   if (out.assetType != AssetType::PageImageGrey) return AssetCheck::PageImageMismatch;
+  // The format says a multiple of 8, same as the 1bpp page image (wallet-format.md
+  // section 13). The reader relies on it: it windows in plane bytes of 8 pixels and
+  // reads two 2bpp bytes per plane byte, so a width of 964 would let the view pan to
+  // a last plane byte whose 2bpp bytes are not in the row -- OutOfRange, the level
+  // marked failed, after every other pan had worked (review, 2026-12-01).
+  if (page.nativeWidth % 8u != 0) return AssetCheck::PageImageMismatch;
   return checkGreyGeometry(out, page, live, static_cast<uint32_t>(page.rowBytes) * page.nativeHeight, 4u);
 }
 

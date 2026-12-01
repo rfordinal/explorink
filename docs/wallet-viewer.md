@@ -1164,7 +1164,8 @@ Pro answers `no_grey_support` (measured 2026-12-01), and without the check it
 probed for a 2bpp page and said "grey on phone" over a page no grey could change.
 
 **Grey held on the phone.** The phone defers `assetType 6` with full resolution
-(`SyncClass.GREY_ZOOM`, parent `docs/wallet-format.md` section 13). The viewer
+(DETAIL's in `SyncClass.GREY_ZOOM`, 1:1's in `ONE_TO_ONE`; parent
+`docs/wallet-format.md` section 13). The viewer
 checks the file once per page and level (`Storage.exists`, `greyChecked_`), and
 a missing one turns into ` - grey on phone` after `Zoom n/N` on the strip. The
 page is drawn in 1bpp. A grey file that fails while drawing falls back to the

@@ -631,8 +631,14 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
       // A whole-page grey that is not on the card is the phone holding it back
       // until the rider asks for full quality (SyncClass.GREY_ZOOM). Said on the
       // strip, so a photo never turns into dither silently.
+      // Only when the file is really absent: an open can fail on a file that is
+      // there (a card hiccup), and "grey on phone" would then send the rider to
+      // the phone for something already on the card (review, 2026-12-01).
       if (greyForm == wallet::GreyForm::Image && error_ == wallet::Error::NoAsset) {
-        greyOnPhone_[static_cast<uint8_t>(level_)] = true;
+        char path[wallet::kAssetPathBufBytes];
+        if (wallet::buildAssetPath(greySrc->assetId, path, sizeof(path)) && !Storage.exists(path)) {
+          greyOnPhone_[static_cast<uint8_t>(level_)] = true;
+        }
       }
       error_ = wallet::Error::None;
       // Not again on this page and level: a plane-stage failure costs a HALF

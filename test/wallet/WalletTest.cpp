@@ -2480,6 +2480,22 @@ TEST(WalletGreyGate, AcceptsTheBakedPlanesAndThe2bppImage) {
   EXPECT_EQ(checkGreyPlanes(planesFile.data(), planesFile.size(), planes, kPanelX3, h), AssetCheck::WrongPanel);
 }
 
+TEST(WalletGreyGate, RefusesA2bppWidthThatIsNotAMultipleOf8) {
+  // The reader windows in plane bytes of 8 pixels and reads two 2bpp bytes per
+  // plane byte; at a width of 804 the last plane byte's second 2bpp byte is not in
+  // the row, and the rightmost pan failed the level (review, 2026-12-01).
+  const wallet::host::GreyPage& page = greyPage();
+  PageImageSpec odd = greyImageSpec(page);
+  odd.nativeWidth = static_cast<uint16_t>(page.width + 4);  // 4 px over a multiple of 8
+  odd.rowBytes = static_cast<uint16_t>((odd.nativeWidth + 3) / 4);
+  odd.rawLen = static_cast<uint32_t>(odd.rowBytes) * odd.nativeHeight;
+  const std::vector<uint8_t> payload(odd.rawLen, 0xFF);
+  const auto file =
+      wallet::host::buildAssetFile(AssetType::PageImageGrey, kBitDepth2, odd.nativeWidth, odd.nativeHeight, payload);
+  AssetHeader h;
+  EXPECT_EQ(checkGreyImage(file.data(), file.size(), odd, kPanelX4, h), AssetCheck::PageImageMismatch);
+}
+
 TEST(WalletGreyGate, RefusesTheOtherFormInEitherSlot) {
   const wallet::host::GreyPage& page = greyPage();
   AssetHeader h;

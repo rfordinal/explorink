@@ -129,10 +129,13 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
     }
   }
   open_ = true;
+  // B/row is the file's own stride (2bpp for the image form); B/plane is one 1bpp
+  // plane in the stride this reader windows in -- the earlier line printed the 2bpp
+  // stride times the height as a plane, twice the real size (review, 2026-12-01).
   LOG_INF(kLogTag, "grey %s open: %s %ux%u, %u B/row, %lu B/plane, step %u,%u%s",
           form == GreyForm::Image ? "page (2bpp)" : "planes", page.assetId, static_cast<unsigned>(page.nativeWidth),
-          static_cast<unsigned>(page.nativeHeight), static_cast<unsigned>(page.rowBytes),
-          static_cast<unsigned long>(greyPlaneBytes(page)), static_cast<unsigned>(page.windowStepX),
+          static_cast<unsigned>(page.nativeHeight), static_cast<unsigned>(srcRowBytes_),
+          static_cast<unsigned long>(spec_.rowBytes) * spec_.nativeHeight, static_cast<unsigned>(page.windowStepX),
           static_cast<unsigned>(page.windowStepY), encrypted_ ? ", encrypted" : "");
   return GreyOutcome::Ok;
 }
@@ -303,7 +306,10 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
       planeCache ? readImageAllPlanes(xByte, y, rows, renderer.getFrameBuffer(), lsbCache, msbCache, rowBytes)
                  : readPlaneRows(GreyPlane::Base, xByte, y, rows, renderer.getFrameBuffer(), rowBytes);
   timings.baseCardUs = micros() - tStart;
-  timings.cardBytes += rowBytes * rows;
+  // Bytes off the card, not bytes into the panel: the 2bpp form reads two source
+  // bytes per plane byte, and with the cache this pass is the only card read.
+  const uint32_t srcPerPlaneByte = form_ == GreyForm::Image ? 2u : 1u;
+  timings.cardBytes += rowBytes * rows * srcPerPlaneByte;
   if (base != GreyOutcome::Ok) {
     // Nothing has been written to the controller yet, and the framebuffer holds a
     // half-read frame the caller is about to replace (the viewer draws the same
@@ -339,8 +345,10 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
         planes = readPlaneRows(plane, xByte, y + band, bandRows, scratch.get(), rowBytes);
       }
       const uint32_t tWrite = micros();
+      // With the cache this is a memcpy: its time still lands here (it is the
+      // fetch step of the band), but no card bytes do.
       timings.planeCardUs += tWrite - tRead;
-      timings.cardBytes += rowBytes * bandRows;
+      if (!planeCache) timings.cardBytes += rowBytes * bandRows * srcPerPlaneByte;
       if (planes != GreyOutcome::Ok) break;
       renderer.writeGrayscalePlaneStrip(plane == GreyPlane::Lsb, scratch.get(), static_cast<int>(band),
                                         static_cast<int>(bandRows));

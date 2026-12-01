@@ -12,15 +12,22 @@ uint8_t valueOf(const uint8_t* row2bpp, uint32_t x) { return (row2bpp[x / 4] >> 
 }  // namespace
 
 TEST(WalletGreyUnpack, EveryByteAndPlaneMatchesThePerPixelTable) {
-  // Two source bytes per plane byte, so a row of 128 source bytes covers all 256
-  // byte values twice over in both positions.
-  uint8_t src[512];
-  for (int i = 0; i < 512; ++i) src[i] = static_cast<uint8_t>(i & 0xFF);
+  // Two source bytes per plane byte: the high nibble comes from src[2k], the low
+  // from src[2k+1]. The first 256 plane bytes put every value k in the high slot
+  // and 255-k in the low one; the next 256 swap them, so each of the 256 values
+  // passes through both slots.
+  uint8_t src[1024];
+  for (int k = 0; k < 256; ++k) {
+    src[2 * k] = static_cast<uint8_t>(k);
+    src[2 * k + 1] = static_cast<uint8_t>(255 - k);
+    src[512 + 2 * k] = static_cast<uint8_t>(255 - k);
+    src[512 + 2 * k + 1] = static_cast<uint8_t>(k);
+  }
   for (uint8_t p = 0; p < wallet::kGreyPlaneCount; ++p) {
     const auto plane = static_cast<GreyPlane>(p);
-    uint8_t dst[256] = {0};
+    uint8_t dst[512] = {0};
     wallet::greyImageRowToPlane(src, dst, sizeof(dst), plane);
-    for (uint32_t x = 0; x < 256 * 8; ++x) {
+    for (uint32_t x = 0; x < 512 * 8; ++x) {
       const bool want = wallet::greyPlaneBit(wallet::greyShadeFromValue(valueOf(src, x)), plane);
       ASSERT_EQ(want, bitOf(dst, x)) << "plane " << int(p) << " pixel " << x;
     }
