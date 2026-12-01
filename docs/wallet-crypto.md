@@ -904,7 +904,7 @@ one file plus the parser.
 
 **Measured 2026-12-01** (`c7eb54f7`, phone S10, 50 documents each):
 
-| board | manifest on BLE | heap during the sync | host stack left after a root install |
+| board | manifest on BLE | heap during the sync | host stack left after a root install (before `15d549d9`) |
 |---|---|---|---|
 | X3 (C3) | 19 s, 2 list pages, 8 chunks | min free 26,088 B, largest block never under 24 KB | 496 of 4,096 B |
 | X4 Pro (S3) | root over 10 files in under 1 s | not logged | 576 of 5,120 B |
@@ -913,10 +913,23 @@ one file plus the parser.
 **The root's install runs on the NimBLE host task**, inside the write that
 delivers its last chunk: the tree walk, every file read and the sweep. That task
 overflowed on the X4 Pro before the id windows and the `Sha256` moved to the heap
-(parent repo `docs/crashes/2026-12-01-x4pro-root-install-crash/`). The margin left
-is the table's last column, logged on every install as
-`stack left after the install: N B`. It is thin; moving the install off the host
-task is the real fix and is open in T-2124.
+(parent repo `docs/crashes/2026-12-01-x4pro-root-install-crash/`).
+
+**The install is not what sets the depth.** `WalletSyncLink::probeHostStack()`
+logs each new low with its step: on the X3 the stack was already at 592 B after
+the first BEGIN and the root took it to 496 B, 96 B more; the deepest frame there
+is a formatted log line under the frame handler. So since `15d549d9` the host
+stack is 1 KB larger on both families (`platformio.ini`, 5,120 C3 and 6,144 S3)
+and the install path logs nothing. Measured the same day with the same phone:
+
+| board | stack | lowest after a root install | heap min free during the sync |
+|---|---|---|---|
+| X3 (C3) | 5,120 B | 1,584 B (1,616 before the root) | 24,392 B (26,088 at 4,096) |
+| X4 Pro (S3) | 6,144 B | 1,600 B, root over 10 files | not logged |
+
+Moving the install off the host task stays open, for time rather than stack: the
+tree walk re-reads the root per 8 list pages and each list page per 8 chunks,
+810 ms for 50 documents on the X3 against the phone's 10 s write timeout.
 
 ### `index.bak` is the half-swap survivor, and nothing else
 
