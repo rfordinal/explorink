@@ -553,8 +553,9 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   // ../../../docs/wallet-grey.md). Off by default, so a card with no grey assets
   // and a build nobody switched behave exactly as before.
   // The document decides, the switch overrides. `CMD:WALLETGREY on` forces grey
-  // wherever the assets exist (a lab affordance for comparing the two on the
-  // panel); left alone, a document gets grey only if it asked for it. Grey costs
+  // wherever the assets are on the card (a lab affordance for comparing the two
+  // on the panel -- the phone sends no grey for a black-and-white document, so a
+  // B&W one has grey only if an earlier sync left it there); left alone, a document gets grey only if it asked for it. Grey costs
   // 2,604 ms a frame against ~570 ms, so it is not something to hand a rider by
   // default (../../../docs/wallet-grey.md).
   // Only on a panel that can draw grey at all. The X4 Pro answers no_grey_support
