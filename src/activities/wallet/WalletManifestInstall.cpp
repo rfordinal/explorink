@@ -3,8 +3,6 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
 
 #include <cstdio>
 #include <cstring>
@@ -57,7 +55,6 @@ ManifestInstallStatus installPart(const ManifestKind kind, const char* idHex, co
   // is replaced, never trusted -- "skip if present" alone would keep a bad
   // chunk bad for ever (T-2124 review, B2).
   if (Storage.exists(finalPath) && verifySealedFileAt(finalPath, kind, idHex, error)) {
-    LOG_INF(kLogTag, "%s already on the card", finalPath);
     return ManifestInstallStatus::Ok;
   }
   Storage.mkdir(kind == ManifestKind::List ? kWalletListDir : kWalletChunkDir);
@@ -212,7 +209,10 @@ void sweep() {
     }
     if (Storage.remove(path)) ++removed;
   }
-  LOG_INF(kLogTag, "sweep: %u of %u manifest files removed", removed, static_cast<unsigned>(set.count));
+  // No log line here: this runs on the NimBLE host task at its deepest, and a
+  // formatted log line (a 256 B buffer plus newlib's printf) was the deepest thing
+  // on a C3's host stack (T-2124 stack review). `removed` is kept for a debugger.
+  (void)removed;
 }
 
 ManifestInstallStatus installRoot(const uint8_t* sealed, const size_t len, char missingId[kFileIdBufBytes]) {
@@ -251,19 +251,15 @@ ManifestInstallStatus installRoot(const uint8_t* sealed, const size_t len, char 
   }
 
   sweep();
-  // The root's install is the deepest thing the NimBLE host task does: a tree
-  // walk, a file read, the parser and SdFat, all in the write callback. It
-  // overflowed that stack once (docs/crashes/2026-12-01-x4pro-root-install-crash
-  // in the parent repo), so the margin is logged as a number on every install,
-  // not assumed.
-  LOG_INF(kLogTag, "stack left after the install: %u B", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+  // The margin this install leaves is measured by WalletSyncLink::probeHostStack,
+  // after the frame returns, so it costs this path nothing. A log line here was
+  // itself the deepest thing on the C3's host stack (T-2124 stack review).
   // Pre-v3 files, which nothing reads any more. Their documents' assets stay:
   // orphan assets are out of this task (docs/tasks/T-2124.md).
   for (const char* old :
        {"/explorink/wallet/manifest.enc", "/explorink/wallet/manifest.bak", "/explorink/wallet/manifest.json"}) {
     if (Storage.exists(old) && !Storage.remove(old)) LOG_ERR(kLogTag, "the old %s is still on the card", old);
   }
-  LOG_INF(kLogTag, "wallet list installed");
   return ManifestInstallStatus::Ok;
 }
 
