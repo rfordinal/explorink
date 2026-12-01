@@ -47,16 +47,17 @@ bool ctrDecryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t iv[kAsset
 }
 
 GcmResult gcmDecryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, const size_t nonceLen,
-                            const uint8_t* tag, const size_t tagLen, uint8_t* data, const size_t len) {
+                            const uint8_t* aad, const size_t aadLen, const uint8_t* tag, const size_t tagLen,
+                            uint8_t* data, const size_t len) {
   if (key == nullptr || nonce == nullptr || tag == nullptr || data == nullptr) return GcmResult::Failed;
 
   mbedtls_gcm_context gcm;
   mbedtls_gcm_init(&gcm);
   int rc = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, static_cast<unsigned int>(kWalletKeyLen * 8));
   if (rc == 0) {
-    // No associated data: the generator seals with none, so the envelope around
-    // this ciphertext is not covered by the tag (WalletCrypto.h).
-    rc = mbedtls_gcm_auth_decrypt(&gcm, len, nonce, nonceLen, nullptr, 0, tag, tagLen, data, data);
+    // The header and the expected file id as AAD (v3, T-2124): the envelope is
+    // covered by the tag, and a file under another name fails it.
+    rc = mbedtls_gcm_auth_decrypt(&gcm, len, nonce, nonceLen, aad, aadLen, tag, tagLen, data, data);
   }
   mbedtls_gcm_free(&gcm);
   if (rc == 0) return GcmResult::Ok;
@@ -73,8 +74,9 @@ GcmResult gcmDecryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* non
   return GcmResult::Failed;
 }
 
-bool gcmEncryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, const size_t nonceLen, uint8_t* data,
-                       const size_t len, uint8_t* tag, const size_t tagLen) {
+bool gcmEncryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, const size_t nonceLen,
+                       const uint8_t* aad, const size_t aadLen, uint8_t* data, const size_t len, uint8_t* tag,
+                       const size_t tagLen) {
   if (key == nullptr || nonce == nullptr || data == nullptr || tag == nullptr) return false;
   if (len == 0 || tagLen != kGcmTagLen) return false;
 
@@ -82,12 +84,11 @@ bool gcmEncryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, c
   mbedtls_gcm_init(&gcm);
   bool ok = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, static_cast<unsigned int>(kWalletKeyLen * 8)) == 0;
   if (ok) {
-    // No associated data, because the reader verifies with none: the envelope
-    // around this ciphertext is outside the tag by format, not by oversight
-    // (WalletCrypto.h, parseManifestEnvelope). In place is allowed -- gcm.c
-    // refuses a partial overlap, not an identical pointer -- and is what keeps
-    // one 32 KB buffer instead of two.
-    ok = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, len, nonce, nonceLen, nullptr, 0, data, data, tagLen,
+    // The header and the file id as AAD, the same bytes the reader rebuilds
+    // from the name it opens (WalletCrypto.h, buildManifestAad). In place is
+    // allowed -- gcm.c refuses a partial overlap, not an identical pointer -- and
+    // is what keeps one 8 KB buffer instead of two.
+    ok = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, len, nonce, nonceLen, aad, aadLen, data, data, tagLen,
                                    tag) == 0;
   }
   mbedtls_gcm_free(&gcm);

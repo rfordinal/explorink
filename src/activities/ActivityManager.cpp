@@ -278,8 +278,12 @@ void ActivityManager::goToWallet(const int itemIndex, const int codeIndex) {
   // itself by calling back in here once the session has K, so the decision picks
   // Browse the second time round (WalletUnlockActivity.h). After that unlock an
   // empty card draws "No wallet on the card", which is then the truth.
+  // The last fact was "a cleartext tree": a card holds only the sealed form since
+  // manifest v3 (T-2124), so it is now "an old-format wallet", which browses with
+  // no key only to say "send it again from the phone" instead of offering setup
+  // over a card that holds documents.
   const WalletEntry entry = walletEntryDecide(wallet::KeyStore::isProvisioned(), wallet::Session::instance().hasKey(),
-                                              wallet::treeIsEncrypted(), Storage.exists(wallet::kManifestPath));
+                                              wallet::treeIsEncrypted(), wallet::cardHoldsOldWallet());
   LOG_DBG("WALLET", "entry: %s",
           entry == WalletEntry::Browse  ? "browse"
           : entry == WalletEntry::Gate  ? "gate"

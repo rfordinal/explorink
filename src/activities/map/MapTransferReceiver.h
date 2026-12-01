@@ -383,14 +383,22 @@ class MapTransferReceiver {
   // separate machine rather than a mode on the one above, because the two are
   // opposites: an asset is encrypted chunk by chunk and never held, a manifest
   // is held whole and sealed in one shot -- and the reason for that is the read
-  // path's 32 KB cap (WalletManifestIngest.h). It owns the plaintext buffer,
+  // path's 8 KB per-file cap (WalletManifestIngest.h). It owns the plaintext buffer,
   // which is why dropping this pointer is what frees it.
   std::unique_ptr<wallet::ManifestIngest> manifestIngest_;
+  // Which manifest v3 file the transfer in flight is (root, list page, chunk)
+  // and, for the last two, its id -- parsed off the request path at begin, so
+  // the card name is derived from it and never taken from the request.
+  wallet::ManifestKind manifestKind_ = wallet::ManifestKind::Root;
+  char manifestId_[wallet::kFileIdBufBytes] = {0};
+  // `missing <id>`: the one refusal whose text carries data, so it needs a
+  // buffer that outlives the call that builds it.
+  char missingReason_[8 + wallet::kFileIdBufBytes] = {0};
   // Takes the manifest's plaintext buffer out of the sealer under g_mux, so
   // exactly one of the two tasks can ever own it. The host task takes it before
   // it writes a byte of it -- a raw pointer handed to a blocking write is a
   // pointer the other task can free underneath -- and the activity task takes
-  // it from abandon() to wipe it. The wipe is up to 32 KB and happens outside
+  // it from abandon() to wipe it. The wipe is up to 8 KB and happens outside
   // the lock, on memory nobody else can reach by then.
   std::unique_ptr<uint8_t[]> takeManifestBuffer(size_t& length);
   // takeManifestBuffer() plus the wipe, for the caller that only wants it gone.

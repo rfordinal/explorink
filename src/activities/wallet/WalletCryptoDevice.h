@@ -52,8 +52,11 @@ enum class GcmResult : uint8_t {
 // In place is allowed and is what the manifest read does: mbedtls refuses only a
 // partial overlap, not an identical pointer (mbedtls/library/gcm.c, the
 // `output > input` guard).
-GcmResult gcmDecryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, size_t nonceLen, const uint8_t* tag,
-                            size_t tagLen, uint8_t* data, size_t len);
+//
+// `aad` is authenticated and not decrypted: for a manifest file it is the header
+// plus the file id the reader expects (WalletCrypto.h, buildManifestAad).
+GcmResult gcmDecryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, size_t nonceLen, const uint8_t* aad,
+                            size_t aadLen, const uint8_t* tag, size_t tagLen, uint8_t* data, size_t len);
 
 // AES-256-GCM seal of a buffer in place, with the tag written out separately.
 // The manifest's write half: `data` goes in as plaintext and comes out as
@@ -63,15 +66,15 @@ GcmResult gcmDecryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* non
 // `mbedtls_gcm_update()` buffers in whole blocks and the pinned ESP-IDF
 // (5.5.2.260206) documents `output_size >= input_length + 15` as always
 // sufficient. A streamed seal would accept a manifest of any size, and this same
-// device refuses to *read* one above kMaxEncryptedManifestBytes. The plaintext
+// device refuses to *read* one above kMaxSealedManifestFileBytes. The plaintext
 // is therefore buffered and bounded first (WalletCrypto.h,
 // kMaxManifestPlaintextBytes), which is what makes a one-shot call the right
 // shape rather than a limitation.
 //
 // The nonce is the caller's: it goes in the cleartext envelope, so the caller is
 // the one that has to write the same bytes into both places.
-bool gcmEncryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, size_t nonceLen, uint8_t* data,
-                       size_t len, uint8_t* tag, size_t tagLen);
+bool gcmEncryptInPlace(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, size_t nonceLen, const uint8_t* aad,
+                       size_t aadLen, uint8_t* data, size_t len, uint8_t* tag, size_t tagLen);
 
 // AES-256-GCM encrypt, for wrapping the wallet key. `out` is
 // nonce || ciphertext || tag, kWrappedKeyLen bytes.

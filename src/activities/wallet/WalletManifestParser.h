@@ -5,45 +5,36 @@
 
 #include "StreamingJsonParser.h"
 #include "WalletAsset.h"
+#include "WalletCrypto.h"
 
-// Reads /explorink/wallet/manifest.json without ever holding it in RAM.
+// Reads one manifest v3 file -- a root, a list page or a chunk -- as it is fed,
+// without holding it.
 //
-// The manifest is fed through StreamingJsonParser (lib/JsonParser) in small
-// chunks, exactly like ReleaseJsonParser reads a GitHub release. Nothing is
-// buffered but the answer the caller asked for, so a manifest with a hundred
-// pages costs the same RAM as one with one page.
+// v3 splits the wallet's list into files of at most 8 KB (parent repo
+// docs/wallet-format.md, section 8): the root names the list pages, a list page
+// names, per document, the chunks that hold its pages, and a chunk holds page
+// records. Every question the screens ask is answered by walking that chain one
+// file at a time; WalletManifestReader.h does the walking, this class answers
+// "what does this one file say about what I am looking for".
 //
-// Three questions, one parser:
+// The viewer re-runs a lookup on every tile step rather than caching the whole
+// answer. A chunk read is at most 8 KB off the card; a FAST refresh is 500 ms
+// (../../../docs/refresh-modes.md). The store caches only which chunk holds the
+// open page (WalletStore.cpp), so a tile step opens one file.
 //
-//   * `beginList()`  -- what items are on the card (title, page count). The
-//     browse screen's list.
-//   * `beginLookup()` -- for one item, one page: the grid of every level and
-//     the assetId of one tile. The viewer's whole per-screen need.
-//   * `beginCodeLookup()` -- for one item: how many machine-readable codes it
-//     has across all its pages, and the one at a given index. The code screen's
-//     whole per-screen need, and what tells the browse screen whether LEFT and
-//     RIGHT have anything to do.
-//
-// The viewer re-runs a lookup on every tile step rather than caching a table of
-// assetIds. A manifest read is a few KB off the card; a FAST refresh is 500 ms
-// (../../../docs/refresh-modes.md). Re-reading costs nothing measurable and it
-// caps the viewer's resident RAM at a few hundred bytes with no ceiling on how
-// many tiles a level may have.
-//
-// Pure: no Storage, no renderer, no globals. The Storage glue lives in
-// WalletStore, and test/wallet drives this class off in-memory strings.
+// Pure: no Storage, no renderer, no globals. test/wallet drives it off strings.
 namespace wallet {
 
 // A title long enough for "Vehicle registration certificate" and no longer.
 inline constexpr size_t kTitleBufBytes = 48;
+// A list page's or chunk's id as text: 16 hex characters and the terminator.
+inline constexpr size_t kFileIdBufBytes = kManifestFileIdLen * 2 + 1;
 
 struct ItemEntry {
   char title[kTitleBufBytes] = {0};
   uint16_t pageCount = 0;
-  // Machine-readable codes across all the item's pages. Counted in the same list
-  // pass, so the browse row can say "1 code" and the rider knows before pressing
-  // that LEFT/RIGHT have something to walk. Two bytes a row against a second
-  // manifest pass per row.
+  // Machine-readable codes across all the item's pages, straight off the list
+  // page, so the browse row can say "1 code" without opening a chunk.
   uint16_t codeCount = 0;
 };
 
@@ -52,32 +43,23 @@ struct LevelGrid {
   uint8_t rows = 0;
   // The generator's focal tile for this level ("defaultTileX"/"defaultTileY"):
   // the centre biased top-left, so a 4x4 grid points at 1,1 where a page's text
-  // starts rather than at the top-left margin. A hint, not a constraint -- the
-  // viewer opens a level here and the arrows go wherever they like afterwards.
+  // starts rather than at the top-left margin. A hint, not a constraint.
   uint8_t defaultCol = 0;
   uint8_t defaultRow = 0;
 };
 
 struct PageLookup {
-  // The document's own answer to "show me in grey", read off the manifest item.
-  // Grey is a per-document property (docs/wallet-grey.md): worth 2,604 ms a frame
-  // for a scan or a photo, not for a page of text the rider pans around. The
-  // CMD:WALLETGREY switch is a lab override on top of this, never the policy.
+  // The document's own answer to "show me in grey", read off its list entry.
+  // Grey is a per-document property (docs/wallet-grey.md).
   bool wantsGrey = false;
   bool itemFound = false;
   bool pageFound = false;
   bool assetFound = false;
   char assetId[kAssetIdBufBytes] = {0};
-  // The requested level's whole-page image, when it has one. Filled for the
-  // requested level only -- the viewer re-runs a lookup on a level change, so
-  // carrying the other two would be dead weight (design B).
+  // The requested level's whole-page image, when it has one.
   PageImageSpec pageImage;
-  // The same level in grey (P2b), from the manifest's `greyPlanes` and
-  // `greyPageImage` objects. `greyPlanes` is the baked one-screen form the device
-  // draws at FIT; `greyImage` is the 2bpp whole-page form it draws at DETAIL and
-  // 1:1 (T-196), and the host preview renders it too. A level may carry
-  // neither, and a card with neither behaves exactly as it did before P2b
-  // (../../../docs/wallet-grey.md).
+  // The same level in grey: `greyPlanes` is the baked one-screen form drawn at
+  // FIT, `greyImage` the 2bpp whole page drawn at DETAIL and 1:1 (T-196).
   PageImageSpec greyPlanes;
   PageImageSpec greyImage;
   LevelGrid grid[kLevelCount] = {};
@@ -85,21 +67,62 @@ struct PageLookup {
   char title[kTitleBufBytes] = {0};
 };
 
-// One item's machine-readable codes.
-//
-// Codes belong to a **page** in the manifest, but a rider walks the codes of a
-// **document**: the boarding pass and its bag tag are one item with one code
-// each, and nobody thinks of them as "page 1's code" and "page 2's code". So the
-// walk is item-wide and the order is the manifest's -- pages in order, and each
-// page's `codes` array in order.
+// One item's machine-readable codes. Codes belong to a page, but a rider walks
+// the codes of a document, so the walk is item-wide: pages in order, each page's
+// `codes` array in order.
 struct CodeLookup {
   bool itemFound = false;
-  // Every code the item carries, on every page. What decides whether the browse
-  // screen's LEFT/RIGHT do anything at all.
   uint16_t codeCount = 0;
   char title[kTitleBufBytes] = {0};
-  // The code at the requested index, when the item has one there.
   CodeEntry code;
+};
+
+// One list page the root names, with where its items start in display order.
+struct ListRef {
+  char id[kFileIdBufBytes] = {0};
+  uint32_t firstItem = 0;
+  uint16_t count = 0;
+};
+
+// The most list pages one browse window can touch. A list page always holds at
+// least one document, so a window of this many rows touches at most this many.
+inline constexpr uint8_t kMaxListRefs = 24;
+
+// What the root says.
+struct RootScan {
+  uint32_t formatVersion = 0;
+  uint32_t walletVersion = 0;
+  DeclaredPanel panel;
+  // Every document in the wallet, summed over the root's list pages.
+  uint32_t totalItems = 0;
+  // The list pages overlapping the window the caller asked for, in order.
+  uint8_t refCount = 0;
+  ListRef refs[kMaxListRefs];
+};
+
+// One document's list entry, and the run of it the caller asked about.
+struct EntryLookup {
+  bool found = false;
+  char itemId[kAssetIdBufBytes] = {0};
+  char title[kTitleBufBytes] = {0};
+  bool grey = false;
+  uint16_t pageCount = 0;
+  uint16_t codeCount = 0;
+  // The run that holds the wanted page (page mode) or the wanted code (code
+  // mode). A run is [chunkId, firstPage, pageCount, codeCount].
+  bool runFound = false;
+  char chunkId[kFileIdBufBytes] = {0};
+  uint16_t runFirstPage = 0;
+  uint16_t runPageCount = 0;
+  // Code mode: the wanted code's index inside that run's pages.
+  uint16_t codeInRun = 0;
+};
+
+// Every list page or chunk id a file names, in order, for the install's "does
+// the card hold everything this root reaches" walk and the sweep's keep set.
+struct RefSink {
+  void* ctx = nullptr;
+  void (*fn)(void* ctx, ManifestKind kind, const char* id) = nullptr;
 };
 
 class ManifestParser {
@@ -109,34 +132,39 @@ class ManifestParser {
   ManifestParser(const ManifestParser&) = delete;
   ManifestParser& operator=(const ManifestParser&) = delete;
 
-  // List mode: fill up to `max` entries. `itemsSeen()` still counts every item
-  // in the manifest, so a truncated list can say so out loud.
-  void beginList(ItemEntry* out, uint16_t max);
-  // Lookup mode: one item, one page, one tile. Grids for all three levels come
-  // along in the same pass because they are six bytes and the viewer needs them
-  // to clamp its arrows.
-  void beginLookup(int itemIndex, int pageIndex, Level level, uint8_t col, uint8_t row);
-  // Code mode: one item, one code index. `codeCount` comes out filled whatever
-  // the index was, so a caller that only wants "does this item have codes" asks
-  // for index 0 and reads the count.
-  void beginCodeLookup(int itemIndex, int codeIndex);
+  // Root: version, panel, total item count, and the list pages overlapping
+  // display rows [first, first + count). `sink`, when set, hears every list id.
+  void beginRoot(uint32_t first, uint32_t count, RefSink sink = {});
+  // List page, browse mode: entries with local index in [lo, hi) are written to
+  // out[local - lo]. `itemsSeen()` counts every entry in the file.
+  void beginListItems(ItemEntry* out, uint16_t lo, uint16_t hi);
+  // List page, one entry: the run holding page `page`. `sink` hears every chunk.
+  void beginEntryForPage(uint16_t local, uint16_t page, RefSink sink = {});
+  // List page, one entry: the run holding the item's code number `code`.
+  void beginEntryForCode(uint16_t local, uint16_t code);
+  // Chunk: page `page` of item `itemId`, the grids, the tile at col,row and the
+  // requested level's images.
+  void beginChunkPage(const char* itemId, uint16_t page, Level level, uint8_t col, uint8_t row);
+  // Chunk: code number `codeInRun` across item `itemId`'s pages
+  // [firstPage, firstPage + pageCount), in page order.
+  void beginChunkCode(const char* itemId, uint16_t firstPage, uint16_t pageCount, uint16_t codeInRun);
 
   void feed(const char* data, size_t len);
 
   bool hasError() const { return parser.hasError() || overflowed; }
-  uint32_t formatVersion() const { return formatVersion_; }
-  uint32_t walletVersion() const { return walletVersion_; }
-  // What the manifest says it was built for. `present` false means the manifest
-  // predates the field (WalletAsset.h, DeclaredPanel).
-  const DeclaredPanel& panel() const { return panel_; }
 
+  const RootScan& root() const { return root_; }
   uint16_t itemsStored() const { return stored; }
   uint32_t itemsSeen() const { return seen; }
+  const EntryLookup& entry() const { return entry_; }
   const PageLookup& lookup() const { return result; }
-  const CodeLookup& codes() const { return codeResult; }
+  const CodeEntry& code() const { return code_; }
+  // Chunk modes: the item's page records seen in this chunk, so a reader can
+  // tell "the chunk does not hold the page the list promised" from a miss.
+  bool pageRecordFound() const { return pageRecordFound_; }
 
  private:
-  enum class Mode : uint8_t { List, Lookup, Codes };
+  enum class Mode : uint8_t { Root, ListItems, EntryPage, EntryCode, ChunkPage, ChunkCode };
 
   // Where in the document we are. One entry per open object/array, so the
   // meaning of a key never depends on guessing a depth number.
@@ -144,8 +172,12 @@ class ManifestParser {
     Other,
     Root,
     Panel,
+    ListsArr,
+    ListPair,
     ItemsArr,
     Item,
+    RunsArr,
+    Run,
     PagesArr,
     Page,
     Levels,
@@ -170,7 +202,7 @@ class ManifestParser {
   static void sOnArrayStart(void* ctx);
   static void sOnArrayEnd(void* ctx);
 
-  void reset();
+  void reset(Mode mode);
   void onKey(const char* key, size_t len);
   void onString(const char* value, size_t len);
   void onNumber(const char* value, size_t len);
@@ -181,72 +213,92 @@ class ManifestParser {
   Ctx top() const { return depth > 0 ? stack[depth - 1] : Ctx::Other; }
   void push(Ctx ctx);
   bool keyIs(const char* name) const;
+  void commitPair();
+  void commitRun();
   void commitItem();
   void commitAsset();
   void commitCode();
+  // The page record in play is the one asked for: its item and page are known
+  // and match. Decided when both have arrived, which the format puts first.
+  bool pageWanted() const { return recordMatches; }
+  void decideRecord();
   // Copies a UTF-8 string into a fixed buffer, cutting on a codepoint boundary
   // rather than mid-sequence -- half a glyph draws as a replacement box.
   static void copyText(char* dst, size_t dstLen, const char* src, size_t srcLen);
 
   StreamingJsonParser parser;
-  Mode mode = Mode::List;
+  Mode mode = Mode::Root;
+  RefSink sink_;
 
   Ctx stack[kMaxDepth] = {};
   uint8_t depth = 0;
   // Containers we could not push because the document nests deeper than the
-  // parser allows. Counted so the pops stay balanced instead of unwinding the
-  // real stack.
+  // parser allows. Counted so the pops stay balanced.
   uint16_t extraDepth = 0;
   bool overflowed = false;
 
   char key[kKeyBufBytes] = {0};
 
-  uint32_t formatVersion_ = 0;
-  uint32_t walletVersion_ = 0;
-  DeclaredPanel panel_;
+  // Tuples ([id, n, ...]) have no keys, so their fields are read by position.
+  uint8_t tuplePos = 0;
+  char tupleId[kFileIdBufBytes] = {0};
+  uint32_t tupleNum[3] = {0, 0, 0};
 
-  // List mode
+  // Root mode
+  uint32_t wantFirst = 0;
+  uint32_t wantCount = 0;
+  RootScan root_;
+
+  // List modes
   ItemEntry* out = nullptr;
-  uint16_t outMax = 0;
+  uint16_t lo = 0;
+  uint16_t hi = 0;
   uint16_t stored = 0;
   uint32_t seen = 0;
+  uint16_t wantLocal = 0;
+  uint16_t wantPage = 0;
+  uint16_t wantCode = 0;
+  EntryLookup entry_;
+  // The entry being read
+  int itemIndex = -1;
+  char itemId[kAssetIdBufBytes] = {0};
+  char itemTitle[kTitleBufBytes] = {0};
+  bool itemGrey = false;
+  uint16_t itemPages = 0;
+  uint16_t itemCodes = 0;
+  // Codes in the runs closed so far in the wanted entry: the cursor the code
+  // lookup matches its index against.
+  uint32_t codesBefore = 0;
 
-  // Lookup mode
-  int wantItem = -1;
-  int wantPage = -1;
+  // Chunk modes
+  char wantItemId[kAssetIdBufBytes] = {0};
+  uint16_t wantFirstPage = 0;
+  uint16_t wantPageCount = 0;
+  uint16_t wantCodeInRun = 0;
   Level wantLevel = Level::Fit;
   uint8_t wantCol = 0;
   uint8_t wantRow = 0;
   PageLookup result;
-
-  // Code mode
-  int wantCode = -1;
-  CodeLookup codeResult;
-  // True only while inside the code object the caller asked for. `codeCount`
-  // doubles as the cursor: the code being read is the codeCount-th of the item.
+  CodeEntry code_;
+  bool pageRecordFound_ = false;
+  // The page record being read
+  char recordItem[kAssetIdBufBytes] = {0};
+  bool recordItemKnown = false;
+  int32_t recordPage = -1;
+  bool recordMatches = false;
+  // Codes counted so far across the wanted item's pages in this chunk.
+  uint16_t codesSeen = 0;
   bool inWantedCode = false;
 
-  // Cursor through the document
-  int itemIndex = -1;
-  int pageIndex = -1;
-  uint16_t pagesInItem = 0;
-  char itemTitle[kTitleBufBytes] = {0};
   Level levelInPlay = Level::Fit;
   bool levelKnown = false;
-
-  // Codes closed so far in the item being read. Both the per-item total and the
-  // cursor the code lookup matches its index against.
-  uint16_t codesInItem = 0;
 
   // The asset object currently being read
   char assetId[kAssetIdBufBytes] = {0};
   uint16_t assetCol = 0;
   uint16_t assetRow = 0;
   // The image spec being filled while inside a `pageImage` / `greyPlanes` /
-  // `greyPageImage` object of the level being looked up, or null when the object
-  // belongs to some other level, item or page. One pointer instead of three
-  // flags: the three objects carry identical fields, so the only thing that
-  // differs is which slot they land in.
+  // `greyPageImage` object of the wanted level, or null otherwise.
   PageImageSpec* wantedImage = nullptr;
 };
 

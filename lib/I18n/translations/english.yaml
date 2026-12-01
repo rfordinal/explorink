@@ -749,6 +749,8 @@ STR_WALLET_NO_CARD: "Cannot read the card"
 STR_WALLET_NO_CARD_SUB: "Put it back and open this again"
 STR_WALLET_BAD_KEY: "Wrong key, or the wallet list was altered"
 STR_WALLET_TOO_BIG: "Wallet list is too big for this device"
+STR_WALLET_OLD_FORMAT: "Old wallet format. Send it again from the phone"
+STR_WALLET_PART_MISSING: "Part of the wallet list is missing. Sync again"
 STR_WALLET_ASSET_DECRYPT: "This page did not decrypt"
 # Shown instead of the count when the list came from manifest.bak, i.e. a sync
 # was cut between the two renames that swap a new list in. Under forty

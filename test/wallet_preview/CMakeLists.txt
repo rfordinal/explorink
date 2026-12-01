@@ -2,6 +2,7 @@
 add_executable(wallet_preview
   wallet_preview.cpp
   ${REPO_ROOT}/src/activities/wallet/WalletManifestParser.cpp
+  ${REPO_ROOT}/src/activities/wallet/WalletManifestReader.cpp
   ${REPO_ROOT}/lib/JsonParser/StreamingJsonParser.cpp
 )
 

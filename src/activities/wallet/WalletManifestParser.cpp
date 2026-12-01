@@ -51,58 +51,101 @@ ManifestParser::ManifestParser()
     : parser(makeCallbacks(this, sOnKey, sOnString, sOnNumber, sOnBool, sOnNull, sOnObjectStart, sOnObjectEnd,
                            sOnArrayStart, sOnArrayEnd)) {}
 
-void ManifestParser::reset() {
+void ManifestParser::reset(const Mode m) {
   parser.reset();
+  mode = m;
+  sink_ = RefSink{};
   depth = 0;
   extraDepth = 0;
   overflowed = false;
   key[0] = '\0';
-  formatVersion_ = 0;
-  walletVersion_ = 0;
-  panel_ = DeclaredPanel{};
+  tuplePos = 0;
+  tupleId[0] = '\0';
+  tupleNum[0] = tupleNum[1] = tupleNum[2] = 0;
+  wantFirst = 0;
+  wantCount = 0;
+  root_ = RootScan{};
+  out = nullptr;
+  lo = 0;
+  hi = 0;
   stored = 0;
   seen = 0;
-  result = PageLookup{};
+  wantLocal = 0;
+  wantPage = 0;
+  wantCode = 0;
+  entry_ = EntryLookup{};
   itemIndex = -1;
-  pageIndex = -1;
-  pagesInItem = 0;
+  itemId[0] = '\0';
   itemTitle[0] = '\0';
+  itemGrey = false;
+  itemPages = 0;
+  itemCodes = 0;
+  codesBefore = 0;
+  wantItemId[0] = '\0';
+  wantFirstPage = 0;
+  wantPageCount = 0;
+  wantCodeInRun = 0;
+  result = PageLookup{};
+  code_ = CodeEntry{};
+  pageRecordFound_ = false;
+  recordItem[0] = '\0';
+  recordItemKnown = false;
+  recordPage = -1;
+  recordMatches = false;
+  codesSeen = 0;
+  inWantedCode = false;
   levelKnown = false;
   assetId[0] = '\0';
   assetCol = 0;
   assetRow = 0;
   wantedImage = nullptr;
-  codeResult = CodeLookup{};
-  inWantedCode = false;
-  codesInItem = 0;
 }
 
-void ManifestParser::beginList(ItemEntry* dst, uint16_t max) {
-  reset();
-  mode = Mode::List;
+void ManifestParser::beginRoot(const uint32_t first, const uint32_t count, const RefSink sink) {
+  reset(Mode::Root);
+  wantFirst = first;
+  wantCount = count;
+  sink_ = sink;
+}
+
+void ManifestParser::beginListItems(ItemEntry* dst, const uint16_t from, const uint16_t to) {
+  reset(Mode::ListItems);
   out = dst;
-  outMax = dst != nullptr ? max : 0;
+  lo = from;
+  hi = dst != nullptr ? to : from;
 }
 
-void ManifestParser::beginLookup(int item, int page, Level level, uint8_t col, uint8_t row) {
-  reset();
-  mode = Mode::Lookup;
-  out = nullptr;
-  outMax = 0;
-  wantItem = item;
+void ManifestParser::beginEntryForPage(const uint16_t local, const uint16_t page, const RefSink sink) {
+  reset(Mode::EntryPage);
+  wantLocal = local;
   wantPage = page;
+  sink_ = sink;
+}
+
+void ManifestParser::beginEntryForCode(const uint16_t local, const uint16_t code) {
+  reset(Mode::EntryCode);
+  wantLocal = local;
+  wantCode = code;
+}
+
+void ManifestParser::beginChunkPage(const char* item, const uint16_t page, const Level level, const uint8_t col,
+                                    const uint8_t row) {
+  reset(Mode::ChunkPage);
+  copyText(wantItemId, sizeof(wantItemId), item, item != nullptr ? std::strlen(item) : 0);
+  wantFirstPage = page;
+  wantPageCount = 1;
   wantLevel = level;
   wantCol = col;
   wantRow = row;
 }
 
-void ManifestParser::beginCodeLookup(int item, int code) {
-  reset();
-  mode = Mode::Codes;
-  out = nullptr;
-  outMax = 0;
-  wantItem = item;
-  wantCode = code;
+void ManifestParser::beginChunkCode(const char* item, const uint16_t firstPage, const uint16_t pageCount,
+                                    const uint16_t codeInRun) {
+  reset(Mode::ChunkCode);
+  copyText(wantItemId, sizeof(wantItemId), item, item != nullptr ? std::strlen(item) : 0);
+  wantFirstPage = firstPage;
+  wantPageCount = pageCount;
+  wantCodeInRun = codeInRun;
 }
 
 void ManifestParser::feed(const char* data, size_t len) { parser.feed(data, len); }
@@ -112,8 +155,6 @@ void ManifestParser::push(Ctx ctx) {
     stack[depth++] = ctx;
     return;
   }
-  // Deeper than the parser itself allows. It will flag its own error; keep the
-  // pop count honest so nothing unwinds into the wrong context.
   ++extraDepth;
   overflowed = true;
 }
@@ -124,12 +165,27 @@ void ManifestParser::copyText(char* dst, size_t dstLen, const char* src, size_t 
   if (dstLen == 0) return;
   size_t take = srcLen < dstLen - 1 ? srcLen : dstLen - 1;
   // Back off a truncation that landed inside a UTF-8 sequence.
-  while (take > 0 && (static_cast<unsigned char>(src[take]) & 0xC0) == 0x80) --take;
-  std::memcpy(dst, src, take);
+  while (take > 0 && take < srcLen && (static_cast<unsigned char>(src[take]) & 0xC0) == 0x80) --take;
+  if (take > 0) std::memcpy(dst, src, take);
   dst[take] = '\0';
 }
 
 void ManifestParser::onKey(const char* k, size_t len) { copyText(key, sizeof(key), k, len); }
+
+void ManifestParser::decideRecord() {
+  // Both halves of the record's identity have to be in hand. The format puts
+  // `item` and `page` first in every record (parent repo docs/wallet-format.md,
+  // section 8), so by the time `levels` or `codes` open this is settled; a
+  // record that puts them later simply never matches.
+  recordMatches = false;
+  if (!recordItemKnown || recordPage < 0) return;
+  if (std::strcmp(recordItem, wantItemId) != 0) return;
+  const int32_t first = wantFirstPage;
+  if (recordPage < first || recordPage >= first + static_cast<int32_t>(wantPageCount)) return;
+  recordMatches = true;
+  pageRecordFound_ = true;
+  if (mode == Mode::ChunkPage) result.pageFound = true;
+}
 
 void ManifestParser::onContainerStart(bool isObject) {
   const Ctx cur = top();
@@ -141,16 +197,21 @@ void ManifestParser::onContainerStart(bool isObject) {
     } else if (cur == Ctx::ItemsArr) {
       next = Ctx::Item;
       ++itemIndex;
-      pageIndex = -1;
-      pagesInItem = 0;
-      codesInItem = 0;
+      itemId[0] = '\0';
       itemTitle[0] = '\0';
+      itemGrey = false;
+      itemPages = 0;
+      itemCodes = 0;
+      codesBefore = 0;
     } else if (cur == Ctx::PagesArr) {
       next = Ctx::Page;
-      ++pageIndex;
+      recordItem[0] = '\0';
+      recordItemKnown = false;
+      recordPage = -1;
+      recordMatches = false;
     } else if (cur == Ctx::Root && keyIs("panel")) {
       next = Ctx::Panel;
-      panel_.present = true;
+      root_.panel.present = true;
     } else if (cur == Ctx::Page && keyIs("levels")) {
       next = Ctx::Levels;
     } else if (cur == Ctx::Levels) {
@@ -160,17 +221,12 @@ void ManifestParser::onContainerStart(bool isObject) {
         levelInPlay = level;
         levelKnown = true;
       } else {
-        // A level this firmware does not know. Skipped, not an error: the
-        // manifest may carry levels a later phase adds.
+        // A level this firmware does not know. Skipped, not an error.
         levelKnown = false;
       }
     } else if (cur == Ctx::LevelObj && (keyIs("pageImage") || keyIs("greyPlanes") || keyIs("greyPageImage"))) {
-      // Three objects, identical fields, one context. Which slot they fill is the
-      // only difference, and it is decided here while the key is still in hand --
-      // push() clears it.
       next = Ctx::PageImage;
-      if (mode == Mode::Lookup && levelKnown && itemIndex == wantItem && pageIndex == wantPage &&
-          levelInPlay == wantLevel) {
+      if (mode == Mode::ChunkPage && levelKnown && pageWanted() && levelInPlay == wantLevel) {
         PageImageSpec* slot = keyIs("pageImage")    ? &result.pageImage
                               : keyIs("greyPlanes") ? &result.greyPlanes
                                                     : &result.greyImage;
@@ -185,22 +241,33 @@ void ManifestParser::onContainerStart(bool isObject) {
       assetRow = 0;
     } else if (cur == Ctx::CodesArr) {
       next = Ctx::Code;
-      // codesInItem is the cursor as well as the total: the object opening here is
-      // the codesInItem-th code of this item, and the count only advances when the
-      // object closes.
-      if (mode == Mode::Codes && itemIndex == wantItem && static_cast<int>(codesInItem) == wantCode) {
-        codeResult.code = CodeEntry{};
-        codeResult.code.present = true;
+      // codesSeen is the cursor as well as the count: the object opening here is
+      // the codesSeen-th code of the wanted item in this chunk.
+      if (mode == Mode::ChunkCode && pageWanted() && codesSeen == wantCodeInRun) {
+        code_ = CodeEntry{};
+        code_.present = true;
         inWantedCode = true;
       }
     }
   } else {
-    if (cur == Ctx::Root && keyIs("items")) {
+    if (cur == Ctx::Root && keyIs("lists")) {
+      next = Ctx::ListsArr;
+    } else if (cur == Ctx::ListsArr) {
+      next = Ctx::ListPair;
+      tuplePos = 0;
+      tupleId[0] = '\0';
+    } else if (cur == Ctx::Root && keyIs("items")) {
       next = Ctx::ItemsArr;
       itemIndex = -1;
-    } else if (cur == Ctx::Item && keyIs("pages")) {
+    } else if (cur == Ctx::Item && keyIs("runs")) {
+      next = Ctx::RunsArr;
+    } else if (cur == Ctx::RunsArr) {
+      next = Ctx::Run;
+      tuplePos = 0;
+      tupleId[0] = '\0';
+      tupleNum[0] = tupleNum[1] = tupleNum[2] = 0;
+    } else if (cur == Ctx::Root && keyIs("pages")) {
       next = Ctx::PagesArr;
-      pageIndex = -1;
     } else if (cur == Ctx::LevelObj && keyIs("assets")) {
       next = Ctx::AssetsArr;
     } else if (cur == Ctx::Page && keyIs("codes")) {
@@ -221,8 +288,11 @@ void ManifestParser::onContainerEnd() {
 
   const Ctx closing = stack[--depth];
   switch (closing) {
-    case Ctx::PagesArr:
-      pagesInItem = pageIndex >= 0 ? static_cast<uint16_t>(pageIndex + 1) : 0;
+    case Ctx::ListPair:
+      commitPair();
+      break;
+    case Ctx::Run:
+      commitRun();
       break;
     case Ctx::Item:
       commitItem();
@@ -245,36 +315,81 @@ void ManifestParser::onContainerEnd() {
   key[0] = '\0';
 }
 
+void ManifestParser::commitPair() {
+  // [listId, itemCount]. A pair whose id is not a file id is a broken root, not
+  // a list page to skip: skipping would renumber every later document.
+  uint8_t raw[kManifestFileIdLen];
+  if (tuplePos < 2 || !parseManifestFileId(tupleId, raw)) {
+    overflowed = true;
+    return;
+  }
+  const uint32_t start = root_.totalItems;
+  const uint32_t n = tupleNum[0];
+  root_.totalItems += n;
+  if (sink_.fn != nullptr) sink_.fn(sink_.ctx, ManifestKind::List, tupleId);
+  // Overlaps [wantFirst, wantFirst + wantCount)?
+  if (wantCount == 0 || n == 0) return;
+  if (start + n <= wantFirst || start >= wantFirst + wantCount) return;
+  if (root_.refCount >= kMaxListRefs) return;
+  ListRef& ref = root_.refs[root_.refCount++];
+  std::memcpy(ref.id, tupleId, sizeof(ref.id));
+  ref.firstItem = start;
+  ref.count = n > 0xFFFFu ? 0xFFFFu : static_cast<uint16_t>(n);
+}
+
+void ManifestParser::commitRun() {
+  // [chunkId, firstPage, pageCount, codeCount]
+  uint8_t raw[kManifestFileIdLen];
+  if (tuplePos < 4 || !parseManifestFileId(tupleId, raw)) {
+    overflowed = true;
+    return;
+  }
+  if (sink_.fn != nullptr) sink_.fn(sink_.ctx, ManifestKind::Chunk, tupleId);
+  if (itemIndex != static_cast<int>(wantLocal)) return;
+  const uint32_t first = tupleNum[0];
+  const uint32_t pages = tupleNum[1];
+  const uint32_t codes = tupleNum[2];
+  if (mode == Mode::EntryPage && !entry_.runFound && wantPage >= first && wantPage < first + pages) {
+    entry_.runFound = true;
+    std::memcpy(entry_.chunkId, tupleId, sizeof(entry_.chunkId));
+    entry_.runFirstPage = static_cast<uint16_t>(first);
+    entry_.runPageCount = static_cast<uint16_t>(pages);
+  }
+  if (mode == Mode::EntryCode && !entry_.runFound && wantCode >= codesBefore && wantCode < codesBefore + codes) {
+    entry_.runFound = true;
+    std::memcpy(entry_.chunkId, tupleId, sizeof(entry_.chunkId));
+    entry_.runFirstPage = static_cast<uint16_t>(first);
+    entry_.runPageCount = static_cast<uint16_t>(pages);
+    entry_.codeInRun = static_cast<uint16_t>(wantCode - codesBefore);
+  }
+  codesBefore += codes;
+}
+
 void ManifestParser::commitItem() {
   ++seen;
-  if (mode == Mode::List) {
-    if (out != nullptr && stored < outMax) {
-      std::memcpy(out[stored].title, itemTitle, sizeof(itemTitle));
-      out[stored].pageCount = pagesInItem;
-      out[stored].codeCount = codesInItem;
+  const uint16_t local = static_cast<uint16_t>(itemIndex);
+  if (mode == Mode::ListItems) {
+    if (out != nullptr && local >= lo && local < hi) {
+      ItemEntry& row = out[local - lo];
+      std::memcpy(row.title, itemTitle, sizeof(itemTitle));
+      row.pageCount = itemPages;
+      row.codeCount = itemCodes;
       ++stored;
     }
     return;
   }
-  if (mode == Mode::Codes) {
-    if (itemIndex == wantItem) {
-      codeResult.itemFound = true;
-      codeResult.codeCount = codesInItem;
-      std::memcpy(codeResult.title, itemTitle, sizeof(itemTitle));
-    }
-    return;
-  }
-  if (itemIndex == wantItem) {
-    result.itemFound = true;
-    result.pageCount = pagesInItem;
-    std::memcpy(result.title, itemTitle, sizeof(itemTitle));
-    if (wantPage >= 0 && wantPage < static_cast<int>(pagesInItem)) result.pageFound = true;
+  if ((mode == Mode::EntryPage || mode == Mode::EntryCode) && local == wantLocal) {
+    entry_.found = isValidAssetId(itemId);
+    std::memcpy(entry_.itemId, itemId, sizeof(itemId));
+    std::memcpy(entry_.title, itemTitle, sizeof(itemTitle));
+    entry_.grey = itemGrey;
+    entry_.pageCount = itemPages;
+    entry_.codeCount = itemCodes;
   }
 }
 
 void ManifestParser::commitAsset() {
-  if (mode != Mode::Lookup || !levelKnown) return;
-  if (itemIndex != wantItem || pageIndex != wantPage) return;
+  if (mode != Mode::ChunkPage || !levelKnown || !pageWanted()) return;
   if (levelInPlay != wantLevel) return;
   if (assetCol != wantCol || assetRow != wantRow) return;
   if (!isValidAssetId(assetId)) return;
@@ -282,41 +397,48 @@ void ManifestParser::commitAsset() {
   result.assetFound = true;
 }
 
-// Closes one code object. Counted in every mode -- the browse list wants the
-// per-item total as much as the code screen does -- and counted whether or not
-// this was the code asked for, which is what makes it a total rather than "codes
-// seen up to the index".
 void ManifestParser::commitCode() {
   if (inWantedCode) {
     // The id becomes a path. Same 16-hex rule as everywhere else, and a code that
     // fails it is no code at all rather than one that fails to open later.
-    if (!isValidAssetId(codeResult.code.assetId)) codeResult.code = CodeEntry{};
+    if (!isValidAssetId(code_.assetId)) code_ = CodeEntry{};
     inWantedCode = false;
   }
-  if (codesInItem < 0xFFFFu) ++codesInItem;
+  if (mode == Mode::ChunkCode && pageWanted() && codesSeen < 0xFFFFu) ++codesSeen;
 }
 
 void ManifestParser::onBool(const bool value) {
-  // An item's own "grey": the document says whether it wants the grey waveform.
-  // Absent means false, which is the right default -- a card written before grey
-  // existed asks for none (docs/wallet-grey.md).
+  // A document's own "grey". Absent means false: a document that asks for no
+  // grey gets none (docs/wallet-grey.md).
   if (top() == Ctx::Item && keyIs("grey")) {
-    if (mode == Mode::Lookup && itemIndex == wantItem) result.wantsGrey = value;
+    itemGrey = value;
     return;
   }
   if (top() != Ctx::Code || !inWantedCode) return;
-  // `verified` is the generator's decode round-trip result. Absent means false --
-  // see CodeEntry.
-  if (keyIs("verified")) codeResult.code.verified = value;
+  // `verified` is the generator's decode round-trip result. Absent means false.
+  if (keyIs("verified")) code_.verified = value;
 }
 
 void ManifestParser::onString(const char* value, size_t len) {
   switch (top()) {
+    case Ctx::ListPair:
+    case Ctx::Run:
+      if (tuplePos == 0) copyText(tupleId, sizeof(tupleId), value, len);
+      ++tuplePos;
+      break;
     case Ctx::Item:
       if (keyIs("title")) copyText(itemTitle, sizeof(itemTitle), value, len);
+      if (keyIs("id")) copyText(itemId, sizeof(itemId), value, len);
+      break;
+    case Ctx::Page:
+      if (keyIs("item")) {
+        copyText(recordItem, sizeof(recordItem), value, len);
+        recordItemKnown = true;
+        decideRecord();
+      }
       break;
     case Ctx::Panel:
-      if (keyIs("name")) copyText(panel_.name, sizeof(panel_.name), value, len);
+      if (keyIs("name")) copyText(root_.panel.name, sizeof(root_.panel.name), value, len);
       break;
     case Ctx::Asset:
       if (keyIs("assetId")) copyText(assetId, sizeof(assetId), value, len);
@@ -333,10 +455,10 @@ void ManifestParser::onString(const char* value, size_t len) {
       // (StreamingJsonParser.cpp:226-249) -- so a 700-character boarding-pass
       // payload costs this parser nothing and breaks nothing.
       if (!inWantedCode) break;
-      if (keyIs("id")) copyText(codeResult.code.id, sizeof(codeResult.code.id), value, len);
-      if (keyIs("symbology")) copyText(codeResult.code.symbology, sizeof(codeResult.code.symbology), value, len);
-      if (keyIs("assetId")) copyText(codeResult.code.assetId, sizeof(codeResult.code.assetId), value, len);
-      if (keyIs("sha256")) copyText(codeResult.code.sha256, sizeof(codeResult.code.sha256), value, len);
+      if (keyIs("id")) copyText(code_.id, sizeof(code_.id), value, len);
+      if (keyIs("symbology")) copyText(code_.symbology, sizeof(code_.symbology), value, len);
+      if (keyIs("assetId")) copyText(code_.assetId, sizeof(code_.assetId), value, len);
+      if (keyIs("sha256")) copyText(code_.sha256, sizeof(code_.sha256), value, len);
       break;
     default:
       break;
@@ -346,22 +468,40 @@ void ManifestParser::onString(const char* value, size_t len) {
 void ManifestParser::onNumber(const char* value, size_t len) {
   (void)len;
   switch (top()) {
+    case Ctx::ListPair:
+    case Ctx::Run:
+      if (tuplePos >= 1 && tuplePos <= 3) tupleNum[tuplePos - 1] = toU32(value);
+      ++tuplePos;
+      break;
     case Ctx::Root:
-      if (keyIs("formatVersion")) formatVersion_ = toU32(value);
-      if (keyIs("walletVersion")) walletVersion_ = toU32(value);
+      if (keyIs("formatVersion")) root_.formatVersion = toU32(value);
+      if (keyIs("walletVersion")) root_.walletVersion = toU32(value);
       break;
     case Ctx::Panel: {
       const uint32_t n = toU32(value);
-      if (keyIs("width")) panel_.width = static_cast<uint16_t>(n);
-      if (keyIs("height")) panel_.height = static_cast<uint16_t>(n);
-      if (keyIs("rowBytes")) panel_.rowBytes = static_cast<uint16_t>(n);
-      if (keyIs("assetBytes")) panel_.assetBytes = n;
+      if (keyIs("width")) root_.panel.width = static_cast<uint16_t>(n);
+      if (keyIs("height")) root_.panel.height = static_cast<uint16_t>(n);
+      if (keyIs("rowBytes")) root_.panel.rowBytes = static_cast<uint16_t>(n);
+      if (keyIs("assetBytes")) root_.panel.assetBytes = n;
       break;
     }
+    case Ctx::Item: {
+      const uint32_t n = toU32(value);
+      const uint16_t small = n > 0xFFFFu ? 0xFFFFu : static_cast<uint16_t>(n);
+      if (keyIs("pageCount")) itemPages = small;
+      if (keyIs("codeCount")) itemCodes = small;
+      break;
+    }
+    case Ctx::Page:
+      if (keyIs("page")) {
+        const uint32_t n = toU32(value);
+        recordPage = n > 0x7FFFFFFFu ? -1 : static_cast<int32_t>(n);
+        decideRecord();
+      }
+      break;
     case Ctx::LevelObj:
-      // Grids are read for the requested page only; every other page's grid is
-      // noise for this pass.
-      if (mode == Mode::Lookup && levelKnown && itemIndex == wantItem && pageIndex == wantPage) {
+      // Grids are read for the requested page only.
+      if (mode == Mode::ChunkPage && levelKnown && pageWanted()) {
         const uint8_t slot = static_cast<uint8_t>(levelInPlay);
         if (slot < kLevelCount) {
           const uint32_t n = toU32(value);
@@ -381,10 +521,10 @@ void ManifestParser::onNumber(const char* value, size_t len) {
       if (!inWantedCode) break;
       const uint32_t n = toU32(value);
       const uint16_t small = n > 0xFFFFu ? 0xFFFFu : static_cast<uint16_t>(n);
-      if (keyIs("moduleSize")) codeResult.code.moduleSize = small;
-      if (keyIs("quietZone")) codeResult.code.quietZone = small;
-      if (keyIs("codeWidthPx")) codeResult.code.codeWidthPx = small;
-      if (keyIs("codeHeightPx")) codeResult.code.codeHeightPx = small;
+      if (keyIs("moduleSize")) code_.moduleSize = small;
+      if (keyIs("quietZone")) code_.quietZone = small;
+      if (keyIs("codeWidthPx")) code_.codeWidthPx = small;
+      if (keyIs("codeHeightPx")) code_.codeHeightPx = small;
       break;
     }
     case Ctx::PageImage: {

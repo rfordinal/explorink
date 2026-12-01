@@ -8,7 +8,8 @@
 #include "WalletAssetIngest.h"
 #include "WalletCrypto.h"
 
-// Sealing the **list of documents** on the device, as it arrives (T-2096).
+// Sealing the **list of documents** on the device, as it arrives (T-2096), one
+// manifest v3 file at a time: the root, a list page or a chunk (T-2124).
 //
 // The last piece of the wallet that was still built with a key the phone holds.
 // A board makes its own K now (T-2094) and seals every asset that arrives
@@ -19,8 +20,8 @@
 // **The device never authors the JSON.** It encrypts a blob it was handed, and
 // the one number it reads out of that blob -- `walletVersion` -- it reads with
 // the parser the read path already uses. Authoring would hand the device the
-// manifest format and a second buffer, on a device whose encrypted manifest
-// already caps at 32 KB (../../../docs/wallet-crypto.md, "The manifest has to
+// manifest format and a second buffer, on a device whose every manifest file
+// caps at 8 KB (../../../docs/wallet-crypto.md, "The manifest has to
 // fit in RAM", and parent repo docs/wallet-provisioning.md, "Four things to
 // specify", point 1).
 //
@@ -31,7 +32,7 @@
 // streams GCM perfectly well (`mbedtls_gcm_update()`, pinned ESP-IDF
 // 5.5.2.260206). It is that **the read path cannot stream.** GCM authenticates
 // only once it has seen everything, so `feedEncryptedManifestAt()` loads the
-// whole file into RAM and refuses anything above kMaxEncryptedManifestBytes.
+// whole file into RAM and refuses anything above kMaxSealedManifestFileBytes.
 //
 // A streamed seal would therefore accept a manifest this same device can never
 // open again: written successfully, confirmed to the phone, and unreadable for
@@ -67,6 +68,7 @@ enum class ManifestIngestStatus : uint8_t {
   NoMemory,     // the board could not allocate what the check needed
   BadLength,    // a declared length that cannot be a manifest
   NotJson,      // the body is not a wallet manifest this firmware can read
+  IdMismatch,   // a list page or chunk whose bytes do not hash to the name it was sent under
   CrcMismatch,  // the bytes received are not the bytes the sender declared
   Overrun,      // more bytes than declared
   SealFailed,   // the GCM primitive refused
@@ -95,6 +97,11 @@ inline const char* manifestIngestReason(ManifestIngestStatus status) {
       return "manifest length";
     case ManifestIngestStatus::NotJson:
       return "not a manifest";
+    case ManifestIngestStatus::IdMismatch:
+      // A body sealed under a name it does not hash to would authenticate and
+      // then fail every read, and every later sync would skip the name as
+      // already present -- one bad chunk, bad for ever (T-2124 review, B2).
+      return "id mismatch";
     case ManifestIngestStatus::CrcMismatch:
       return "crc mismatch";
     case ManifestIngestStatus::Overrun:
@@ -123,7 +130,12 @@ inline const char* manifestIngestReason(ManifestIngestStatus status) {
 // likely failure here is a transient heap condition on a C3 that is already
 // holding the whole manifest. The mirror of the mistake NotWired exists to
 // avoid. Review, 2026-11-27.
-using ManifestInspect = bool (*)(void* ctx, const char* json, size_t len, uint32_t& walletVersion, bool& outOfMemory);
+//
+// `kind` says which v3 file this is meant to be, so the check is the one its
+// reader will apply: a root must say formatVersion 3, a list page or chunk must
+// parse as one.
+using ManifestInspect = bool (*)(void* ctx, ManifestKind kind, const char* json, size_t len, uint32_t& walletVersion,
+                                 bool& outOfMemory);
 
 // RandomFill (WalletAssetIngest.h) gives a fresh 12-byte nonce per write.
 // **Fresh is the whole requirement**: one key over two different plaintexts
@@ -132,8 +144,11 @@ using ManifestInspect = bool (*)(void* ctx, const char* json, size_t len, uint32
 
 // AES-256-GCM over the buffer in place, tag out. The device binds this to
 // gcmEncryptInPlace(); the host test binds it to OpenSSL.
-using ManifestSeal = bool (*)(void* ctx, const uint8_t nonce[kGcmNonceLen], uint8_t* data, size_t len,
-                              uint8_t tag[kGcmTagLen]);
+//
+// `aad` is the header plus the file id (WalletCrypto.h, buildManifestAad): the
+// same bytes the reader rebuilds from the name it opens.
+using ManifestSeal = bool (*)(void* ctx, const uint8_t nonce[kGcmNonceLen], const uint8_t* aad, size_t aadLen,
+                              uint8_t* data, size_t len, uint8_t tag[kGcmTagLen]);
 
 // Buffers one arriving manifest, checks it, and seals it in one shot.
 //
@@ -152,14 +167,16 @@ class ManifestIngest {
     void* sealCtx = nullptr;
   };
 
-  // `totalLen` is the plaintext JSON the sender declared; `declaredCrc` its
-  // CRC-32. `buffer` must hold sealedManifestLen(totalLen) and is taken over.
+  // `kind` and `fileId` come from the path the phone sent it under (null id for
+  // the root); `totalLen` is the plaintext JSON the sender declared;
+  // `declaredCrc` its CRC-32. `buffer` must hold sealedManifestLen(totalLen) and
+  // is taken over.
   //
   // Returns the refusal rather than a bool, because every one of these has to
   // reach the phone as its own `ERR <reason>` -- "it would not start" is the
   // answer that sends somebody reading firmware logs.
-  ManifestIngestStatus begin(uint32_t totalLen, uint32_t declaredCrc, std::unique_ptr<uint8_t[]> buffer,
-                             size_t bufferLen, const Callbacks& cb) {
+  ManifestIngestStatus begin(ManifestKind kind, const uint8_t* fileId, uint32_t totalLen, uint32_t declaredCrc,
+                             std::unique_ptr<uint8_t[]> buffer, size_t bufferLen, const Callbacks& cb) {
     // First, before any way out: a refused begin that left `active_` set would
     // let a caller that ignored the answer feed the next transfer into this
     // one's buffer. Same rule, same reason as AssetIngest::begin().
@@ -182,6 +199,7 @@ class ManifestIngest {
       return ManifestIngestStatus::NotWired;
     }
     if (totalLen == 0) return ManifestIngestStatus::BadLength;
+    if (kind != ManifestKind::Root && fileId == nullptr) return ManifestIngestStatus::BadLength;
     if (totalLen > kMaxManifestPlaintextBytes) return ManifestIngestStatus::TooBig;
     const size_t want = sealedManifestLen(totalLen);
     if (!buffer || bufferLen < want) return ManifestIngestStatus::NoBuffer;
@@ -189,6 +207,12 @@ class ManifestIngest {
     buffer_ = std::move(buffer);
     bufferLen_ = bufferLen;
     cb_ = cb;
+    kind_ = kind;
+    if (fileId != nullptr) {
+      std::memcpy(fileId_, fileId, kManifestFileIdLen);
+    } else {
+      std::memset(fileId_, 0, kManifestFileIdLen);
+    }
     total_ = totalLen;
     declaredCrc_ = declaredCrc;
     received_ = 0;
@@ -262,7 +286,7 @@ class ManifestIngest {
   // Hands the buffer to the caller, and nobody else can get it afterwards.
   //
   // **Two tasks race for this buffer and the handover is how they are kept
-  // apart.** The host task gives the 32 KB back part-way through the install
+  // apart.** The host task gives the buffer back part-way through the install
   // (the verification reads the same file off the card into a buffer of its
   // own, and holding both is what an X3 ran out of memory on); the activity
   // task can be inside MapTransferReceiver::abandon() at the same instant,
@@ -272,7 +296,7 @@ class ManifestIngest {
   // writes through a pointer the other has freed.
   //
   // **The caller does the wiping**, outside whatever lock it serialises this
-  // call with: a wipe is up to 32 KB and has no business inside a critical
+  // call with: a wipe is up to 8 KB and has no business inside a critical
   // section. See MapTransferReceiver, `takeManifestBuffer()`.
   //
   // The earlier version of this freed here and let both tasks wipe, which was
@@ -303,25 +327,43 @@ class ManifestIngest {
     // body wastes the work and could seal half a document list.
     if (crc_ != declaredCrc_) return ManifestIngestStatus::CrcMismatch;
 
+    // A list page or chunk must hash to the name it came under, checked before
+    // it is sealed under that name. The reader checks the same thing after
+    // every decrypt; checking only there would let a mis-sent body sit on the
+    // card authenticated and unreadable, skipped by every later sync as already
+    // present (T-2124 review, B2).
+    if (kind_ != ManifestKind::Root) {
+      Sha256 hash;
+      hash.update(plaintext(), total_);
+      uint8_t digest[kSha256Bytes];
+      hash.finish(digest);
+      const bool same = std::memcmp(digest, fileId_, kManifestFileIdLen) == 0;
+      secureWipe(digest, sizeof(digest));
+      if (!same) return ManifestIngestStatus::IdMismatch;
+    }
+
     // Then: is it a manifest? Asked with the read path's own parser, so a body
     // that seals here is a body that opens later.
     uint32_t version = 0;
     bool inspectOom = false;
-    if (!cb_.inspect(cb_.inspectCtx, reinterpret_cast<const char*>(plaintext()), total_, version, inspectOom)) {
+    if (!cb_.inspect(cb_.inspectCtx, kind_, reinterpret_cast<const char*>(plaintext()), total_, version, inspectOom)) {
       return inspectOom ? ManifestIngestStatus::NoMemory : ManifestIngestStatus::NotJson;
     }
-    walletVersion_ = version;
+    walletVersion_ = kind_ == ManifestKind::Root ? version : 0;
 
     // Fresh nonce, into the envelope and into the seal from the same bytes --
     // written once and read twice, rather than generated twice.
     uint8_t nonce[kGcmNonceLen] = {0};
     cb_.random(cb_.randomCtx, nonce, sizeof(nonce));
-    if (!buildManifestEnvelope(nonce, total_, walletVersion_, buffer_.get(), bufferLen_)) {
+    if (!buildManifestEnvelope(kind_, nonce, total_, walletVersion_, buffer_.get(), bufferLen_)) {
       return ManifestIngestStatus::SealFailed;
     }
+    uint8_t aad[kManifestAadLen];
+    buildManifestAad(buffer_.get(), kind_ == ManifestKind::Root ? nullptr : fileId_, aad);
     // In place: the plaintext becomes the ciphertext between the envelope and
     // the tag, so the file is one buffer and one write.
-    if (!cb_.seal(cb_.sealCtx, nonce, plaintext(), total_, buffer_.get() + kManifestEnvelopeLen + total_)) {
+    if (!cb_.seal(cb_.sealCtx, nonce, aad, sizeof(aad), plaintext(), total_,
+                  buffer_.get() + kManifestEnvelopeLen + total_)) {
       return ManifestIngestStatus::SealFailed;
     }
     sealedLen_ = sealedManifestLen(total_);
@@ -343,6 +385,8 @@ class ManifestIngest {
   }
 
   Callbacks cb_;
+  ManifestKind kind_ = ManifestKind::Root;
+  uint8_t fileId_[kManifestFileIdLen] = {0};
   std::unique_ptr<uint8_t[]> buffer_;
   size_t bufferLen_ = 0;
   size_t sealedLen_ = 0;
@@ -356,30 +400,5 @@ class ManifestIngest {
   bool openingChecked_ = false;
   bool active_ = false;
 };
-
-// True for the one path this receiver seals as a manifest:
-// `<wallet dir>/manifest.json`, the name the phone and the generator both use
-// for the cleartext list (parent repo docs/wallet-format.md section 3).
-//
-// **Case-insensitive, for the same reason pathIsWalletAsset() is**: SdFat
-// compares names folded (`FatFile::cmpName()`), so `MANIFEST.JSON` is the same
-// directory entry. An exact-case gate here would be the same hole the asset
-// gate had in review on 2026-11-27 -- push `wallet/MANIFEST.JSON`, have it miss
-// this gate, land verbatim as cleartext, and sit on the card as a readable list
-// of every document title.
-//
-// The other spellings of one name -- a `.` component, a trailing dot or space
-// FAT would strip -- are rejected before this is ever called
-// (`MapTransferReceiver::relPathIsSafe()`).
-inline bool pathIsWalletManifest(const char* fullPath) {
-  if (fullPath == nullptr) return false;
-  const size_t dirLen = std::strlen(kWalletDir);
-  const char* kName = "manifest.json";
-  const size_t nameLen = std::strlen(kName);
-  if (std::strlen(fullPath) != dirLen + 1 + nameLen) return false;
-  if (!asciiEqualFold(fullPath, kWalletDir, dirLen)) return false;
-  if (fullPath[dirLen] != '/') return false;
-  return asciiEqualFold(fullPath + dirLen + 1, kName, nameLen);
-}
 
 }  // namespace wallet

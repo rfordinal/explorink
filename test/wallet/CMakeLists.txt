@@ -26,6 +26,7 @@ add_executable(WalletTest
   # The 2bpp page -> plane unpack behind grey at DETAIL and 1:1 (T-196).
   WalletGreyUnpackTest.cpp
   ${REPO_ROOT}/src/activities/wallet/WalletManifestParser.cpp
+  ${REPO_ROOT}/src/activities/wallet/WalletManifestReader.cpp
   ${REPO_ROOT}/lib/JsonParser/StreamingJsonParser.cpp
   # The hint-label width check measures with the firmware's own font table
   # (WalletCodeHints.*). EpdFont needs no Arduino and no zlib for metrics -- only
