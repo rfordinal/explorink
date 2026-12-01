@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -13,14 +14,18 @@
 #include "WalletGreyStatus.h"
 #include "WalletGreySynth.h"
 #include "WalletManifestParser.h"
+#include "WalletManifestReader.h"
 #include "WalletSha256.h"
 #include "WalletSidecar.h"
+#include "WalletTreeSource.h"
+#include "WalletV3Split.h"
 #include "builtinFonts/ubuntu_10_regular.h"
 #include "components/lock/PatternLock.h"
 
 // The two pure halves of the wallet viewer: the 32-byte asset header, and the
-// manifest reader. Both run here with no Storage, no renderer and no panel --
-// the device-only glue lives in WalletStore.cpp (docs/wallet-viewer.md).
+// manifest v3 reader (root -> list page -> chunk, WalletManifestReader.h). Both
+// run here with no Storage, no renderer and no panel -- the device-only glue
+// lives in WalletStore.cpp (docs/wallet-viewer.md).
 
 namespace {
 
@@ -58,13 +63,15 @@ std::vector<uint8_t> makeHeader(uint8_t type = 1, uint8_t bitDepth = 1, uint8_t 
   return h;
 }
 
-// A two-item manifest. Item 0 has two pages and a 2x2 detail grid plus a 4x4
-// one-to-one grid; item 1 has one page and fit only.
+// A two-item wallet, written in the pre-v3 whole-wallet shape because that is
+// how a person reads one; splitLegacy() turns it into the v3 files the device
+// reads (see v3() below). Item 0 has two pages and a 2x2 detail grid plus a 4x4
+// one-to-one grid; item 1 has one page and fit only. No item ids: the split
+// names them 0000000000000001 and ...02, 16 hex as the reader requires.
 const char* kManifest = R"JSON({
-  "formatVersion": 1,
   "walletVersion": 7,
   "items": [
-    {"id": "item-a", "title": "Passport", "sortOrder": 0,
+    {"title": "Passport", "sortOrder": 0,
      "pages": [
        {"id": "p0", "paper": "a4",
         "levels": {
@@ -83,7 +90,7 @@ const char* kManifest = R"JSON({
           "fit": {"cols": 1, "rows": 1, "assets": [
             {"assetId": "abcdefabcdef0000", "type": "FIT", "col": 0, "row": 0, "rawLen": 48000}]}},
         "codes": []}]},
-    {"id": "item-b", "title": "Insurance card", "sortOrder": 1,
+    {"title": "Insurance card", "sortOrder": 1,
      "pages": [
        {"id": "q0", "paper": "id1",
         "levels": {
@@ -91,14 +98,108 @@ const char* kManifest = R"JSON({
             {"assetId": "9999999999999999", "type": "FIT", "col": 0, "row": 0, "rawLen": 48000}]}},
         "codes": [{"kind": "qr", "value": "x"}]}]}]})JSON";
 
-// Feeds in `chunk`-byte bites, so a test can prove the parse does not depend on
-// seeing the document in one piece.
-void feedChunked(ManifestParser& parser, const char* json, size_t chunk) {
-  const size_t len = std::strlen(json);
-  for (size_t at = 0; at < len; at += chunk) {
-    const size_t take = (at + chunk <= len) ? chunk : len - at;
-    parser.feed(json + at, take);
+// A wallet stated in the whole-wallet shape, split into v3 files in memory
+// (test/wallet/WalletV3Split.h). `bite` is how many bytes the source feeds the
+// parser at a time, so a test can prove the parse does not depend on seeing a
+// file in one piece -- what the old tests' feedChunked() did. Any
+// `formatVersion` in the legacy text is ignored: the root always says 3.
+host::V3Tree v3(const std::string& json, size_t bite = 256, host::SplitOptions opt = {}) {
+  host::V3Tree tree = host::splitLegacy(json, opt);
+  EXPECT_TRUE(tree.ok) << "the test's own wallet did not parse";
+  tree.bite = bite;
+  return tree;
+}
+
+struct ListResult {
+  bool ok = false;
+  Error error = Error::None;
+  uint16_t stored = 0;
+  uint32_t total = 0;
+  RootScan root;
+  std::vector<ItemEntry> items;
+};
+
+// The browse screen's read: rows [first, first + max).
+ListResult listIn(const ManifestSource& source, uint32_t first, uint16_t max) {
+  ListResult r;
+  r.items.resize(max);
+  ManifestParser parser;
+  r.ok = listItems(source, parser, first, r.items.data(), max, r.stored, r.total, r.root, r.error);
+  return r;
+}
+ListResult listIn(host::V3Tree& tree, uint32_t first, uint16_t max) {
+  return listIn(host::memorySource(tree), first, max);
+}
+
+// The viewer's read: one page of one document, the tile at col,row.
+PageLookup lookupIn(const ManifestSource& source, uint32_t item, uint16_t page, Level level, uint8_t col, uint8_t row,
+                    Error* errorOut = nullptr, bool* okOut = nullptr) {
+  PageLookup out;
+  ManifestParser parser;
+  Error error = Error::None;
+  const bool ok = lookupPage(source, parser, item, page, level, col, row, out, nullptr, error);
+  if (errorOut != nullptr) *errorOut = error;
+  if (okOut != nullptr) *okOut = ok;
+  return out;
+}
+PageLookup lookupIn(host::V3Tree& tree, uint32_t item, uint16_t page, Level level, uint8_t col, uint8_t row,
+                    Error* errorOut = nullptr, bool* okOut = nullptr) {
+  return lookupIn(host::memorySource(tree), item, page, level, col, row, errorOut, okOut);
+}
+
+// The code screen's read: one document's code number `index`.
+CodeLookup codeIn(const ManifestSource& source, uint32_t item, uint16_t index, Error* errorOut = nullptr) {
+  CodeLookup out;
+  ManifestParser parser;
+  Error error = Error::None;
+  lookupCode(source, parser, item, index, out, error);
+  if (errorOut != nullptr) *errorOut = error;
+  return out;
+}
+CodeLookup codeIn(host::V3Tree& tree, uint32_t item, uint16_t index, Error* errorOut = nullptr) {
+  return codeIn(host::memorySource(tree), item, index, errorOut);
+}
+
+void replaceAll(std::string& text, const std::string& from, const std::string& to) {
+  for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+    text.replace(at, from.size(), to);
   }
+}
+
+// Edits one file of a split tree and renames everything above it, so the tree
+// stays content-addressed: the file's own id, the list pages that name it, the
+// root that names those. For a test that needs a file splitLegacy() cannot
+// write -- a payload longer than the parser's token buffer, a run that points
+// at the wrong chunk -- while every name stays what a real writer would give it.
+void editFile(host::V3Tree& tree, const std::string& key, const std::string& from, const std::string& to) {
+  auto it = tree.files.find(key);
+  ASSERT_NE(it, tree.files.end()) << key;
+  std::string bytes = it->second;
+  ASSERT_NE(bytes.find(from), std::string::npos) << from << " not in " << key;
+  replaceAll(bytes, from, to);
+  tree.files.erase(it);
+  if (key == "root") {
+    tree.files["root"] = bytes;
+    return;
+  }
+  const std::string prefix = key.substr(0, 2);
+  const std::string oldId = key.substr(2);
+  const std::string newId = host::idOf(bytes);
+  tree.files[prefix + newId] = bytes;
+  std::vector<std::string>& ids = prefix == "l/" ? tree.lists : tree.chunks;
+  for (std::string& id : ids) {
+    if (id == oldId) id = newId;
+  }
+  if (prefix == "l/") {
+    editFile(tree, "root", oldId, newId);
+    return;
+  }
+  // Every list page naming the old chunk.
+  std::vector<std::string> naming;
+  for (const auto& kv : tree.files) {
+    if (kv.first.rfind("l/", 0) == 0 && kv.second.find(oldId) != std::string::npos) naming.push_back(kv.first);
+  }
+  for (const std::string& listKey : naming) editFile(tree, listKey, oldId, newId);
 }
 
 }  // namespace
@@ -168,40 +269,35 @@ TEST(WalletAssetPath, RejectsABufferThatWouldNotHoldThePath) {
 }
 
 TEST(WalletManifest, ListsItemsWithPageCounts) {
-  ItemEntry items[8];
-  ManifestParser parser;
-  parser.beginList(items, 8);
-  feedChunked(parser, kManifest, 7);
+  host::V3Tree tree = v3(kManifest, 7);
+  const ListResult r = listIn(tree, 0, 8);
 
-  EXPECT_FALSE(parser.hasError());
-  EXPECT_EQ(parser.formatVersion(), 1u);
-  EXPECT_EQ(parser.walletVersion(), 7u);
-  ASSERT_EQ(parser.itemsStored(), 2);
-  EXPECT_EQ(parser.itemsSeen(), 2u);
-  EXPECT_STREQ(items[0].title, "Passport");
-  EXPECT_EQ(items[0].pageCount, 2);
-  EXPECT_STREQ(items[1].title, "Insurance card");
-  EXPECT_EQ(items[1].pageCount, 1);
+  ASSERT_TRUE(r.ok) << static_cast<int>(r.error);
+  EXPECT_EQ(r.root.formatVersion, 3u);
+  EXPECT_EQ(r.root.walletVersion, 7u);
+  ASSERT_EQ(r.stored, 2);
+  EXPECT_EQ(r.total, 2u);
+  EXPECT_STREQ(r.items[0].title, "Passport");
+  EXPECT_EQ(r.items[0].pageCount, 2);
+  EXPECT_STREQ(r.items[1].title, "Insurance card");
+  EXPECT_EQ(r.items[1].pageCount, 1);
 }
 
 TEST(WalletManifest, CountsItemsItCouldNotStore) {
-  ItemEntry items[1];
-  ManifestParser parser;
-  parser.beginList(items, 1);
-  feedChunked(parser, kManifest, 256);
+  host::V3Tree tree = v3(kManifest);
+  const ListResult r = listIn(tree, 0, 1);
 
-  EXPECT_EQ(parser.itemsStored(), 1);
+  ASSERT_TRUE(r.ok);
+  EXPECT_EQ(r.stored, 1);
   // Seen, not stored: the browse screen says "showing 1 of 2" rather than
   // hiding the second document.
-  EXPECT_EQ(parser.itemsSeen(), 2u);
+  EXPECT_EQ(r.total, 2u);
 }
 
 TEST(WalletManifest, LookupReturnsGridsForEveryLevel) {
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  feedChunked(parser, kManifest, 13);
+  host::V3Tree tree = v3(kManifest, 13);
+  const PageLookup out = lookupIn(tree, 0, 0, Level::Fit, 0, 0);
 
-  const PageLookup& out = parser.lookup();
   ASSERT_TRUE(out.itemFound);
   ASSERT_TRUE(out.pageFound);
   ASSERT_TRUE(out.assetFound);
@@ -219,124 +315,122 @@ TEST(WalletManifest, GreyIsAPropertyOfTheDocument) {
   // Grey costs 2,604 ms a frame against ~570 ms for 1bpp (measured on the panel,
   // docs/wallet-grey.md), so it is per document and not a card-wide mode: a scan
   // wants it, a page of text the rider pans does not. The device follows the
-  // manifest; CMD:WALLETGREY is a lab override on top.
-  const char* greyDoc = R"({"formatVersion":1,"items":[{"title":"Scan","grey":true,"pages":[{"levels":{
-      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"0123456789abcdef","type":1,"col":0,"row":0}]}}}]}]})";
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  feedChunked(parser, greyDoc, 11);
-  EXPECT_TRUE(parser.lookup().wantsGrey);
+  // list entry; CMD:WALLETGREY is a lab override on top.
+  host::V3Tree tree = v3(R"({"items":[{"title":"Scan","grey":true,"pages":[{"levels":{
+      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"0123456789abcdef","type":1,"col":0,"row":0}]}}}]}]})",
+                         11);
+  EXPECT_TRUE(lookupIn(tree, 0, 0, Level::Fit, 0, 0).wantsGrey);
 }
 
 TEST(WalletManifest, ADocumentWithoutTheFlagAsksForNoGrey) {
   // Absent means false. A card written before grey existed must not start
   // rendering grey frames because a later firmware learned how.
-  const char* plainDoc = R"({"formatVersion":1,"items":[{"title":"Text","pages":[{"levels":{
-      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"0123456789abcdef","type":1,"col":0,"row":0}]}}}]}]})";
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  feedChunked(parser, plainDoc, 11);
-  EXPECT_FALSE(parser.lookup().wantsGrey);
+  host::V3Tree tree = v3(R"({"items":[{"title":"Text","pages":[{"levels":{
+      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"0123456789abcdef","type":1,"col":0,"row":0}]}}}]}]})",
+                         11);
+  EXPECT_FALSE(lookupIn(tree, 0, 0, Level::Fit, 0, 0).wantsGrey);
 }
 
 TEST(WalletManifest, TheGreyFlagIsReadFromTheWantedItemOnly) {
   // Two documents, only the second is grey. Asking for item 0 must not inherit
-  // item 1's answer -- the parser walks one stream and the flag is per item.
-  const char* twoDocs = R"({"formatVersion":1,"items":[
+  // item 1's answer -- the parser walks one list page and the flag is per item.
+  host::V3Tree tree = v3(R"({"items":[
       {"title":"Text","pages":[{"levels":{"fit":{"cols":1,"rows":1,"assets":[
         {"assetId":"0123456789abcdef","type":1,"col":0,"row":0}]}}}]},
       {"title":"Scan","grey":true,"pages":[{"levels":{"fit":{"cols":1,"rows":1,"assets":[
-        {"assetId":"fedcba9876543210","type":1,"col":0,"row":0}]}}}]}]})";
-  ManifestParser first;
-  first.beginLookup(0, 0, Level::Fit, 0, 0);
-  feedChunked(first, twoDocs, 17);
-  EXPECT_FALSE(first.lookup().wantsGrey) << "item 0 is not the grey one";
-
-  ManifestParser second;
-  second.beginLookup(1, 0, Level::Fit, 0, 0);
-  feedChunked(second, twoDocs, 17);
-  EXPECT_TRUE(second.lookup().wantsGrey) << "item 1 is";
+        {"assetId":"fedcba9876543210","type":1,"col":0,"row":0}]}}}]}]})",
+                         17);
+  EXPECT_FALSE(lookupIn(tree, 0, 0, Level::Fit, 0, 0).wantsGrey) << "item 0 is not the grey one";
+  EXPECT_TRUE(lookupIn(tree, 1, 0, Level::Fit, 0, 0).wantsGrey) << "item 1 is";
 }
 
 TEST(WalletManifest, LookupPicksTheRightTile) {
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Detail, 1, 1);
-  feedChunked(parser, kManifest, 64);
-  EXPECT_TRUE(parser.lookup().assetFound);
-  EXPECT_STREQ(parser.lookup().assetId, "4444444444444444");
+  host::V3Tree tree = v3(kManifest, 64);
+  const PageLookup detail = lookupIn(tree, 0, 0, Level::Detail, 1, 1);
+  EXPECT_TRUE(detail.assetFound);
+  EXPECT_STREQ(detail.assetId, "4444444444444444");
 
-  ManifestParser other;
-  other.beginLookup(0, 0, Level::OneToOne, 3, 2);
-  feedChunked(other, kManifest, 64);
-  EXPECT_STREQ(other.lookup().assetId, "5555555555555555");
+  EXPECT_STREQ(lookupIn(tree, 0, 0, Level::OneToOne, 3, 2).assetId, "5555555555555555");
 }
 
 TEST(WalletManifest, LookupFindsASecondPageAndASecondItem) {
-  ManifestParser parser;
-  parser.beginLookup(0, 1, Level::Fit, 0, 0);
-  feedChunked(parser, kManifest, 64);
-  EXPECT_STREQ(parser.lookup().assetId, "abcdefabcdef0000");
+  // Both splits: every page in one chunk, and one chunk per document -- the
+  // second puts item 1 behind a chunk item 0's run never names.
+  for (const bool perItem : {false, true}) {
+    host::SplitOptions opt;
+    opt.chunkPerItem = perItem;
+    host::V3Tree tree = v3(kManifest, 64, opt);
+    EXPECT_STREQ(lookupIn(tree, 0, 1, Level::Fit, 0, 0).assetId, "abcdefabcdef0000") << perItem;
 
-  ManifestParser other;
-  other.beginLookup(1, 0, Level::Fit, 0, 0);
-  feedChunked(other, kManifest, 64);
-  EXPECT_STREQ(other.lookup().assetId, "9999999999999999");
-  EXPECT_STREQ(other.lookup().title, "Insurance card");
-  EXPECT_EQ(other.lookup().pageCount, 1);
+    const PageLookup other = lookupIn(tree, 1, 0, Level::Fit, 0, 0);
+    EXPECT_STREQ(other.assetId, "9999999999999999") << perItem;
+    EXPECT_STREQ(other.title, "Insurance card");
+    EXPECT_EQ(other.pageCount, 1);
+  }
 }
 
 TEST(WalletManifest, LookupMissesAreReportedNotGuessed) {
+  host::V3Tree tree = v3(kManifest, 64);
   // A tile the level does not carry.
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::OneToOne, 0, 0);
-  feedChunked(parser, kManifest, 64);
-  EXPECT_TRUE(parser.lookup().pageFound);
-  EXPECT_FALSE(parser.lookup().assetFound);
+  const PageLookup tile = lookupIn(tree, 0, 0, Level::OneToOne, 0, 0);
+  EXPECT_TRUE(tile.pageFound);
+  EXPECT_FALSE(tile.assetFound);
 
-  // A page the item does not have.
-  ManifestParser page;
-  page.beginLookup(1, 5, Level::Fit, 0, 0);
-  feedChunked(page, kManifest, 64);
-  EXPECT_TRUE(page.lookup().itemFound);
-  EXPECT_FALSE(page.lookup().pageFound);
+  // A page the item does not have: answered, not failed.
+  bool ok = false;
+  Error error = Error::ManifestAuth;
+  const PageLookup page = lookupIn(tree, 1, 5, Level::Fit, 0, 0, &error, &ok);
+  EXPECT_TRUE(ok);
+  EXPECT_EQ(error, Error::None);
+  EXPECT_TRUE(page.itemFound);
+  EXPECT_FALSE(page.pageFound);
 
-  // An item the manifest does not have.
-  ManifestParser item;
-  item.beginLookup(9, 0, Level::Fit, 0, 0);
-  feedChunked(item, kManifest, 64);
-  EXPECT_FALSE(item.lookup().itemFound);
+  // An item the wallet does not have: no list page holds it.
+  const PageLookup item = lookupIn(tree, 9, 0, Level::Fit, 0, 0, &error, &ok);
+  EXPECT_FALSE(ok);
+  EXPECT_EQ(error, Error::NotInManifest);
+  EXPECT_FALSE(item.itemFound);
 }
 
 TEST(WalletManifest, EmptyItemsArrayIsNotAnError) {
-  ItemEntry items[4];
-  ManifestParser parser;
-  parser.beginList(items, 4);
-  const char* json = R"({"formatVersion":1,"walletVersion":1,"items":[]})";
-  parser.feed(json, std::strlen(json));
-  EXPECT_FALSE(parser.hasError());
-  EXPECT_EQ(parser.formatVersion(), 1u);
-  EXPECT_EQ(parser.itemsStored(), 0);
+  host::V3Tree tree = v3(R"({"walletVersion":1,"items":[]})");
+  EXPECT_TRUE(tree.lists.empty()) << "an empty wallet's root names no list page";
+  const ListResult r = listIn(tree, 0, 4);
+  EXPECT_TRUE(r.ok);
+  EXPECT_EQ(r.root.formatVersion, 3u);
+  EXPECT_EQ(r.stored, 0);
+  EXPECT_EQ(r.total, 0u);
 }
 
 TEST(WalletManifest, UnknownLevelIsSkippedNotFatal) {
-  const char* json = R"({"formatVersion":1,"items":[{"title":"T","pages":[{"levels":{
+  host::V3Tree tree = v3(R"({"items":[{"title":"T","pages":[{"levels":{
       "quarter":{"cols":9,"rows":9,"assets":[{"assetId":"deadbeefdeadbeef","col":0,"row":0}]},
-      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"aaaaaaaaaaaaaaaa","col":0,"row":0}]}}}]}]})";
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  parser.feed(json, std::strlen(json));
-  EXPECT_FALSE(parser.hasError());
-  EXPECT_STREQ(parser.lookup().assetId, "aaaaaaaaaaaaaaaa");
+      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"aaaaaaaaaaaaaaaa","col":0,"row":0}]}}}]}]})");
+  bool ok = false;
+  const PageLookup out = lookupIn(tree, 0, 0, Level::Fit, 0, 0, nullptr, &ok);
+  EXPECT_TRUE(ok);
+  EXPECT_STREQ(out.assetId, "aaaaaaaaaaaaaaaa");
 }
 
 TEST(WalletManifest, AssetIdThatIsNotSixteenHexIsRefused) {
-  const char* json = R"({"formatVersion":1,"items":[{"title":"T","pages":[{"levels":{
-      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"../../secret","col":0,"row":0}]}}}]}]})";
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  parser.feed(json, std::strlen(json));
-  EXPECT_TRUE(parser.lookup().pageFound);
-  EXPECT_FALSE(parser.lookup().assetFound);
+  host::V3Tree tree = v3(R"({"items":[{"title":"T","pages":[{"levels":{
+      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"../../secret","col":0,"row":0}]}}}]}]})");
+  const PageLookup out = lookupIn(tree, 0, 0, Level::Fit, 0, 0);
+  EXPECT_TRUE(out.pageFound);
+  EXPECT_FALSE(out.assetFound);
+}
+
+TEST(WalletManifest, AnItemIdThatIsNotSixteenHexIsNoEntry) {
+  // The item id is what the list entry and the chunk's page records are matched
+  // on. One that is not 16 hex is refused as a broken list page rather than
+  // matched as a string.
+  host::V3Tree tree = v3(R"({"items":[{"id":"item-a","title":"T","pages":[{"levels":{
+      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"aaaaaaaaaaaaaaaa","col":0,"row":0}]}}}]}]})");
+  bool ok = true;
+  Error error = Error::None;
+  lookupIn(tree, 0, 0, Level::Fit, 0, 0, &error, &ok);
+  EXPECT_FALSE(ok);
+  EXPECT_EQ(error, Error::ManifestUnreadable);
 }
 
 TEST(WalletManifest, TitleTruncationLandsOnACodepointBoundary) {
@@ -344,16 +438,281 @@ TEST(WalletManifest, TitleTruncationLandsOnACodepointBoundary) {
   // not left as half a sequence.
   std::string title;
   for (int i = 0; i < 30; ++i) title += "\xc3\xa1";  // 'a' with acute, 2 bytes each
-  const std::string json = std::string(R"({"formatVersion":1,"items":[{"title":")") + title + R"(","pages":[]}]})";
-  ItemEntry items[2];
-  ManifestParser parser;
-  parser.beginList(items, 2);
-  parser.feed(json.c_str(), json.size());
+  host::V3Tree tree = v3(std::string(R"({"items":[{"title":")") + title + R"(","pages":[]}]})");
+  const ListResult r = listIn(tree, 0, 2);
 
-  ASSERT_EQ(parser.itemsStored(), 1);
-  const size_t len = std::strlen(items[0].title);
+  ASSERT_EQ(r.stored, 1);
+  const size_t len = std::strlen(r.items[0].title);
   EXPECT_LE(len, kTitleBufBytes - 1);
   EXPECT_EQ(len % 2, 0u) << "cut inside a 2-byte sequence";
+}
+
+// ---------------------------------------------------------------------------
+// Walking the v3 tree: root -> list pages -> chunks (WalletManifestReader.h)
+//
+// The tests above read one document through the walk. These hold the walk
+// itself to account: paging across list pages, the 8-id windows verifyTree()
+// and forEachReachable() copy ids into, and the promises one file makes about
+// the next.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// `count` one-page documents titled "Doc 0".."Doc N-1", each with its own tile.
+std::string manyDocs(int count) {
+  std::string json = R"({"walletVersion":4,"items":[)";
+  for (int i = 0; i < count; ++i) {
+    char item[256];
+    std::snprintf(item, sizeof(item),
+                  R"(%s{"title":"Doc %d","pages":[{"levels":{"fit":{"cols":1,"rows":1,"assets":[)"
+                  R"({"assetId":"%016x","col":0,"row":0}]}},"codes":[]}]})",
+                  i == 0 ? "" : ",", i, static_cast<unsigned>(i + 1));
+    json += item;
+  }
+  json += "]}";
+  return json;
+}
+
+struct Visits {
+  std::map<std::string, int> lists;
+  std::map<std::string, int> chunks;
+};
+
+void countVisit(void* ctx, const ManifestKind kind, const char* id) {
+  auto* v = static_cast<Visits*>(ctx);
+  ++(kind == ManifestKind::List ? v->lists : v->chunks)[id];
+}
+
+}  // namespace
+
+// `first = k` answers rows k.. and `total` is every document, whichever list
+// pages the window straddles. Three documents a list page, so a five-row
+// window starting anywhere crosses at least one boundary.
+TEST(WalletReader, ListItemsPagesAcrossListPageBoundaries) {
+  constexpr int kDocs = 20;
+  host::SplitOptions opt;
+  opt.itemsPerList = 3;
+  host::V3Tree tree = v3(manyDocs(kDocs), 256, opt);
+  ASSERT_EQ(tree.lists.size(), 7u);
+  for (uint32_t first = 0; first <= kDocs; ++first) {
+    const ListResult r = listIn(tree, first, 5);
+    ASSERT_TRUE(r.ok) << "first=" << first << " error " << static_cast<int>(r.error);
+    EXPECT_EQ(r.total, static_cast<uint32_t>(kDocs)) << first;
+    const uint32_t expect = kDocs - first < 5 ? kDocs - first : 5;
+    ASSERT_EQ(r.stored, expect) << "first=" << first;
+    for (uint32_t i = 0; i < expect; ++i) {
+      EXPECT_EQ(std::string(r.items[i].title), "Doc " + std::to_string(first + i)) << "first=" << first;
+    }
+  }
+}
+
+// A window past the end is an empty answer, not an error: the screen pages by
+// the total it was given.
+TEST(WalletReader, AWindowPastTheEndIsEmpty) {
+  host::V3Tree tree = v3(manyDocs(4));
+  const ListResult r = listIn(tree, 40, 5);
+  EXPECT_TRUE(r.ok);
+  EXPECT_EQ(r.stored, 0);
+  EXPECT_EQ(r.total, 4u);
+}
+
+// A list page holding a different number of documents than the root promised
+// would shift every later row onto the wrong document. Refused.
+TEST(WalletReader, AListPageThatBreaksTheRootsCountIsRefused) {
+  host::SplitOptions opt;
+  opt.itemsPerList = 2;
+  host::V3Tree tree = v3(manyDocs(4), 256, opt);
+  ASSERT_EQ(tree.lists.size(), 2u);
+  // The root says the first list page holds 2; make it say 3.
+  editFile(tree, "root", "[\"" + tree.lists[0] + "\",2]", "[\"" + tree.lists[0] + "\",3]");
+  const ListResult r = listIn(tree, 0, 4);
+  EXPECT_FALSE(r.ok);
+  EXPECT_EQ(r.error, Error::ManifestUnreadable);
+}
+
+// **A list page promising a page the chunk does not hold is a broken wallet,
+// not a missing tile.** Item 0's run is pointed at item 1's chunk: a real file,
+// correctly named, authenticated -- and holding no record of item 0.
+TEST(WalletReader, ARunPointingAtTheWrongChunkIsRefused) {
+  host::SplitOptions opt;
+  opt.chunkPerItem = true;
+  const std::string json = R"({"items":[
+      {"title":"A","pages":[{"levels":{"fit":{"cols":1,"rows":1,"assets":[
+        {"assetId":"1111111111111111","col":0,"row":0}]}},
+        "codes":[{"id":"c001","symbology":"qr","verified":true,"assetId":"aaaaaaaaaaaaaaaa"}]}]},
+      {"title":"B","pages":[{"levels":{"fit":{"cols":1,"rows":1,"assets":[
+        {"assetId":"2222222222222222","col":0,"row":0}]}},
+        "codes":[{"id":"c001","symbology":"qr","verified":true,"assetId":"bbbbbbbbbbbbbbbb"}]}]}]})";
+  host::V3Tree tree = v3(json, 256, opt);
+  ASSERT_EQ(tree.chunks.size(), 2u);
+  ASSERT_EQ(tree.lists.size(), 1u);
+  // Before: both open.
+  EXPECT_STREQ(lookupIn(tree, 0, 0, Level::Fit, 0, 0).assetId, "1111111111111111");
+  EXPECT_TRUE(codeIn(tree, 0, 0).code.present);
+
+  // Item 0's run names chunk 1. Only the first occurrence of chunk 0's id in the
+  // list page is item 0's run, and that is the only one there is.
+  const std::string c0 = tree.chunks[0];
+  const std::string c1 = tree.chunks[1];
+  editFile(tree, "l/" + tree.lists[0], "[\"" + c0 + "\",", "[\"" + c1 + "\",");
+
+  bool ok = true;
+  Error error = Error::None;
+  lookupIn(tree, 0, 0, Level::Fit, 0, 0, &error, &ok);
+  EXPECT_FALSE(ok);
+  EXPECT_EQ(error, Error::ManifestUnreadable) << "the chunk does not hold the page the list promised";
+  codeIn(tree, 0, 0, &error);
+  EXPECT_EQ(error, Error::ManifestUnreadable) << "nor the code";
+  // Item 1, whose run was not touched, still opens.
+  EXPECT_STREQ(lookupIn(tree, 1, 0, Level::Fit, 0, 0).assetId, "2222222222222222");
+}
+
+// A run that promises a page range not covering the page asked for: the entry
+// says the document has the page, and no run holds it.
+TEST(WalletReader, ADocumentWhosePageNoRunHoldsIsRefused) {
+  host::V3Tree tree = v3(kManifest);
+  // Item 0 has two pages in one run [chunk, 0, 2, 0]; shrink the run to one page.
+  editFile(tree, "l/" + tree.lists[0], "\"," + std::string("0,2,0]"), "\",0,1,0]");
+  bool ok = true;
+  Error error = Error::None;
+  lookupIn(tree, 0, 1, Level::Fit, 0, 0, &error, &ok);
+  EXPECT_FALSE(ok);
+  EXPECT_EQ(error, Error::ManifestUnreadable);
+  // Page 0 is still inside the run.
+  EXPECT_STREQ(lookupIn(tree, 0, 0, Level::Fit, 0, 0).assetId, "0123456789abcdef");
+}
+
+// **The install's proof names the file the phone has to send again.** A root
+// that reaches a list page or chunk the card does not hold is refused, and
+// `missingId` is that file -- the first one the walk meets, list pages before
+// their chunks.
+TEST(WalletReader, VerifyTreeReportsTheFirstMissingFile) {
+  host::SplitOptions opt;
+  opt.itemsPerList = 2;
+  opt.chunkPerItem = true;
+  host::V3Tree whole = v3(manyDocs(6), 256, opt);
+  ASSERT_EQ(whole.lists.size(), 3u);
+  ASSERT_EQ(whole.chunks.size(), 6u);
+  {
+    ManifestParser parser;
+    char missing[kFileIdBufBytes] = "x";
+    Error error = Error::NoManifest;
+    EXPECT_TRUE(verifyTree(host::memorySource(whole), parser, missing, error));
+    EXPECT_EQ(error, Error::None);
+    EXPECT_STREQ(missing, "");
+  }
+  // A chunk: the fourth document's, on the second list page.
+  {
+    host::V3Tree tree = whole;
+    tree.files.erase("m/" + tree.chunks[3]);
+    ManifestParser parser;
+    char missing[kFileIdBufBytes] = {0};
+    Error error = Error::None;
+    EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+    EXPECT_EQ(error, Error::ManifestPartMissing);
+    EXPECT_STREQ(missing, tree.chunks[3].c_str());
+  }
+  // A list page, and a later chunk too: the list page is met first.
+  {
+    host::V3Tree tree = whole;
+    tree.files.erase("l/" + tree.lists[1]);
+    tree.files.erase("m/" + tree.chunks[5]);
+    ManifestParser parser;
+    char missing[kFileIdBufBytes] = {0};
+    Error error = Error::None;
+    EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+    EXPECT_EQ(error, Error::ManifestPartMissing);
+    EXPECT_STREQ(missing, tree.lists[1].c_str());
+  }
+  // A file that is present and does not hash to its name is reported the same
+  // way: the phone sends it again either way.
+  {
+    host::V3Tree tree = whole;
+    tree.files["m/" + tree.chunks[2]] = tree.files.at("m/" + tree.chunks[1]);
+    ManifestParser parser;
+    char missing[kFileIdBufBytes] = {0};
+    Error error = Error::None;
+    EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+    EXPECT_EQ(error, Error::ManifestAuth);
+    EXPECT_STREQ(missing, tree.chunks[2].c_str());
+  }
+  // No root: nothing to name, and the answer says so.
+  {
+    host::V3Tree tree = whole;
+    tree.files.erase("root");
+    ManifestParser parser;
+    char missing[kFileIdBufBytes] = "x";
+    Error error = Error::None;
+    EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+    EXPECT_EQ(error, Error::NoManifest);
+    EXPECT_STREQ(missing, "");
+  }
+}
+
+// **Every list page and chunk exactly once, across the 8-id windows.** The
+// walk copies ids out eight at a time and re-reads the file they came from for
+// the next window (WalletManifestReader.cpp, kIdWindow). Twenty of each is
+// three windows over the root and, here, one list page per document.
+TEST(WalletReader, ForEachReachableVisitsEveryFileOnceAcrossItsWindows) {
+  constexpr int kDocs = 20;
+  host::SplitOptions opt;
+  opt.itemsPerList = 1;
+  opt.chunkPerItem = true;
+  host::V3Tree tree = v3(manyDocs(kDocs), 256, opt);
+  ASSERT_EQ(tree.lists.size(), static_cast<size_t>(kDocs));
+  ASSERT_EQ(tree.chunks.size(), static_cast<size_t>(kDocs));
+
+  Visits visits;
+  ManifestParser parser;
+  Error error = Error::NoManifest;
+  ASSERT_TRUE(forEachReachable(host::memorySource(tree), parser, RefSink{&visits, countVisit}, error));
+  EXPECT_EQ(error, Error::None);
+  ASSERT_EQ(visits.lists.size(), static_cast<size_t>(kDocs));
+  ASSERT_EQ(visits.chunks.size(), static_cast<size_t>(kDocs));
+  for (const std::string& id : tree.lists) EXPECT_EQ(visits.lists[id], 1) << "list page " << id;
+  for (const std::string& id : tree.chunks) EXPECT_EQ(visits.chunks[id], 1) << "chunk " << id;
+
+  // verifyTree walks the same windows and opens every file it names.
+  tree.opened = 0;
+  char missing[kFileIdBufBytes] = {0};
+  EXPECT_TRUE(verifyTree(host::memorySource(tree), parser, missing, error));
+  EXPECT_GE(tree.opened, 2u * kDocs + 1) << "every list page and chunk, and the root";
+
+  // The other axis: twenty chunks named by ONE list page, so the chunk window
+  // inside verifyTree() turns three times over the same list page.
+  host::SplitOptions one;
+  one.chunkPerItem = true;
+  host::V3Tree wide = v3(manyDocs(kDocs), 256, one);
+  ASSERT_EQ(wide.lists.size(), 1u);
+  ASSERT_EQ(wide.chunks.size(), static_cast<size_t>(kDocs));
+  Visits wideVisits;
+  ASSERT_TRUE(forEachReachable(host::memorySource(wide), parser, RefSink{&wideVisits, countVisit}, error));
+  for (const std::string& id : wide.chunks) EXPECT_EQ(wideVisits.chunks[id], 1) << "chunk " << id;
+  wide.opened = 0;
+  ASSERT_TRUE(verifyTree(host::memorySource(wide), parser, missing, error));
+  // The root once, the list page once per window of eight chunks, each chunk once.
+  EXPECT_EQ(wide.opened, 1u + 3u + kDocs);
+  // And the last chunk, in the third window, is one the walk really needs.
+  wide.files.erase("m/" + wide.chunks.back());
+  EXPECT_FALSE(verifyTree(host::memorySource(wide), parser, missing, error));
+  EXPECT_STREQ(missing, wide.chunks.back().c_str());
+}
+
+// One chunk shared by many documents is still one chunk: verifyTree opens it
+// once per run of adjacent documents, not once per document.
+TEST(WalletReader, AChunkSharedByEveryDocumentIsWalkedAsOne) {
+  constexpr int kDocs = 12;
+  host::SplitOptions opt;
+  opt.itemsPerList = 12;
+  host::V3Tree tree = v3(manyDocs(kDocs), 256, opt);
+  ASSERT_EQ(tree.chunks.size(), 1u);
+  ManifestParser parser;
+  char missing[kFileIdBufBytes] = {0};
+  Error error = Error::None;
+  tree.opened = 0;
+  ASSERT_TRUE(verifyTree(host::memorySource(tree), parser, missing, error));
+  // Root, the one list page, the one chunk.
+  EXPECT_EQ(tree.opened, 3u);
 }
 
 TEST(WalletLevels, ConfirmCyclesFitDetailOneToOneFit) {
@@ -393,23 +752,23 @@ TEST(WalletPanel, DeclaredPanelMustMatchEveryFieldItStates) {
   EXPECT_TRUE(panelMatches(partial, kPanelX3));
 }
 
-TEST(WalletPanel, ParsedOutOfTheManifest) {
-  const char* json = R"({"formatVersion":1,"walletVersion":3,
+TEST(WalletPanel, ParsedOutOfTheRoot) {
+  host::V3Tree tree = v3(R"({"walletVersion":3,
     "panel":{"name":"x3","width":792,"height":528,"rowBytes":99,"assetBytes":52272},
-    "items":[]})";
+    "items":[]})");
   ManifestParser parser;
-  ItemEntry items[1];
-  parser.beginList(items, 1);
-  parser.feed(json, std::strlen(json));
+  RootScan root;
+  Error error = Error::None;
+  ASSERT_TRUE(readRoot(host::memorySource(tree), parser, 0, 0, root, error));
 
-  ASSERT_TRUE(parser.panel().present);
-  EXPECT_STREQ(parser.panel().name, "x3");
-  EXPECT_EQ(parser.panel().width, 792);
-  EXPECT_EQ(parser.panel().height, 528);
-  EXPECT_EQ(parser.panel().rowBytes, 99);
-  EXPECT_EQ(parser.panel().assetBytes, 52272u);
-  EXPECT_FALSE(panelMatches(parser.panel(), kPanelX4));
-  EXPECT_TRUE(panelMatches(parser.panel(), kPanelX3));
+  ASSERT_TRUE(root.panel.present);
+  EXPECT_STREQ(root.panel.name, "x3");
+  EXPECT_EQ(root.panel.width, 792);
+  EXPECT_EQ(root.panel.height, 528);
+  EXPECT_EQ(root.panel.rowBytes, 99);
+  EXPECT_EQ(root.panel.assetBytes, 52272u);
+  EXPECT_FALSE(panelMatches(root.panel, kPanelX4));
+  EXPECT_TRUE(panelMatches(root.panel, kPanelX3));
 }
 
 TEST(WalletAssetGate, AcceptsItsOwnPanelAndRefusesTheOther) {
@@ -449,14 +808,23 @@ TEST(WalletAssetPath, RootIsAParameterSoTheHostToolWalksTheSameMapping) {
 // ---------------------------------------------------------------------------
 // Against bytes a real generator wrote
 //
-// fixtures/manifest.json and fixtures/3a/3acec0373d3c4ba0.rle are verbatim
-// output of `tools/walletgen.py --demo --paper a4` (parent repo). Nothing here
-// is hand-authored, which is the point: the format was implemented twice from
-// one written contract -- once in that generator, once in this firmware -- and
-// these cases are where the two meet. See docs/wallet-viewer.md, "Read against
-// real generator output".
+// fixtures/index.json, fixtures/l/, fixtures/m/ and
+// fixtures/a6/a6a12e278b4ff498.rle are verbatim output of the parent repo's
 //
-// The sidecar is committed instead of the 48 KB .dat because it is 17 KB and
+//   tools/walletgen.py --demo --paper a4 --tiles --no-page-image
+//       --created-at 2026-08-18T10:41:19Z --item-id 38c37e815214c036
+//
+// at manifest v3 (T-2124 branch, 2026-12-01). Nothing here is hand-authored,
+// which is the point: the format was implemented twice from one written
+// contract -- once in that generator, once in this firmware -- and these cases
+// are where the two meet. See docs/wallet-viewer.md, "Read against real
+// generator output". `--tiles --no-page-image` keeps the tile-only shape the
+// pre-v3 fixture had (it predated design B); the pinned date and item id make
+// the run reproducible. The asset ids and the demo page differ from the pre-v3
+// fixture: walletgen's id recipe gained the panel and the crypto state, and the
+// demo page was redrawn since.
+//
+// The sidecar is committed instead of the 48 KB .dat because it is smaller and
 // carries the asset's 32-byte header verbatim as a prefix. The firmware does
 // not decode EWRL in P1, so the decoder below is test scaffolding only.
 // ---------------------------------------------------------------------------
@@ -464,6 +832,15 @@ TEST(WalletAssetPath, RootIsAParameterSoTheHostToolWalksTheSameMapping) {
 namespace {
 
 std::string fixture(const char* name) { return std::string(WALLET_FIXTURES_DIR) + "/" + name; }
+
+// A committed generator tree as a ManifestSource: cleartext without a key,
+// sealed with one (WalletTreeSource.h). `sub` is "" for the demo tree.
+host::TreeSource fixtureTree(const char* sub, const uint8_t* key = nullptr) {
+  host::TreeSource tree;
+  tree.dir = sub[0] == '\0' ? std::string(WALLET_FIXTURES_DIR) : fixture(sub);
+  tree.key = key;
+  return tree;
+}
 
 std::vector<uint8_t> readFixture(const char* name) {
   const std::string path = fixture(name);
@@ -505,38 +882,38 @@ int logicalBandInk(const std::vector<uint8_t>& fb, const PanelGeometry& panel, i
 }  // namespace
 
 TEST(WalletGeneratedTree, ManifestListsTheDemoItem) {
-  const std::vector<uint8_t> raw = readFixture("manifest.json");
-  ASSERT_FALSE(raw.empty()) << "fixtures/manifest.json missing";
+  host::TreeSource tree = fixtureTree("");
+  const ListResult r = listIn(host::treeSource(tree), 0, 4);
 
-  ItemEntry items[4];
-  ManifestParser parser;
-  parser.beginList(items, 4);
-  parser.feed(reinterpret_cast<const char*>(raw.data()), raw.size());
-
-  EXPECT_FALSE(parser.hasError());
-  EXPECT_EQ(parser.formatVersion(), 1u);
-  EXPECT_EQ(parser.walletVersion(), 1u);
-  ASSERT_EQ(parser.itemsStored(), 1);
-  EXPECT_STREQ(items[0].title, "Demo A4 Page");
-  EXPECT_EQ(items[0].pageCount, 1);
-  // This tree predates the panel field. Nothing refuses it for that.
-  EXPECT_FALSE(parser.panel().present);
-  EXPECT_TRUE(panelMatches(parser.panel(), kPanelX4));
+  ASSERT_TRUE(r.ok) << "fixtures/index.json, l/ or m/ missing or unreadable: " << static_cast<int>(r.error);
+  EXPECT_EQ(r.root.formatVersion, 3u);
+  EXPECT_EQ(r.root.walletVersion, 1u);
+  ASSERT_EQ(r.stored, 1);
+  EXPECT_EQ(r.total, 1u);
+  EXPECT_STREQ(r.items[0].title, "Demo A4 Page");
+  EXPECT_EQ(r.items[0].pageCount, 1);
+  // walletgen names the panel in every v3 root; the demo tree is an X4 one.
+  // An absent panel still matches anything (WalletPanel.AbsentPanelObjectMatchesAnything).
+  ASSERT_TRUE(r.root.panel.present);
+  EXPECT_STREQ(r.root.panel.name, "x4");
+  EXPECT_TRUE(panelMatches(r.root.panel, kPanelX4));
+  EXPECT_FALSE(panelMatches(r.root.panel, kPanelX3));
+  // One file of each kind opened, and nothing else.
+  EXPECT_EQ(tree.opened[static_cast<uint8_t>(ManifestKind::Root)], 1u);
+  EXPECT_EQ(tree.opened[static_cast<uint8_t>(ManifestKind::List)], 1u);
+  EXPECT_EQ(tree.opened[static_cast<uint8_t>(ManifestKind::Chunk)], 0u);
 }
 
 TEST(WalletGeneratedTree, LookupFindsTheRealAssetIdsAndGrids) {
-  const std::vector<uint8_t> raw = readFixture("manifest.json");
-  ASSERT_FALSE(raw.empty());
+  host::TreeSource tree = fixtureTree("");
+  bool ok = false;
+  const PageLookup out = lookupIn(host::treeSource(tree), 0, 0, Level::Fit, 0, 0, nullptr, &ok);
 
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  parser.feed(reinterpret_cast<const char*>(raw.data()), raw.size());
-
-  const PageLookup& out = parser.lookup();
+  ASSERT_TRUE(ok);
   ASSERT_TRUE(out.assetFound);
   // The id the generator derived for this demo page. Committed with the tree, so
   // a change in either id derivation shows up here.
-  EXPECT_STREQ(out.assetId, "3acec0373d3c4ba0");
+  EXPECT_STREQ(out.assetId, "a6a12e278b4ff498");
   // A4 at 217 PPI: one FIT screen, a 2x2 DETAIL grid, a 4x4 1:1 grid.
   EXPECT_EQ(out.grid[static_cast<uint8_t>(Level::Fit)].cols, 1);
   EXPECT_EQ(out.grid[static_cast<uint8_t>(Level::Fit)].rows, 1);
@@ -548,7 +925,7 @@ TEST(WalletGeneratedTree, LookupFindsTheRealAssetIdsAndGrids) {
 
 TEST(WalletGeneratedTree, TheAssetIdMapsToTheFileTheGeneratorWrote) {
   char path[512];
-  ASSERT_TRUE(buildAssetPathIn(WALLET_FIXTURES_DIR, "3acec0373d3c4ba0", path, sizeof(path)));
+  ASSERT_TRUE(buildAssetPathIn(WALLET_FIXTURES_DIR, "a6a12e278b4ff498", path, sizeof(path)));
   // The .dat is not committed (48 KB); the sidecar sits beside it under the same
   // shard and stem, which is what this asserts.
   const std::string dat(path);
@@ -560,7 +937,7 @@ TEST(WalletGeneratedTree, TheAssetIdMapsToTheFileTheGeneratorWrote) {
 }
 
 TEST(WalletGeneratedTree, HeaderTheGeneratorWroteParsesFieldForField) {
-  const std::vector<uint8_t> blob = readFixture("3a/3acec0373d3c4ba0.rle");
+  const std::vector<uint8_t> blob = readFixture("a6/a6a12e278b4ff498.rle");
   ASSERT_GE(blob.size(), kAssetHeaderBytes);
 
   AssetHeader h;
@@ -581,7 +958,7 @@ TEST(WalletGeneratedTree, HeaderTheGeneratorWroteParsesFieldForField) {
 }
 
 TEST(WalletGeneratedTree, PayloadDrawsAnUprightPageWithInkAsBlack) {
-  const std::vector<uint8_t> blob = readFixture("3a/3acec0373d3c4ba0.rle");
+  const std::vector<uint8_t> blob = readFixture("a6/a6a12e278b4ff498.rle");
   ASSERT_GE(blob.size(), kAssetHeaderBytes);
   std::vector<uint8_t> fb;
   ASSERT_TRUE(wallet::host::decodeSidecarPayload(blob, fb));
@@ -602,9 +979,11 @@ TEST(WalletGeneratedTree, PayloadDrawsAnUprightPageWithInkAsBlack) {
   EXPECT_EQ(logicalBandInk(fb, panel, 0, 480, 720, 800), 0) << "ink in the bottom margin";
 
   // 3. Which way up. The title band is dense; the footer band near the bottom is
-  //    a single small line. A 180-degree flip swaps them.
+  //    a single small line. A 180-degree flip swaps them. Measured on this
+  //    fixture (2026-12-01): 2,363 inked pixels in the title band, 40 in the
+  //    footer band; the demo page's last text block ends just above 640.
   const int titleBand = logicalBandInk(fb, panel, 0, 480, 80, 140);
-  const int footerBand = logicalBandInk(fb, panel, 0, 480, 600, 720);
+  const int footerBand = logicalBandInk(fb, panel, 0, 480, 640, 720);
   EXPECT_GT(titleBand, 500);
   EXPECT_LT(footerBand, 200);
   EXPECT_GT(titleBand, footerBand * 5) << "page is upside down";
@@ -624,7 +1003,9 @@ TEST(WalletGeneratedTree, PayloadDrawsAnUprightPageWithInkAsBlack) {
   //    right; the boundary rate jumps when it is reversed, because the pixels
   //    that end up adjacent were seven apart.
   //
-  //    Measured on this fixture: 0.887 correct, 1.254 with every byte reversed.
+  //    Measured on this fixture (a6a12e278b4ff498, 2026-12-01): 0.833 correct,
+  //    1.140 with every byte reversed. The pre-v3 demo page measured 0.887 and
+  //    1.254.
   //    The 1.05 threshold sits between them with room on both sides. A heuristic,
   //    and fixture-specific -- recheck the two numbers if the fixture changes.
   long innerPairs = 0;
@@ -653,13 +1034,8 @@ TEST(WalletGeneratedTree, PayloadDrawsAnUprightPageWithInkAsBlack) {
 }
 
 TEST(WalletGeneratedTree, FocalTileHintComesOutOfTheManifest) {
-  const std::vector<uint8_t> raw = readFixture("manifest.json");
-  ASSERT_FALSE(raw.empty());
-
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  parser.feed(reinterpret_cast<const char*>(raw.data()), raw.size());
-  const PageLookup& out = parser.lookup();
+  host::TreeSource tree = fixtureTree("");
+  const PageLookup out = lookupIn(host::treeSource(tree), 0, 0, Level::Fit, 0, 0);
 
   // The generator's centre-biased-top-left rule: 1x1 -> 0,0; 2x2 -> 0,0;
   // 4x4 -> 1,1, the upper-left of the middle four, where a page's text starts.
@@ -801,7 +1177,7 @@ TEST(WalletPageImageGate, RefusesAPageSmallerThanThePanel) {
 }
 
 TEST(WalletManifest, PageImageIsReadForTheRequestedLevelOnly) {
-  const char* json = R"({"formatVersion":1,"walletVersion":9,"items":[{"title":"Licence","pages":[{
+  host::V3Tree tree = v3(R"({"walletVersion":9,"items":[{"title":"Licence","pages":[{
       "levels":{
         "fit":{"cols":1,"rows":1,"assets":[{"assetId":"1111111111111111","col":0,"row":0}],
                "pageImage":{"assetId":"aaaaaaaaaaaaaaaa","nativeWidth":800,"nativeHeight":480,
@@ -810,12 +1186,9 @@ TEST(WalletManifest, PageImageIsReadForTheRequestedLevelOnly) {
         "one_to_one":{"cols":4,"rows":4,"assets":[],
                "pageImage":{"assetId":"bbbbbbbbbbbbbbbb","nativeWidth":2576,"nativeHeight":1819,
                             "rowBytes":322,"rawLen":585718,"sha256":"ee","windowStepX":400,"windowStepY":240,
-                            "focalX":888,"focalY":480}}}}]}]})";
+                            "focalX":888,"focalY":480}}}}]}]})");
 
-  ManifestParser oneToOne;
-  oneToOne.beginLookup(0, 0, Level::OneToOne, 0, 0);
-  oneToOne.feed(json, std::strlen(json));
-  const PageLookup& big = oneToOne.lookup();
+  const PageLookup big = lookupIn(tree, 0, 0, Level::OneToOne, 0, 0);
   ASSERT_TRUE(big.pageFound);
   ASSERT_TRUE(big.pageImage.present);
   EXPECT_STREQ(big.pageImage.assetId, "bbbbbbbbbbbbbbbb");
@@ -832,46 +1205,38 @@ TEST(WalletManifest, PageImageIsReadForTheRequestedLevelOnly) {
   EXPECT_FALSE(big.assetFound);
 
   // The FIT lookup gets FIT's page image, not the 1:1 one.
-  ManifestParser fit;
-  fit.beginLookup(0, 0, Level::Fit, 0, 0);
-  fit.feed(json, std::strlen(json));
-  ASSERT_TRUE(fit.lookup().pageImage.present);
-  EXPECT_STREQ(fit.lookup().pageImage.assetId, "aaaaaaaaaaaaaaaa");
-  EXPECT_TRUE(fit.lookup().assetFound) << "and the tile is still there beside it";
-  EXPECT_STREQ(fit.lookup().assetId, "1111111111111111");
+  const PageLookup fit = lookupIn(tree, 0, 0, Level::Fit, 0, 0);
+  ASSERT_TRUE(fit.pageImage.present);
+  EXPECT_STREQ(fit.pageImage.assetId, "aaaaaaaaaaaaaaaa");
+  EXPECT_TRUE(fit.assetFound) << "and the tile is still there beside it";
+  EXPECT_STREQ(fit.assetId, "1111111111111111");
 
-  // DETAIL has neither in this manifest.
-  ManifestParser detail;
-  detail.beginLookup(0, 0, Level::Detail, 0, 0);
-  detail.feed(json, std::strlen(json));
-  EXPECT_FALSE(detail.lookup().pageImage.present);
-  EXPECT_FALSE(detail.lookup().assetFound);
+  // DETAIL has neither in this wallet.
+  const PageLookup detail = lookupIn(tree, 0, 0, Level::Detail, 0, 0);
+  EXPECT_FALSE(detail.pageImage.present);
+  EXPECT_FALSE(detail.assetFound);
 }
 
 TEST(WalletManifest, PageImageWithABadAssetIdIsNoPageImage) {
   // The id becomes a path, so the same 16-hex rule applies here as everywhere.
-  const char* json = R"({"formatVersion":1,"items":[{"title":"T","pages":[{"levels":{
+  host::V3Tree tree = v3(R"({"items":[{"title":"T","pages":[{"levels":{
       "fit":{"cols":1,"rows":1,"assets":[],
              "pageImage":{"assetId":"../../etc","nativeWidth":800,"nativeHeight":480,
-                          "rowBytes":100,"rawLen":48000}}}}]}]})";
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  parser.feed(json, std::strlen(json));
-  EXPECT_TRUE(parser.lookup().pageFound);
-  EXPECT_FALSE(parser.lookup().pageImage.present);
+                          "rowBytes":100,"rawLen":48000}}}}]}]})");
+  const PageLookup out = lookupIn(tree, 0, 0, Level::Fit, 0, 0);
+  EXPECT_TRUE(out.pageFound);
+  EXPECT_FALSE(out.pageImage.present);
 }
 
 TEST(WalletManifest, ATreeWithNoPageImagesStillReadsAsTiles) {
-  // The committed generator fixture predates design B. The tile path must not
-  // have moved under it.
-  const std::vector<uint8_t> raw = readFixture("manifest.json");
-  ASSERT_FALSE(raw.empty());
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Detail, 1, 1);
-  parser.feed(reinterpret_cast<const char*>(raw.data()), raw.size());
-  EXPECT_FALSE(parser.lookup().pageImage.present);
-  EXPECT_TRUE(parser.lookup().assetFound);
-  EXPECT_STREQ(parser.lookup().assetId, "806dfe66748d208f");
+  // The committed generator fixture is built with `--tiles --no-page-image`:
+  // the tile-only shape that predates design B. The tile path must not have
+  // moved under it.
+  host::TreeSource tree = fixtureTree("");
+  const PageLookup out = lookupIn(host::treeSource(tree), 0, 0, Level::Detail, 1, 1);
+  EXPECT_FALSE(out.pageImage.present);
+  EXPECT_TRUE(out.assetFound);
+  EXPECT_STREQ(out.assetId, "32430bfe1054cbdd");
 }
 
 TEST(WalletWindow, NativeXRunsDownThePageAndNativeYRunsAcrossItInverted) {
@@ -904,15 +1269,21 @@ TEST(WalletWindow, NativeXRunsDownThePageAndNativeYRunsAcrossItInverted) {
 // ---------------------------------------------------------------------------
 // Machine-readable codes (P2)
 //
-// fixtures/codes/ is verbatim output of
+// fixtures/codes/ is verbatim output of the parent repo's
 //
-//   tools/walletgen.py --demo --paper a4 --panel x4 --title "Boarding pass"
+//   tools/walletgen.py --demo --paper a4 --panel x4 --tiles --no-page-image
+//       --title "Boarding pass" --created-at 2026-08-18T13:12:33Z
+//       --item-id bf664c47689164ae
 //       --code "qr:M1DOE/JOHN       EABC123 BTSFRAAF 0123 250Y012C0045 100"
 //       --code "pdf417:M1DOE/JOHN EABC123 BTSFRAAF"
 //
-// -- the manifest plus the two code assets' sidecars. Both codes came back
-// `verified` from the generator's own decode round trip, so these are bytes a
-// scanner has already read once, on the laptop.
+// at manifest v3 (2026-12-01) -- the root, list page and chunk plus the two
+// code assets' sidecars. Both codes came back `verified` from the generator's
+// own decode round trip, so these are bytes a scanner has already read once, on
+// the laptop. The QR sidecar is byte-identical to the pre-v3 fixture's
+// f3e7250a407c088b.rle (cmp, 2026-12-01); only its id moved, because
+// walletgen's id recipe gained the crypto state. The PDF417 one is new: the
+// generator now draws it landscape at 6 px modules.
 //
 // The one thing none of this covers: nothing has been scanned off the panel.
 // See docs/wallet-viewer.md.
@@ -933,12 +1304,9 @@ std::vector<uint8_t> codeFixtureHeader(const char* name) {
   return std::vector<uint8_t>(blob.begin(), blob.begin() + kAssetHeaderBytes);
 }
 
-CodeLookup codeLookupIn(const char* manifestFixture, int item, int index) {
-  const std::vector<uint8_t> raw = readFixture(manifestFixture);
-  ManifestParser parser;
-  parser.beginCodeLookup(item, index);
-  parser.feed(reinterpret_cast<const char*>(raw.data()), raw.size());
-  return parser.codes();
+CodeLookup codeLookupIn(const char* treeFixture, uint32_t item, uint16_t index) {
+  host::TreeSource tree = fixtureTree(treeFixture);
+  return codeIn(host::treeSource(tree), item, index);
 }
 
 std::string toHex(const uint8_t* bytes, size_t len) {
@@ -1011,14 +1379,14 @@ TEST(WalletSha256, HexParseRefusesAnythingThatIsNotSixtyFourHex) {
 }
 
 TEST(WalletCodeManifest, ReadsEveryFieldOfEveryCodeTheGeneratorWrote) {
-  const CodeLookup first = codeLookupIn("codes/manifest.json", 0, 0);
+  const CodeLookup first = codeLookupIn("codes", 0, 0);
   ASSERT_TRUE(first.itemFound);
   EXPECT_STREQ(first.title, "Boarding pass");
   EXPECT_EQ(first.codeCount, 2);
   ASSERT_TRUE(first.code.present);
   EXPECT_STREQ(first.code.id, "c001");
   EXPECT_STREQ(first.code.symbology, "qr");
-  EXPECT_STREQ(first.code.assetId, "f3e7250a407c088b");
+  EXPECT_STREQ(first.code.assetId, "c1ab3a61d0744a9a");
   EXPECT_TRUE(first.code.verified);
   EXPECT_EQ(first.code.moduleSize, 12);
   EXPECT_EQ(first.code.quietZone, 4);
@@ -1030,29 +1398,30 @@ TEST(WalletCodeManifest, ReadsEveryFieldOfEveryCodeTheGeneratorWrote) {
 TEST(WalletCodeManifest, TheWalkIsManifestOrder) {
   // RIGHT from the browse list opens index 0 and steps up; LEFT opens the last.
   // Both have to land on the code the manifest lists there.
-  const CodeLookup second = codeLookupIn("codes/manifest.json", 0, 1);
+  const CodeLookup second = codeLookupIn("codes", 0, 1);
   ASSERT_TRUE(second.code.present);
   EXPECT_EQ(second.codeCount, 2);
   EXPECT_STREQ(second.code.id, "c002");
   EXPECT_STREQ(second.code.symbology, "pdf417");
-  EXPECT_STREQ(second.code.assetId, "0e706e8d6bc5dd91");
-  EXPECT_EQ(second.code.moduleSize, 3);
+  EXPECT_STREQ(second.code.assetId, "e71a0150490cddae");
+  EXPECT_EQ(second.code.moduleSize, 6);
 
   // Past the end: the count still comes out, so the caller can clamp or cycle
   // rather than guess. The count is the whole reason an out-of-range index is not
   // an error here.
-  const CodeLookup past = codeLookupIn("codes/manifest.json", 0, 2);
+  const CodeLookup past = codeLookupIn("codes", 0, 2);
   EXPECT_TRUE(past.itemFound);
   EXPECT_EQ(past.codeCount, 2);
   EXPECT_FALSE(past.code.present);
 
-  // A negative index cannot match a cursor, so it finds nothing and still counts.
-  const CodeLookup negative = codeLookupIn("codes/manifest.json", 0, -1);
+  // The largest index there is cannot match a cursor either -- the old reader
+  // took a signed index and was asked for -1 here.
+  const CodeLookup negative = codeLookupIn("codes", 0, 0xFFFF);
   EXPECT_EQ(negative.codeCount, 2);
   EXPECT_FALSE(negative.code.present);
 
   // No such item.
-  const CodeLookup noItem = codeLookupIn("codes/manifest.json", 4, 0);
+  const CodeLookup noItem = codeLookupIn("codes", 4, 0);
   EXPECT_FALSE(noItem.itemFound);
   EXPECT_EQ(noItem.codeCount, 0);
 }
@@ -1060,86 +1429,69 @@ TEST(WalletCodeManifest, TheWalkIsManifestOrder) {
 TEST(WalletCodeManifest, TheBrowseListCountsCodesPerItemInTheSamePass) {
   // What makes LEFT/RIGHT discoverable: the row says how many codes there are, so
   // a dead button and a document with no code look different on screen.
-  const std::vector<uint8_t> raw = readFixture("codes/manifest.json");
-  ASSERT_FALSE(raw.empty());
-  ItemEntry items[4];
-  ManifestParser parser;
-  parser.beginList(items, 4);
-  parser.feed(reinterpret_cast<const char*>(raw.data()), raw.size());
-  ASSERT_EQ(parser.itemsStored(), 1);
-  EXPECT_STREQ(items[0].title, "Boarding pass");
-  EXPECT_EQ(items[0].pageCount, 1);
-  EXPECT_EQ(items[0].codeCount, 2);
+  host::TreeSource codes = fixtureTree("codes");
+  const ListResult r = listIn(host::treeSource(codes), 0, 4);
+  ASSERT_TRUE(r.ok);
+  ASSERT_EQ(r.stored, 1);
+  EXPECT_STREQ(r.items[0].title, "Boarding pass");
+  EXPECT_EQ(r.items[0].pageCount, 1);
+  EXPECT_EQ(r.items[0].codeCount, 2);
+  // Off the list page alone: no chunk is opened to count codes.
+  EXPECT_EQ(codes.opened[static_cast<uint8_t>(ManifestKind::Chunk)], 0u);
 
-  // And the pre-P2 fixture, which has no codes anywhere: zero, not garbage.
-  const std::vector<uint8_t> old = readFixture("manifest.json");
-  ASSERT_FALSE(old.empty());
-  ItemEntry plain[4];
-  ManifestParser second;
-  second.beginList(plain, 4);
-  second.feed(reinterpret_cast<const char*>(old.data()), old.size());
-  ASSERT_GE(second.itemsStored(), 1);
-  EXPECT_EQ(plain[0].codeCount, 0);
+  // And the demo tree, which has no codes anywhere: zero, not garbage.
+  host::TreeSource demo = fixtureTree("");
+  const ListResult plain = listIn(host::treeSource(demo), 0, 4);
+  ASSERT_GE(plain.stored, 1);
+  EXPECT_EQ(plain.items[0].codeCount, 0);
 }
 
 TEST(WalletCodeManifest, UnverifiedAndMissingVerifiedBothReadAsUnverified) {
-  const char* json = R"({"formatVersion":1,"items":[{"title":"Ticket","pages":[
+  host::V3Tree tree = v3(R"({"items":[{"title":"Ticket","pages":[
       {"levels":{},"codes":[
         {"id":"c001","symbology":"qr","verified":false,"assetId":"1111111111111111","sha256":"ab"},
         {"id":"c002","symbology":"aztec","assetId":"2222222222222222"},
-        {"id":"c003","symbology":"qr","verified":true,"assetId":"3333333333333333"}]}]}]})";
+        {"id":"c003","symbology":"qr","verified":true,"assetId":"3333333333333333"}]}]}]})");
 
-  ManifestParser a;
-  a.beginCodeLookup(0, 0);
-  a.feed(json, std::strlen(json));
-  ASSERT_TRUE(a.codes().code.present);
-  EXPECT_FALSE(a.codes().code.verified) << "verified:false must read as false";
-  EXPECT_EQ(a.codes().codeCount, 3);
+  const CodeLookup a = codeIn(tree, 0, 0);
+  ASSERT_TRUE(a.code.present);
+  EXPECT_FALSE(a.code.verified) << "verified:false must read as false";
+  EXPECT_EQ(a.codeCount, 3);
 
-  ManifestParser b;
-  b.beginCodeLookup(0, 1);
-  b.feed(json, std::strlen(json));
-  ASSERT_TRUE(b.codes().code.present);
+  const CodeLookup b = codeIn(tree, 0, 1);
+  ASSERT_TRUE(b.code.present);
   // Silence is not consent. A manifest that says nothing has verified nothing.
-  EXPECT_FALSE(b.codes().code.verified) << "a missing `verified` must read as false";
+  EXPECT_FALSE(b.code.verified) << "a missing `verified` must read as false";
 
-  ManifestParser c;
-  c.beginCodeLookup(0, 2);
-  c.feed(json, std::strlen(json));
-  ASSERT_TRUE(c.codes().code.present);
-  EXPECT_TRUE(c.codes().code.verified);
+  const CodeLookup c = codeIn(tree, 0, 2);
+  ASSERT_TRUE(c.code.present);
+  EXPECT_TRUE(c.code.verified);
 }
 
 TEST(WalletCodeManifest, ACodeWhoseAssetIdIsNotSixteenHexIsNoCode) {
   // The id becomes a path. Refused here, before it can become one -- and it still
   // counts, because the count is what the manifest claims the document has.
-  const char* json = R"({"formatVersion":1,"items":[{"title":"T","pages":[
-      {"levels":{},"codes":[{"id":"c001","symbology":"qr","verified":true,"assetId":"../../etc/passwd"}]}]}]})";
-  ManifestParser parser;
-  parser.beginCodeLookup(0, 0);
-  parser.feed(json, std::strlen(json));
-  EXPECT_TRUE(parser.codes().itemFound);
-  EXPECT_EQ(parser.codes().codeCount, 1);
-  EXPECT_FALSE(parser.codes().code.present);
+  host::V3Tree tree = v3(R"({"items":[{"title":"T","pages":[
+      {"levels":{},"codes":[{"id":"c001","symbology":"qr","verified":true,"assetId":"../../etc/passwd"}]}]}]})");
+  const CodeLookup out = codeIn(tree, 0, 0);
+  EXPECT_TRUE(out.itemFound);
+  EXPECT_EQ(out.codeCount, 1);
+  EXPECT_FALSE(out.code.present);
 }
 
 TEST(WalletCodeManifest, CodesOfEveryPageAreOneWalk) {
   // Codes belong to a page in the manifest; a rider walks the codes of a
   // document. So page 1's code follows page 0's in one ring.
-  const char* json = R"({"formatVersion":1,"items":[{"title":"Two pages","pages":[
+  host::V3Tree tree = v3(R"({"items":[{"title":"Two pages","pages":[
       {"levels":{},"codes":[{"id":"c001","symbology":"qr","verified":true,"assetId":"1111111111111111"}]},
-      {"levels":{},"codes":[{"id":"c002","symbology":"ean13","verified":true,"assetId":"2222222222222222"}]}]}]})";
-  ManifestParser first;
-  first.beginCodeLookup(0, 0);
-  first.feed(json, std::strlen(json));
-  EXPECT_EQ(first.codes().codeCount, 2);
-  EXPECT_STREQ(first.codes().code.id, "c001");
+      {"levels":{},"codes":[{"id":"c002","symbology":"ean13","verified":true,"assetId":"2222222222222222"}]}]}]})");
+  const CodeLookup first = codeIn(tree, 0, 0);
+  EXPECT_EQ(first.codeCount, 2);
+  EXPECT_STREQ(first.code.id, "c001");
 
-  ManifestParser second;
-  second.beginCodeLookup(0, 1);
-  second.feed(json, std::strlen(json));
-  EXPECT_STREQ(second.codes().code.id, "c002");
-  EXPECT_STREQ(second.codes().code.symbology, "ean13");
+  const CodeLookup second = codeIn(tree, 0, 1);
+  EXPECT_STREQ(second.code.id, "c002");
+  EXPECT_STREQ(second.code.symbology, "ean13");
 }
 
 TEST(WalletCodeManifest, AnOverlongPayloadBreaksNothing) {
@@ -1147,23 +1499,28 @@ TEST(WalletCodeManifest, AnOverlongPayloadBreaksNothing) {
   // parser's 512-byte token buffer, where the value is dropped without a callback
   // (StreamingJsonParser.cpp:226-249). The device reads no payload, so this must
   // cost nothing -- and above all must not lose the fields after it.
-  std::string json = R"({"formatVersion":1,"items":[{"title":"Big","pages":[{"levels":{},"codes":[
-      {"id":"c001","symbology":"pdf417","payload":")";
-  json += std::string(900, 'M');
-  json += R"(","verified":true,"assetId":"abcdef0123456789","moduleSize":3}]}]}]})";
+  //
+  // The split helper reads JSON with the same streaming parser, so it would drop
+  // the long payload too: the chunk is written with a placeholder and the
+  // placeholder grown afterwards, renaming the chunk, its list page and the root.
+  host::V3Tree tree = v3(R"({"items":[{"title":"Big","pages":[{"levels":{},"codes":[
+      {"id":"c001","symbology":"pdf417","payload":"PAYLOAD","verified":true,
+       "assetId":"abcdef0123456789","moduleSize":3}]}]}]})");
+  ASSERT_EQ(tree.chunks.size(), 1u);
+  editFile(tree, "m/" + tree.chunks[0], "PAYLOAD", std::string(900, 'M'));
+  ASSERT_NE(tree.files.at("m/" + tree.chunks[0]).find(std::string(900, 'M')), std::string::npos);
 
-  ManifestParser parser;
-  parser.beginCodeLookup(0, 0);
-  parser.feed(json.c_str(), json.size());
-  EXPECT_FALSE(parser.hasError());
-  ASSERT_TRUE(parser.codes().code.present);
-  EXPECT_STREQ(parser.codes().code.assetId, "abcdef0123456789");
-  EXPECT_TRUE(parser.codes().code.verified);
-  EXPECT_EQ(parser.codes().code.moduleSize, 3);
+  Error error = Error::ManifestAuth;
+  const CodeLookup out = codeIn(tree, 0, 0, &error);
+  EXPECT_EQ(error, Error::None);
+  ASSERT_TRUE(out.code.present);
+  EXPECT_STREQ(out.code.assetId, "abcdef0123456789");
+  EXPECT_TRUE(out.code.verified);
+  EXPECT_EQ(out.code.moduleSize, 3);
 }
 
 TEST(WalletCodeGate, AcceptsAMachineCodeAndRefusesADocumentTile) {
-  const std::vector<uint8_t> header = codeFixtureHeader("codes/f3/f3e7250a407c088b.rle");
+  const std::vector<uint8_t> header = codeFixtureHeader("codes/c1/c1ab3a61d0744a9a.rle");
   ASSERT_EQ(header.size(), kAssetHeaderBytes);
   AssetHeader parsed;
   // The generator's own bytes: assetType 4, one panel frame.
@@ -1180,11 +1537,11 @@ TEST(WalletCodeGate, AcceptsAMachineCodeAndRefusesADocumentTile) {
 }
 
 TEST(WalletCodeHash, RealGeneratorBytesMatchTheManifestHash) {
-  const CodeLookup found = codeLookupIn("codes/manifest.json", 0, 0);
+  const CodeLookup found = codeLookupIn("codes", 0, 0);
   ASSERT_TRUE(found.code.present);
-  const std::vector<uint8_t> payload = codeFixturePayload("codes/f3/f3e7250a407c088b.rle");
+  const std::vector<uint8_t> payload = codeFixturePayload("codes/c1/c1ab3a61d0744a9a.rle");
   ASSERT_EQ(payload.size(), 48000u);
-  const std::vector<uint8_t> header = codeFixtureHeader("codes/f3/f3e7250a407c088b.rle");
+  const std::vector<uint8_t> header = codeFixtureHeader("codes/c1/c1ab3a61d0744a9a.rle");
   AssetHeader parsed;
   ASSERT_TRUE(parseAssetHeader(header.data(), header.size(), parsed));
 
@@ -1204,11 +1561,11 @@ TEST(WalletCodeHash, OneCorruptedByteRefusesTheCodeAndTheVerdictSaysSo) {
   // The path that matters, proved to fire. A garbage document tile is cosmetic; a
   // garbage barcode is a rider at a gate with a pass that will not scan, so this
   // check is the one thing P2 adds that must never be skipped.
-  const CodeLookup found = codeLookupIn("codes/manifest.json", 0, 0);
+  const CodeLookup found = codeLookupIn("codes", 0, 0);
   ASSERT_TRUE(found.code.present);
-  std::vector<uint8_t> payload = codeFixturePayload("codes/f3/f3e7250a407c088b.rle");
+  std::vector<uint8_t> payload = codeFixturePayload("codes/c1/c1ab3a61d0744a9a.rle");
   ASSERT_EQ(payload.size(), 48000u);
-  const std::vector<uint8_t> header = codeFixtureHeader("codes/f3/f3e7250a407c088b.rle");
+  const std::vector<uint8_t> header = codeFixtureHeader("codes/c1/c1ab3a61d0744a9a.rle");
   AssetHeader parsed;
   ASSERT_TRUE(parseAssetHeader(header.data(), header.size(), parsed));
 
@@ -1275,7 +1632,7 @@ TEST(WalletCodeLabel, TheRealQrLeavesTheLabelBandBlank) {
   // The QR fixture is 444x444 px of code plus quiet zone on a 480x800 logical
   // screen, so there is white below it. Measured off the bytes, not assumed from
   // the manifest.
-  const std::vector<uint8_t> payload = codeFixturePayload("codes/f3/f3e7250a407c088b.rle");
+  const std::vector<uint8_t> payload = codeFixturePayload("codes/c1/c1ab3a61d0744a9a.rle");
   ASSERT_EQ(payload.size(), 48000u);
   const PanelGeometry panel = kPanelX4;
   EXPECT_TRUE(logicalBandIsBlank(payload.data(), panel, 772, 794));
@@ -1484,19 +1841,33 @@ TEST(WalletCodeHints, EveryTranslationOfThemFitsTheHintBox) {
 // ---------------------------------------------------------------------------
 // Wallet crypto v1 (P3)
 //
-// fixtures/enc/ is verbatim output of
+// fixtures/enc/ holds two generations of walletgen output, on purpose:
 //
-//   tools/walletgen.py --demo --paper a4 --panel x4 --title "Boarding pass"
-//       --code "qr:M1DOE/JOHN ..." --key <the test key below> --pattern 567ba98c
+// - `index.enc`, `l/` and `m/` are the sealed manifest v3 files of the parent
+//   repo's
 //
-// -- `manifest.enc` and the encrypted QR asset. The key is
-// 000102...1f, a deliberately non-secret test key committed on purpose; a real
-// wallet key never leaves a 0600 file on the laptop.
+//     tools/walletgen.py --demo --paper a4 --panel x4 --tiles --no-page-image
+//         --title "Boarding pass" --created-at 2026-08-18T13:12:33Z
+//         --item-id bf664c47689164ae
+//         --code "qr:M1DOE/JOHN       EABC123 BTSFRAAF 0123 250Y012C0045 100"
+//         --key <a file holding the test key below>
 //
-// The asset ids are panel-and-content scoped, so the encrypted QR asset has the
-// SAME id as the cleartext one in fixtures/codes -- which means its plaintext must
-// hash to the same value the cleartext tree's manifest states. That is the
-// cross-tree check below, and it needs no expected-plaintext fixture at all.
+//   run 2026-12-01 (T-2124). The assets that run wrote are not committed: no
+//   test here reads them, and the manifest tests need only the three files.
+// - `f3/f3e7250a407c088b.dat` is the encrypted QR asset from the pre-v3 run of
+//   the same command (with `--pattern 567ba98c`), kept byte for byte: it is the
+//   only fixture of the legacy assetId IV form, which a card may still carry
+//   and the device still reads (parent repo docs/wallet-format.md, section 11).
+//   No generator writes that form any more, so it cannot be regenerated.
+//
+// The key is 000102...1f, a deliberately non-secret test key committed on
+// purpose; a real wallet key never leaves a 0600 file on the laptop.
+//
+// The legacy asset's plaintext is the QR the cleartext fixtures/codes tree
+// carries -- byte-identical sidecar, under the id c1ab3a61d0744a9a there since
+// walletgen's id recipe gained the crypto state -- so its plaintext must hash to
+// the value that tree's chunk states. That is the cross-tree check below, and it
+// needs no expected-plaintext fixture at all.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -1506,8 +1877,9 @@ const uint8_t kTestKey[kWalletKeyLen] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x0
                                          0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15,
                                          0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f};
 constexpr const char* kEncCodeAssetId = "f3e7250a407c088b";
-// The plaintext's sha256, as the CLEARTEXT tree's manifest states it. Nothing in
-// the encrypted fixture carries this value.
+// The plaintext's sha256, as the CLEARTEXT codes tree's chunk states it. The
+// legacy encrypted asset does not carry it; the v3 enc tree's chunk does, under
+// the key (WalletCryptoManifest.EnvelopeParsesAndTheTagVerifies).
 constexpr const char* kEncCodePlainSha = "4e748db4a304c0859a31e25706e5e22af8af768301f65c5a84d1f9762ae85f9d";
 
 std::vector<uint8_t> encFixture(const char* name) { return readFixture(name); }
@@ -1861,105 +2233,109 @@ TEST(WalletCryptoCtr, TheWrongKeyIsCaughtByThePlaintextHashAndNotDrawn) {
 }
 
 TEST(WalletCryptoManifest, EnvelopeParsesAndTheTagVerifies) {
-  const std::vector<uint8_t> blob = encFixture("enc/manifest.enc");
-  ASSERT_FALSE(blob.empty()) << "fixtures/enc/manifest.enc missing";
+  const std::vector<uint8_t> blob = encFixture("enc/index.enc");
+  ASSERT_FALSE(blob.empty()) << "fixtures/enc/index.enc missing";
 
   ManifestEnvelope envelope;
-  ASSERT_TRUE(parseManifestEnvelope(blob.data(), blob.size(), envelope));
+  ASSERT_TRUE(parseManifestEnvelope(blob.data(), blob.size(), ManifestKind::Root, envelope));
   EXPECT_TRUE(envelope.valid);
-  // The committed fixture is a **v1** envelope, written before the cleartext
-  // walletVersion field existed. It stays v1 on purpose: a card in the field must
-  // not become unreadable when the container grows.
-  EXPECT_EQ(envelope.ciphertextOffset, kManifestEnvelopeLenV1);
-  EXPECT_FALSE(envelope.hasWalletVersion);
-  EXPECT_EQ(envelope.walletVersion, 0u);
+  EXPECT_EQ(envelope.kind, ManifestKind::Root);
+  EXPECT_EQ(envelope.ciphertextOffset, kManifestEnvelopeLen);
+  EXPECT_EQ(envelope.walletVersion, 1u);
   EXPECT_EQ(envelope.plaintextLen, envelope.ciphertextLen);
-  EXPECT_EQ(envelope.tagOffset, kManifestEnvelopeLenV1 + envelope.ciphertextLen);
-  EXPECT_LE(blob.size(), kMaxEncryptedManifestBytes) << "the fixture must be under the cap";
+  EXPECT_EQ(envelope.tagOffset, kManifestEnvelopeLen + envelope.ciphertextLen);
+  EXPECT_LE(blob.size(), kMaxSealedManifestFileBytes) << "the fixture must be under the cap";
 
+  // The root's AAD is its header and eight zero bytes: it has no name.
+  uint8_t aad[kManifestAadLen];
+  buildManifestAad(blob.data(), nullptr, aad);
   std::vector<uint8_t> plain(envelope.ciphertextLen);
   ASSERT_TRUE(wallet::host::gcmDecrypt(kTestKey, envelope.nonce, kGcmNonceLen, blob.data() + envelope.tagOffset,
                                        kGcmTagLen, blob.data() + envelope.ciphertextOffset, envelope.ciphertextLen,
-                                       plain.data()));
+                                       plain.data(), aad, sizeof(aad)));
 
-  // And it is a manifest the firmware's own parser reads, encryption or not.
+  // And the whole tree is one the firmware's own reader walks, encryption or
+  // not: root, list page, chunk, each opened by name under the key.
+  host::TreeSource tree = fixtureTree("enc", kTestKey);
+  const ListResult r = listIn(host::treeSource(tree), 0, 4);
+  ASSERT_TRUE(r.ok) << static_cast<int>(r.error);
+  EXPECT_EQ(r.root.formatVersion, 3u);
+  ASSERT_EQ(r.stored, 1);
+  EXPECT_STREQ(r.items[0].title, "Boarding pass") << "the title only exists after the tag verified";
+  EXPECT_EQ(r.items[0].codeCount, 1);
+  Error error = Error::None;
+  const CodeLookup code = codeIn(host::treeSource(tree), 0, 0, &error);
+  EXPECT_EQ(error, Error::None);
+  ASSERT_TRUE(code.code.present);
+  // The QR's plaintext hash, the same one the cleartext codes tree states.
+  EXPECT_STREQ(code.code.sha256, kEncCodePlainSha);
+
+  char missing[kFileIdBufBytes];
   ManifestParser parser;
-  ItemEntry items[4];
-  parser.beginList(items, 4);
-  parser.feed(reinterpret_cast<const char*>(plain.data()), plain.size());
-  EXPECT_FALSE(parser.hasError());
-  EXPECT_EQ(parser.formatVersion(), 1u);
-  ASSERT_EQ(parser.itemsStored(), 1);
-  EXPECT_STREQ(items[0].title, "Boarding pass") << "the title only exists after the tag verified";
-  EXPECT_EQ(items[0].codeCount, 1);
+  EXPECT_TRUE(verifyTree(host::treeSource(tree), parser, missing, error));
 }
 
-// A v2 envelope built from the v1 fixture: same sealed bytes, header grown by the
-// cleartext u32 walletVersion. Synthesised rather than committed as a second
-// fixture so the two cannot drift apart.
-static std::vector<uint8_t> v2FromV1(const std::vector<uint8_t>& v1, uint32_t walletVersion) {
-  std::vector<uint8_t> out;
-  out.reserve(v1.size() + 4);
-  out.insert(out.end(), v1.begin(), v1.begin() + kManifestEnvelopeLenV1);
-  out[4] = kManifestEncVersion;
-  for (int i = 0; i < 4; ++i) out.push_back(static_cast<uint8_t>((walletVersion >> (8 * i)) & 0xFF));
-  out.insert(out.end(), v1.begin() + kManifestEnvelopeLenV1, v1.end());
-  return out;
-}
-
-TEST(WalletCryptoManifest, V2CarriesAWalletVersionReadableWithoutTheKey) {
-  const std::vector<uint8_t> v1 = encFixture("enc/manifest.enc");
-  ASSERT_FALSE(v1.empty());
-  const std::vector<uint8_t> v2 = v2FromV1(v1, 147);
-
-  ManifestEnvelope envelope;
-  ASSERT_TRUE(parseManifestEnvelope(v2.data(), v2.size(), envelope));
-  EXPECT_TRUE(envelope.hasWalletVersion);
-  EXPECT_EQ(envelope.walletVersion, 147u);
-  EXPECT_EQ(envelope.ciphertextOffset, kManifestEnvelopeLen);
-  EXPECT_EQ(envelope.plaintextLen, envelope.ciphertextLen);
-
-  // No key was involved in reading it -- that is the whole point. The phone must
+TEST(WalletCryptoManifest, TheRootCarriesAWalletVersionReadableWithoutTheKey) {
+  const std::vector<uint8_t> blob = encFixture("enc/index.enc");
+  ASSERT_FALSE(blob.empty());
+  // No key is involved in reading it -- that is the whole point. The phone must
   // be able to compute pending work against a locked wallet (brief 23-26, 54).
-  std::vector<uint8_t> plain(envelope.ciphertextLen);
-  ASSERT_TRUE(wallet::host::gcmDecrypt(kTestKey, envelope.nonce, kGcmNonceLen, v2.data() + envelope.tagOffset,
-                                       kGcmTagLen, v2.data() + envelope.ciphertextOffset, envelope.ciphertextLen,
-                                       plain.data()));
+  ManifestEnvelope envelope;
+  ASSERT_TRUE(parseManifestEnvelope(blob.data(), blob.size(), ManifestKind::Root, envelope));
+  EXPECT_EQ(envelope.walletVersion, 1u);
+  EXPECT_EQ(readLe32(blob.data() + 22), 1u) << "header bytes 22..25, little endian";
+
+  // A list page or chunk carries 0 there: the version is the root's alone.
+  host::TreeSource tree = fixtureTree("enc", kTestKey);
+  const ListResult r = listIn(host::treeSource(tree), 0, 1);
+  ASSERT_TRUE(r.ok);
+  ASSERT_EQ(r.root.refCount, 1);
+  const std::vector<uint8_t> list = readFixture((std::string("enc/l/") + r.root.refs[0].id + ".enc").c_str());
+  ASSERT_FALSE(list.empty());
+  EXPECT_EQ(readLe32(list.data() + 22), 0u);
 }
 
-TEST(WalletCryptoManifest, TheWalletVersionIsNotAuthenticated) {
-  // It sits outside the GCM tag, so tampering with it cannot be detected. The
-  // manifest must still decrypt -- the field is a hint, every asset is verified by
-  // its own hash -- and nothing may treat it as trustworthy.
-  const std::vector<uint8_t> v1 = encFixture("enc/manifest.enc");
-  ASSERT_FALSE(v1.empty());
-  std::vector<uint8_t> v2 = v2FromV1(v1, 5);
-  v2[kManifestEnvelopeLenV1] ^= 0xFF;  // first byte of walletVersion
+TEST(WalletCryptoManifest, TheWalletVersionIsAuthenticated) {
+  // **v2 left it outside the tag; v3 does not.** It sits in the clear and inside
+  // the AAD, so a card cannot be told it holds another version than the one
+  // sealed. The structural parse still reads the forged value -- the header is a
+  // hint until the tag says otherwise -- and the open refuses it.
+  std::vector<uint8_t> blob = encFixture("enc/index.enc");
+  ASSERT_FALSE(blob.empty());
+  blob[22] ^= 0xFF;
 
   ManifestEnvelope envelope;
-  ASSERT_TRUE(parseManifestEnvelope(v2.data(), v2.size(), envelope));
-  EXPECT_NE(envelope.walletVersion, 5u) << "the tamper must be visible in the value";
+  ASSERT_TRUE(parseManifestEnvelope(blob.data(), blob.size(), ManifestKind::Root, envelope));
+  EXPECT_NE(envelope.walletVersion, 1u) << "the tamper must be visible in the value";
+  uint8_t aad[kManifestAadLen];
+  buildManifestAad(blob.data(), nullptr, aad);
   std::vector<uint8_t> plain(envelope.ciphertextLen);
-  EXPECT_TRUE(wallet::host::gcmDecrypt(kTestKey, envelope.nonce, kGcmNonceLen, v2.data() + envelope.tagOffset,
-                                       kGcmTagLen, v2.data() + envelope.ciphertextOffset, envelope.ciphertextLen,
-                                       plain.data()))
-      << "a tampered version must not break the manifest";
+  EXPECT_FALSE(wallet::host::gcmDecrypt(kTestKey, envelope.nonce, kGcmNonceLen, blob.data() + envelope.tagOffset,
+                                        kGcmTagLen, blob.data() + envelope.ciphertextOffset, envelope.ciphertextLen,
+                                        plain.data(), aad, sizeof(aad)))
+      << "a tampered version must fail the tag";
 }
 
-TEST(WalletCryptoManifest, AnUnknownContainerVersionIsRefused) {
-  const std::vector<uint8_t> v1 = encFixture("enc/manifest.enc");
-  ASSERT_FALSE(v1.empty());
-  std::vector<uint8_t> bad = v1;
+TEST(WalletCryptoManifest, AFileOfAnotherKindIsRefused) {
+  // The kind byte is checked against what the reader expects before anything
+  // is decrypted: the root is not a list page, and an unknown kind is nothing.
+  const std::vector<uint8_t> root = encFixture("enc/index.enc");
+  ASSERT_FALSE(root.empty());
+  ManifestEnvelope envelope;
+  EXPECT_FALSE(parseManifestEnvelope(root.data(), root.size(), ManifestKind::List, envelope));
+  EXPECT_FALSE(parseManifestEnvelope(root.data(), root.size(), ManifestKind::Chunk, envelope));
+  std::vector<uint8_t> bad = root;
   bad[4] = 9;
-  ManifestEnvelope envelope;
-  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), envelope));
+  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), ManifestKind::Root, envelope));
 }
 
 TEST(WalletCryptoManifest, OneFlippedBitAnywhereFailsTheTag) {
-  const std::vector<uint8_t> blob = encFixture("enc/manifest.enc");
+  const std::vector<uint8_t> blob = encFixture("enc/index.enc");
   ASSERT_FALSE(blob.empty());
   ManifestEnvelope envelope;
-  ASSERT_TRUE(parseManifestEnvelope(blob.data(), blob.size(), envelope));
+  ASSERT_TRUE(parseManifestEnvelope(blob.data(), blob.size(), ManifestKind::Root, envelope));
+  uint8_t aad[kManifestAadLen];
+  buildManifestAad(blob.data(), nullptr, aad);
 
   // Three places, three ways to be wrong, and all three must be refused BEFORE any
   // byte is parsed: a flipped ciphertext bit, a flipped tag bit, and the wrong key.
@@ -1971,7 +2347,7 @@ TEST(WalletCryptoManifest, OneFlippedBitAnywhereFailsTheTag) {
     std::vector<uint8_t> plain(envelope.ciphertextLen);
     EXPECT_FALSE(wallet::host::gcmDecrypt(kTestKey, envelope.nonce, kGcmNonceLen, broken.data() + envelope.tagOffset,
                                           kGcmTagLen, broken.data() + envelope.ciphertextOffset, envelope.ciphertextLen,
-                                          plain.data()))
+                                          plain.data(), aad, sizeof(aad)))
         << "flipped bit at " << at << " must fail the tag";
   }
 
@@ -1981,38 +2357,47 @@ TEST(WalletCryptoManifest, OneFlippedBitAnywhereFailsTheTag) {
   std::vector<uint8_t> plain(envelope.ciphertextLen);
   EXPECT_FALSE(wallet::host::gcmDecrypt(wrongKey, envelope.nonce, kGcmNonceLen, blob.data() + envelope.tagOffset,
                                         kGcmTagLen, blob.data() + envelope.ciphertextOffset, envelope.ciphertextLen,
-                                        plain.data()))
+                                        plain.data(), aad, sizeof(aad)))
       << "the wrong key must fail the tag, not produce garbage JSON";
+  // And through the reader: a wrong key is ManifestAuth, not a broken wallet.
+  host::TreeSource tree = fixtureTree("enc", wrongKey);
+  const ListResult r = listIn(host::treeSource(tree), 0, 1);
+  EXPECT_FALSE(r.ok);
+  EXPECT_EQ(r.error, Error::ManifestAuth);
 }
 
 TEST(WalletCryptoManifest, EnvelopeRefusesWhatItCannotBe) {
-  const std::vector<uint8_t> blob = encFixture("enc/manifest.enc");
+  const std::vector<uint8_t> blob = encFixture("enc/index.enc");
   ASSERT_FALSE(blob.empty());
   ManifestEnvelope envelope;
 
-  EXPECT_FALSE(parseManifestEnvelope(nullptr, blob.size(), envelope));
+  EXPECT_FALSE(parseManifestEnvelope(nullptr, blob.size(), ManifestKind::Root, envelope));
   // Too short to hold an envelope and a tag.
-  EXPECT_FALSE(parseManifestEnvelope(blob.data(), kManifestEnvelopeLen + kGcmTagLen - 1, envelope));
+  EXPECT_FALSE(parseManifestEnvelope(blob.data(), kManifestEnvelopeLen + kGcmTagLen - 1, ManifestKind::Root, envelope));
 
   std::vector<uint8_t> bad = blob;
   bad[0] = 'X';
-  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), envelope)) << "wrong magic";
-
+  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), ManifestKind::Root, envelope)) << "wrong magic";
   bad = blob;
-  bad[4] = 2;
-  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), envelope)) << "a version this firmware does not know";
+  bad[3] = '1';
+  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), ManifestKind::Root, envelope))
+      << "a pre-v3 EWM1 magic: no reader for it exists";
 
-  // plaintextLen has to agree with the file's shape. It is OUTSIDE the tag -- the
-  // generator seals with no associated data -- so this check is the only thing that
-  // catches a spliced length.
+  // plaintextLen has to agree with the file's shape. The tag covers it too now,
+  // but the shape check is what refuses a spliced length before a decrypt.
   bad = blob;
   bad[18] = static_cast<uint8_t>(bad[18] + 1);
-  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), envelope)) << "a length that disagrees with the file";
+  EXPECT_FALSE(parseManifestEnvelope(bad.data(), bad.size(), ManifestKind::Root, envelope))
+      << "a length that disagrees with the file";
 
-  // A cap above the fixture, and a real refusal above it. The cap exists so an
-  // oversized manifest gets a message instead of an allocation failure.
-  EXPECT_GT(kMaxEncryptedManifestBytes, blob.size());
-  EXPECT_EQ(kMaxEncryptedManifestBytes, 32u * 1024u);
+  // The cap, and a real refusal above it: a file this big is refused before an
+  // allocation, on every board.
+  EXPECT_GT(kMaxSealedManifestFileBytes, blob.size());
+  EXPECT_EQ(kMaxSealedManifestFileBytes, 8u * 1024u);
+  std::vector<uint8_t> big(kMaxSealedManifestFileBytes + 1, 0);
+  std::memcpy(big.data(), blob.data(), kManifestEnvelopeLen);
+  writeLe32(big.data() + 18, static_cast<uint32_t>(big.size() - kManifestEnvelopeLen - kGcmTagLen));
+  EXPECT_FALSE(parseManifestEnvelope(big.data(), big.size(), ManifestKind::Root, envelope));
 }
 
 TEST(WalletCryptoKek, ThePasswordIsPatternThenSecretAndTheWrapRoundTrips) {
@@ -2654,8 +3039,7 @@ TEST(WalletGreyCrypto, TheWrongKeyDoesNotDecodeToThePicture) {
 TEST(WalletGreyManifest, ReadsBothGreyFormsForTheRequestedLevelOnly) {
   // The keys the generator has to write, in the shape the level object already
   // uses for `pageImage`.
-  const char* json = R"JSON({
-  "formatVersion": 1,
+  host::V3Tree tree = v3(R"JSON({
   "items": [{
     "title": "Grey both ways",
     "pages": [{
@@ -2679,13 +3063,11 @@ TEST(WalletGreyManifest, ReadsBothGreyFormsForTheRequestedLevelOnly) {
       }
     }]
   }]
-})JSON";
+})JSON");
 
-  ManifestParser fit;
-  fit.beginLookup(0, 0, Level::Fit, 0, 0);
-  fit.feed(json, std::strlen(json));
-  ASSERT_FALSE(fit.hasError());
-  const PageLookup& f = fit.lookup();
+  bool ok = false;
+  const PageLookup f = lookupIn(tree, 0, 0, Level::Fit, 0, 0, nullptr, &ok);
+  ASSERT_TRUE(ok);
   ASSERT_TRUE(f.pageImage.present);
   ASSERT_TRUE(f.greyPlanes.present);
   ASSERT_TRUE(f.greyImage.present);
@@ -2702,11 +3084,8 @@ TEST(WalletGreyManifest, ReadsBothGreyFormsForTheRequestedLevelOnly) {
   EXPECT_EQ(f.greyPlanes.windowStepY, 160u);
 
   // The other level's grey asset does not leak into this answer.
-  ManifestParser detail;
-  detail.beginLookup(0, 0, Level::Detail, 0, 0);
-  detail.feed(json, std::strlen(json));
-  ASSERT_FALSE(detail.hasError());
-  const PageLookup& d = detail.lookup();
+  const PageLookup d = lookupIn(tree, 0, 0, Level::Detail, 0, 0, nullptr, &ok);
+  ASSERT_TRUE(ok);
   EXPECT_FALSE(d.pageImage.present);
   EXPECT_FALSE(d.greyImage.present);
   ASSERT_TRUE(d.greyPlanes.present);
@@ -2715,36 +3094,34 @@ TEST(WalletGreyManifest, ReadsBothGreyFormsForTheRequestedLevelOnly) {
 }
 
 TEST(WalletGreyManifest, AGreyAssetIdThatIsNotSixteenHexIsNoGreyAsset) {
-  const char* json = R"JSON({
-  "formatVersion": 1,
+  host::V3Tree tree = v3(R"JSON({
   "items": [{"title": "Bad ids", "pages": [{"levels": {"fit": {
     "greyPlanes": {"assetId": "../../etc/passwd", "nativeWidth": 800, "nativeHeight": 480,
                    "rowBytes": 100, "rawLen": 144000},
     "greyPageImage": {"assetId": "nope", "nativeWidth": 800, "nativeHeight": 480,
                       "rowBytes": 200, "rawLen": 96000}
   }}}]}]
-})JSON";
-  ManifestParser parser;
-  parser.beginLookup(0, 0, Level::Fit, 0, 0);
-  parser.feed(json, std::strlen(json));
-  ASSERT_FALSE(parser.hasError());
+})JSON");
+  bool ok = false;
+  const PageLookup out = lookupIn(tree, 0, 0, Level::Fit, 0, 0, nullptr, &ok);
+  ASSERT_TRUE(ok);
   // Same rule as every other assetId: the id becomes a path, so anything that is
   // not 16 hex characters is not an asset at all rather than one that fails to open.
-  EXPECT_FALSE(parser.lookup().greyPlanes.present);
-  EXPECT_FALSE(parser.lookup().greyImage.present);
+  EXPECT_FALSE(out.greyPlanes.present);
+  EXPECT_FALSE(out.greyImage.present);
 }
 
 TEST(WalletGreyManifest, ACardWithNoGreyAssetsReadsExactlyAsItDidBefore) {
   // The regression that matters: P2b must be invisible to a tree generated before
   // it. kManifest is the pre-grey fixture used by every test above.
+  host::V3Tree tree = v3(kManifest);
   for (const Level level : {Level::Fit, Level::Detail, Level::OneToOne}) {
-    ManifestParser parser;
-    parser.beginLookup(0, 0, level, 0, 0);
-    parser.feed(kManifest, std::strlen(kManifest));
-    ASSERT_FALSE(parser.hasError());
-    EXPECT_TRUE(parser.lookup().itemFound);
-    EXPECT_FALSE(parser.lookup().greyPlanes.present) << levelName(level);
-    EXPECT_FALSE(parser.lookup().greyImage.present) << levelName(level);
+    bool ok = false;
+    const PageLookup out = lookupIn(tree, 0, 0, level, 0, 0, nullptr, &ok);
+    ASSERT_TRUE(ok);
+    EXPECT_TRUE(out.itemFound);
+    EXPECT_FALSE(out.greyPlanes.present) << levelName(level);
+    EXPECT_FALSE(out.greyImage.present) << levelName(level);
   }
 }
 
