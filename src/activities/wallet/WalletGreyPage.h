@@ -122,7 +122,7 @@ class GreyPageReader {
   PageImageSpec spec_;
   GreyForm form_ = GreyForm::Planes;
   // Image only: the file's own 2bpp stride, and one band of raw 2bpp rows to
-  // unpack from (2 x plane stride x STRIP_ROWS -- 16 KB on the X4, 21.6 KB on the
+  // unpack from (2 x plane stride x 16 rows -- 3.2 KB on the X3, 3.8 KB on the
   // T5 S3 Pro). Allocated at open, freed at close: a pan must not allocate.
   uint32_t srcRowBytes_ = 0;
   std::unique_ptr<uint8_t[]> raw_;

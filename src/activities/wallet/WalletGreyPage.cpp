@@ -22,6 +22,7 @@ constexpr const char* kLogTag = "WALLETGREY";
 // The RLE sidecar's band size is the same number for the same reason (parent repo
 // docs/wallet-format.md, section 7).
 constexpr int kBandRows = GrayscaleFrame::STRIP_ROWS;
+constexpr uint32_t kRawBandRows = 16;
 
 }  // namespace
 
@@ -114,7 +115,11 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
   if (form == GreyForm::Image) {
     // The plane geometry the rest of this file and the viewer work in.
     spec_.rowBytes = static_cast<uint16_t>(greyPlaneRowBytes(page.nativeWidth));
-    rawRows_ = static_cast<uint32_t>(kBandRows);
+    // 16 rows, not the 80-row plane band: readPlaneWindow() reads one row at a
+    // time anyway, so a taller band buys no speed and costs heap. At 80 rows the
+    // X3 (C3) dropped to 28.5 KB free and a 16 KB largest block while a grey page
+    // was open (measured 2026-12-01); 16 rows is 3.2 KB there.
+    rawRows_ = kRawBandRows;
     rawPlaneRowBytes_ = live.rowBytes;
     raw_ = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(live.rowBytes) * 2u * rawRows_);
     if (!raw_) {
