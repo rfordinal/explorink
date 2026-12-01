@@ -548,7 +548,10 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   // panel); left alone, a document gets grey only if it asked for it. Grey costs
   // 2,604 ms a frame against ~570 ms, so it is not something to hand a rider by
   // default (../../../docs/wallet-grey.md).
-  const bool greyWanted = wallet::grey::enabled() || page.wantsGrey;
+  // Only on a panel that can draw grey at all. The X4 Pro answers no_grey_support
+  // (measured 2026-12-01); without this it would probe for a 2bpp page and say
+  // "grey on phone" over a document no grey could ever change (T-196).
+  const bool greyWanted = (wallet::grey::enabled() || page.wantsGrey) && renderer.supportsStripGrayscale();
   // While the overlay is wanted, a grey page is shown in its 1bpp form with the
   // strip on it, and the grey frame replaces it when the strip times out. A grey
   // frame cannot carry the strip: the plane nudge would darken it, and taking it
