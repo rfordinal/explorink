@@ -751,6 +751,10 @@ STR_WALLET_BAD_KEY: "Wrong key, or the wallet list was altered"
 STR_WALLET_TOO_BIG: "Wallet list is too big for this device"
 STR_WALLET_OLD_FORMAT: "Old wallet format. Send it again from the phone"
 STR_WALLET_PART_MISSING: "Part of the wallet list is missing. Sync again"
+# Status line after a sync whose wallet list the device refused (T-2124). Short:
+# the line truncates past about forty characters.
+STR_WALLET_LIST_FULL: "List too big for this device"
+STR_WALLET_LIST_REFUSED: "List not updated: %s"
 STR_WALLET_ASSET_DECRYPT: "This page did not decrypt"
 # Shown instead of the count when the list came from manifest.bak, i.e. a sync
 # was cut between the two renames that swap a new list in. Under forty

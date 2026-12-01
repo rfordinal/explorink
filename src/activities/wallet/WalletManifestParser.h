@@ -162,6 +162,10 @@ class ManifestParser {
   // Chunk modes: the item's page records seen in this chunk, so a reader can
   // tell "the chunk does not hold the page the list promised" from a miss.
   bool pageRecordFound() const { return pageRecordFound_; }
+  // Chunk modes: every page record in the file, wanted or not. The receiver's
+  // inspection refuses a chunk with none, so a list page or a root sent under an
+  // `m/` name is not sealed as a chunk (T-2124 test port review).
+  uint32_t pageRecordsSeen() const { return pageRecordsSeen_; }
 
  private:
   enum class Mode : uint8_t { Root, ListItems, EntryPage, EntryCode, ChunkPage, ChunkCode };
@@ -281,6 +285,7 @@ class ManifestParser {
   PageLookup result;
   CodeEntry code_;
   bool pageRecordFound_ = false;
+  uint32_t pageRecordsSeen_ = 0;
   // The page record being read
   char recordItem[kAssetIdBufBytes] = {0};
   bool recordItemKnown = false;

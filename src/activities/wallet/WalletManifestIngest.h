@@ -14,8 +14,8 @@
 // The last piece of the wallet that was still built with a key the phone holds.
 // A board makes its own K now (T-2094) and seals every asset that arrives
 // (T-2095); this is the manifest's half of the same move. The phone sends
-// plaintext JSON, the device encrypts it into the `EWM1` envelope and swaps it
-// into place.
+// plaintext JSON, one manifest v3 file at a time, and the device seals each into
+// the `EWM3` envelope and installs it (WalletManifestInstall.h).
 //
 // **The device never authors the JSON.** It encrypts a blob it was handed, and
 // the one number it reads out of that blob -- `walletVersion` -- it reads with

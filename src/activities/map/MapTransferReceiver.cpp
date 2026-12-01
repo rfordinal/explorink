@@ -181,6 +181,10 @@ bool walletInspectManifest(void*, const wallet::ManifestKind kind, const char* j
   // A list page names at least one document: walletgen and the phone never
   // write an empty one (an empty wallet's root names no list page at all).
   if (kind == wallet::ManifestKind::List && parser->itemsSeen() == 0) return false;
+  // A chunk holds at least one page record. Without this any JSON object passed
+  // as a chunk -- a list page sent under an `m/` name included -- and was sealed;
+  // only the hash-to-name check stood in its way (T-2124 test port review).
+  if (kind == wallet::ManifestKind::Chunk && parser->pageRecordsSeen() == 0) return false;
   return true;
 }
 #endif
@@ -634,6 +638,7 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
       LOG_ERR(kLogTag, "manifest is %lu bytes, this device can seal at most %u", static_cast<unsigned long>(total),
               static_cast<unsigned>(wallet::kMaxManifestPlaintextBytes));
     }
+    if (target == maptransfer::BeginTarget::WalletManifest) noteListRefusal(walletGate.reason);
     refuse(walletGate.reason);
     return;
   }
@@ -662,6 +667,7 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
     const wallet::ManifestIngestStatus started = ingest->begin(manifestKind, hasId ? rawId : nullptr, total, crc,
                                                                std::move(buffer), wallet::sealedManifestLen(total), cb);
     if (started != wallet::ManifestIngestStatus::Ok) {
+      noteListRefusal(wallet::manifestIngestReason(started));
       refuse(wallet::manifestIngestReason(started));
       return;
     }
@@ -833,6 +839,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
     if (!active_) return;
     if (fed != wallet::ManifestIngestStatus::Ok && fed != wallet::ManifestIngestStatus::Complete) {
       LOG_ERR(kLogTag, "manifest refused: %s", wallet::manifestIngestReason(fed));
+      noteListRefusal(wallet::manifestIngestReason(fed));
       abandon(wallet::manifestIngestReason(fed));
       return;
     }
@@ -977,8 +984,10 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
         // The phone drops this board's confirmations of every list page and
         // chunk and sends them again (docs/tasks/T-2124.md, "Phone sync").
         snprintf(missingReason_, sizeof(missingReason_), "missing %s", missing);
+        noteListRefusal(missingReason_);
         abandon(missingReason_);
       } else {
+        noteListRefusal(wallet::manifestInstallReason(installed));
         abandon(wallet::manifestInstallReason(installed));
       }
       return;
@@ -1292,10 +1301,18 @@ void MapTransferReceiver::publish() {
   next.activeTileValid = activeTileValid_;
   next.activeTile = activeTile_;
   next.verifying = verifying_;
+  next.listRefusalSeq = listRefusalSeq_;
+  std::memcpy(next.listRefusal, listRefusal_, sizeof(next.listRefusal));
 
   portENTER_CRITICAL(&g_mux);
   snapshot_ = next;
   portEXIT_CRITICAL(&g_mux);
+}
+
+void MapTransferReceiver::noteListRefusal(const char* reason) {
+  if (reason == nullptr) return;
+  snprintf(listRefusal_, sizeof(listRefusal_), "%s", reason);
+  ++listRefusalSeq_;
 }
 
 MapTransferReceiver::Status MapTransferReceiver::status() const {

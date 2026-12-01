@@ -88,6 +88,7 @@ void ManifestParser::reset(const Mode m) {
   result = PageLookup{};
   code_ = CodeEntry{};
   pageRecordFound_ = false;
+  pageRecordsSeen_ = 0;
   recordItem[0] = '\0';
   recordItemKnown = false;
   recordPage = -1;
@@ -296,6 +297,9 @@ void ManifestParser::onContainerEnd() {
       break;
     case Ctx::Item:
       commitItem();
+      break;
+    case Ctx::Page:
+      ++pageRecordsSeen_;
       break;
     case Ctx::Asset:
       commitAsset();

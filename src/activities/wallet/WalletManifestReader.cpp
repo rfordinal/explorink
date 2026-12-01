@@ -23,7 +23,9 @@ struct IdWindow {
   char last[kFileIdBufBytes] = {0};
   char ids[kIdWindow][kFileIdBufBytes] = {};
   // Passed through for forEachReachable(): called for an id on the one pass
-  // whose window holds it, so every id is reported exactly once.
+  // whose window holds it. Adjacent repeats are reported once; an id a file names
+  // twice apart is reported twice. Harmless for the one caller, the sweep, whose
+  // marking is idempotent -- and a reason no caller may count visits.
   RefSink visit;
 };
 

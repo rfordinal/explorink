@@ -107,6 +107,11 @@ class WalletActivity final : public Activity {
   // The receiver's completed count at the last list read, so a document that
   // lands while the list is up reloads it.
   uint32_t seenCompleted_ = 0;
+  // The receiver's list-refusal counter at the last look, and the reason to show
+  // while the list on screen is the one a sync failed to replace (T-2124, step
+  // 5). Cleared when a file lands and the list is read again.
+  uint32_t seenListRefusal_ = 0;
+  char listRefusal_[24] = {0};
   // The accept state the panel shows. The link closes the accept on its own
   // (the sync ended, on the NimBLE host task), so loop() compares and repaints.
   bool shownAccept_ = false;

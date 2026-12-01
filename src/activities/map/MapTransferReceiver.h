@@ -246,6 +246,12 @@ class MapTransferReceiver {
     // so this is a theoretical race, and its cost is one stale entry that the
     // next fetch asks for again -- not corruption.
     uint32_t tileSeq = 0;
+    // The last refusal of a wallet LIST file (manifest v3 root, list page or
+    // chunk) and a counter bumped with it, so the wallet screen can say on the
+    // panel that a sync ended with its list unchanged (T-2124, step 5). Without
+    // it the phone said "1 part(s) did not arrive" and the panel said nothing.
+    uint32_t listRefusalSeq = 0;
+    char listRefusal[24] = {0};
   };
   Status status() const;
 
@@ -360,6 +366,10 @@ class MapTransferReceiver {
   bool lastTileValid_ = false;
   MapTileCoord lastTile_;
   uint32_t tileSeq_ = 0;
+  // Host task only, published like the rest (see Status::listRefusal).
+  uint32_t listRefusalSeq_ = 0;
+  char listRefusal_[24] = {0};
+  void noteListRefusal(const char* reason);
   // Host task's side of Status::activeTile. Set when a begin frame's path parses
   // as a tile, cleared whenever the transfer ends, either way.
   bool activeTileValid_ = false;

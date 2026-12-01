@@ -112,6 +112,7 @@ void WalletActivity::onEnter() {
       link_.reset();
     } else {
       seenCompleted_ = link_->transferStatus().completed;
+      seenListRefusal_ = link_->transferStatus().listRefusalSeq;
     }
   }
   LOG_INF(kLogTag, "heap with the browse list up (%lu documents): %lu free, %lu largest block",
@@ -151,8 +152,20 @@ void WalletActivity::loop() {
   if (link_) {
     link_->service();
     const MapTransferReceiver::Status t = link_->transferStatus();
+    if (t.listRefusalSeq != seenListRefusal_) {
+      seenListRefusal_ = t.listRefusalSeq;
+      // `missing <id>` is the phone's to heal: it resends the named files in its
+      // next pass and the root after them. Saying so on the panel would flash a
+      // failure over a sync that is about to succeed.
+      if (std::strncmp(t.listRefusal, "missing", 7) != 0) {
+        std::memcpy(listRefusal_, t.listRefusal, sizeof(listRefusal_));
+        LOG_ERR(kLogTag, "the wallet list was refused: %s", listRefusal_);
+        renderScreen(HalDisplay::FAST_REFRESH);
+      }
+    }
     if (!t.active && t.completed != seenCompleted_) {
       seenCompleted_ = t.completed;
+      listRefusal_[0] = '\0';
       LOG_INF(kLogTag, "a document landed; reading the list again");
       reloadList();
       shownAccept_ = link_->acceptOpen();
@@ -378,6 +391,18 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     // A CMD:GOTO_WALLET index that is not in this wallet. On the panel as well as
     // in the log, because a host-driven loop verifies by screenshot.
     snprintf(status, sizeof(status), "%s", gotoError_);
+  } else if (listRefusal_[0] != '\0') {
+    // A sync ended with the list on the card unchanged: the new document is not
+    // in it. Said here because the rider is looking at the panel, and the phone's
+    // line is on a phone in a pocket (T-2124, step 5; same defect class as
+    // T-2119). "Full" for the two refusals that mean this board cannot take a
+    // list this size, the device's own reason for anything else.
+    const bool full = std::strcmp(listRefusal_, "manifest too big") == 0 || std::strcmp(listRefusal_, "oom") == 0;
+    if (full) {
+      snprintf(status, sizeof(status), "%s", tr(STR_WALLET_LIST_FULL));
+    } else {
+      snprintf(status, sizeof(status), tr(STR_WALLET_LIST_REFUSED), listRefusal_);
+    }
   } else if (error_ == wallet::Error::PanelMismatch) {
     // Name both panels. "Wrong screen" without saying which is a dead end for
     // whoever has to fix the card.

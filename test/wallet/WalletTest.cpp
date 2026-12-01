@@ -3484,3 +3484,28 @@ TEST(WalletAssetHeader, AssetHeaderReadsTheRightLength) {
   junk.bytes.assign(64, 0x5A);
   EXPECT_FALSE(readAssetHeaderBytes(junk, raw, len));
 }
+
+// The receiver refuses a "chunk" with no page record (MapTransferReceiver.cpp,
+// walletInspectManifest), so a list page or a root sent under an `m/` name is not
+// sealed as a chunk. That check reads this count; it has to count every record,
+// wanted or not, and nothing that is not one.
+TEST(WalletManifestV3, PageRecordsAreCountedOnlyInAChunk) {
+  wallet::ManifestParser parser;
+  const char* chunk =
+      R"({"pages":[{"item":"0000000000000001","page":0,"levels":{}},{"item":"0000000000000002","page":0}]})";
+  parser.beginChunkPage("", 0, wallet::Level::Fit, 0, 0);
+  parser.feed(chunk, std::strlen(chunk));
+  EXPECT_FALSE(parser.hasError());
+  EXPECT_EQ(parser.pageRecordsSeen(), 2u);
+
+  const char* list = R"({"items":[{"id":"0000000000000001","title":"T","pageCount":1,"codeCount":0,"runs":[]}]})";
+  parser.beginChunkPage("", 0, wallet::Level::Fit, 0, 0);
+  parser.feed(list, std::strlen(list));
+  EXPECT_FALSE(parser.hasError());
+  EXPECT_EQ(parser.pageRecordsSeen(), 0u);
+
+  const char* root = R"({"formatVersion":3,"walletVersion":1,"lists":[]})";
+  parser.beginChunkPage("", 0, wallet::Level::Fit, 0, 0);
+  parser.feed(root, std::strlen(root));
+  EXPECT_EQ(parser.pageRecordsSeen(), 0u);
+}
