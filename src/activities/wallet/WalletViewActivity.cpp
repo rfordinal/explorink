@@ -343,7 +343,9 @@ wallet::Level WalletViewActivity::nextShownLevel() const {
 
 void WalletViewActivity::showOverlayAgain() {
   // Already up: a second identical frame would be a refresh that changes nothing.
-  if (overlayOnPanel_) return;
+  // On a failure screen there is no strip to bring back, and the redraw would only
+  // fail again with a HALF flash (review round 4, same as toggleChrome).
+  if (overlayOnPanel_ || failureOnPanel_) return;
   overlayWanted_ = true;
   showCurrent(HalDisplay::FAST_REFRESH);
 }
