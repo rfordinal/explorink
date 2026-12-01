@@ -207,4 +207,6 @@ class WalletViewActivity final : public Activity {
   // The next document frame carries the overlay; and the one on the panel does.
   bool overlayWanted_ = true;
   bool overlayOnPanel_ = false;
+  // The frame on the panel is the failure screen, not a page.
+  bool failureOnPanel_ = false;
 };

@@ -204,9 +204,9 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   }
 
   GUI.forgetHintTargets();  // no side pair here; the list's Up/Down must not stay live
-  const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), justPaired ? tr(STR_SYNC_PAIR_ANOTHER) : tr(STR_SYNC_NEW_CODE), "",
-                            paired > 0 ? tr(STR_SYNC_FORGET) : "");
+  const auto labels = mappedInput.mapLabels(
+      tr(STR_BACK), link_ == nullptr ? "" : (justPaired ? tr(STR_SYNC_PAIR_ANOTHER) : tr(STR_SYNC_NEW_CODE)), "",
+      paired > 0 ? tr(STR_SYNC_FORGET) : "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(mode);
 }

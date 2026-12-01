@@ -214,6 +214,9 @@ void WalletViewActivity::toggleChrome() {
   // Hiding is the moment a grey page turns grey: it is drawn only without the
   // strip (showCurrent), so the 2.6 s grey frame happens when the rider asks for
   // the clean page and never on a timer while somebody else holds the device.
+  // On a failure screen there is no strip to show or hide, and redrawing would
+  // only fail again with a HALF flash for a key nothing labels (review round 3).
+  if (failureOnPanel_) return;
   overlayWanted_ = !overlayOnPanel_;
   showCurrent(HalDisplay::FAST_REFRESH);
 }
@@ -576,6 +579,7 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
       // its boxes must not stay live as invisible buttons (review, 2026-12-01).
       GUI.forgetHintTargets();
       overlayOnPanel_ = false;
+      failureOnPanel_ = false;
       return true;
     }
     // greyMatches guarantees a 1bpp page image, so a grey file that is missing or
@@ -707,6 +711,7 @@ bool WalletViewActivity::fail() {
 }
 
 void WalletViewActivity::drawOverlay() {
+  failureOnPanel_ = false;  // called on every page frame that reaches the panel in 1bpp
   if (!overlayWanted_) {
     // Taking the boxes off the glass takes them off the input too: a tap where
     // "Right" used to be must reach the page's zones, not pan blind.
@@ -875,4 +880,5 @@ void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {
   // grey frame that was on the panel.
   noteBwFrameOnPanel();
   overlayOnPanel_ = false;
+  failureOnPanel_ = true;
 }

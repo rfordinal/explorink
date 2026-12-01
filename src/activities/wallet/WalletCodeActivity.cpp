@@ -281,7 +281,12 @@ void WalletCodeActivity::drawFailure() {
   // Directional labels, not two boxes both reading "Code". mapLabels() takes them
   // as (previous, next) and swaps them itself when the nav direction is swapped,
   // so the arrows always point where the button goes.
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), nullptr, tr(STR_WALLET_CODE_PREV), tr(STR_WALLET_CODE_NEXT));
+  // Only where there is another code to step to (stepCode() needs two), and the
+  // list's side targets are dropped: this screen has no side pair (review round 3).
+  const bool walk = codeCount_ > 1;
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), nullptr, walk ? tr(STR_WALLET_CODE_PREV) : "",
+                                            walk ? tr(STR_WALLET_CODE_NEXT) : "");
+  GUI.forgetHintTargets();
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   // HALF: replacing whatever was on the panel with text.
   renderer.displayBuffer(HalDisplay::HALF_REFRESH);
