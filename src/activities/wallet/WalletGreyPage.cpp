@@ -309,7 +309,7 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
   // Bytes off the card, not bytes into the panel: the 2bpp form reads two source
   // bytes per plane byte, and with the cache this pass is the only card read.
   const uint32_t srcPerPlaneByte = form_ == GreyForm::Image ? 2u : 1u;
-  timings.cardBytes += rowBytes * rows * srcPerPlaneByte;
+  if (base == GreyOutcome::Ok) timings.cardBytes += rowBytes * rows * srcPerPlaneByte;
   if (base != GreyOutcome::Ok) {
     // Nothing has been written to the controller yet, and the framebuffer holds a
     // half-read frame the caller is about to replace (the viewer draws the same
@@ -348,8 +348,8 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
       // With the cache this is a memcpy: its time still lands here (it is the
       // fetch step of the band), but no card bytes do.
       timings.planeCardUs += tWrite - tRead;
-      if (!planeCache) timings.cardBytes += rowBytes * bandRows * srcPerPlaneByte;
       if (planes != GreyOutcome::Ok) break;
+      if (!planeCache) timings.cardBytes += rowBytes * bandRows * srcPerPlaneByte;
       renderer.writeGrayscalePlaneStrip(plane == GreyPlane::Lsb, scratch.get(), static_cast<int>(band),
                                         static_cast<int>(bandRows));
       timings.planeWriteUs += micros() - tWrite;
