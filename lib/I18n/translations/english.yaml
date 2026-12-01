@@ -673,7 +673,8 @@ STR_SYNC_PAIR_EXPIRED: "Code expired"
 STR_SYNC_PAIR_CHECKING: "Checking the phone..."
 STR_SYNC_PAIR_DONE: "Phone paired"
 STR_SYNC_PAIR_DONE_SUB: "Send documents from the app"
-STR_SYNC_PAIR_ANOTHER: "Another"  # "Pair another" overflowed the 80 px box on the X4 Pro, 2026-12-01
+# "Pair another" overflowed the 80 px hint box on the X4 Pro, 2026-12-01.
+STR_SYNC_PAIR_ANOTHER: "Another"
 STR_SYNC_PAIR_FULL: "Four phones paired. Forget first."
 STR_SYNC_PAIR_FAILED: "Pairing unavailable"
 STR_SYNC_NEW_CODE: "New code"
