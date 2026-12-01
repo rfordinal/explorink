@@ -415,8 +415,14 @@ half-installed card has -- while on a **cleartext** card a pushed `manifest.bak`
 flips `treeIsEncrypted()` and sends the rider to an unlock screen for a wallet
 that has no wrap.
 
+Since manifest v3 (T-2124) the names it accepts are the three manifest files a
+phone sends -- `wallet/index.json`, `wallet/l/<16 hex>.json`, `wallet/m/<16 hex>.json`
+-- and the `.dat` assets; the card names (`index.enc`, `l/<id>.enc`, `m/<id>.enc`)
+are derived from the parsed kind and id, never taken from the request
+(`parseWalletManifestRelPath()`). The rule below is unchanged.
+
 So the receiver refuses, at `begin`, **anything under `/explorink/wallet` that is
-neither a `.dat` asset nor `manifest.json`** (`pathIsUnderWalletDir()`,
+neither a `.dat` asset nor a manifest file** (`pathIsUnderWalletDir()`,
 `WalletAssetIngest.h`). A name nobody can seal is a name nobody can leave in the
 clear either. Nothing legitimate is lost: an encrypted tree has no `.rle`
 sidecars by definition, and this firmware never reads one anyway.
@@ -663,6 +669,10 @@ upload path does not reach this code at all (see above).
 
 ### The whole manifest suite, re-run at the branch tip, 2026-11-27
 
+**Measured on the pre-v3 single-file manifest** (`manifest.enc`, EWM1). Kept as
+dated evidence of the gates and the half-swap; the format it names is gone since
+T-2124, and none of it has been re-run on v3 yet.
+
 `32f57693`, after five review rounds. The measurement below was taken at
 `8b20eceb` -- the second commit of fifteen -- and everything after it changed
 the path the manifest takes, including how `wallet/manifest.json` is routed at
@@ -690,8 +700,9 @@ rather than a delta. T-2104's pass should take the before and after properly.
 
 ### The manifest sealer, first measured 2026-11-27 at commit two of fifteen
 
-Kept because it is the only byte-level proof of the envelope and it has not
-been invalidated -- the format did not change after it. T-2096, commit
+**Pre-v3 (EWM1).** Kept for the C3 allocation ceiling it found (20,480 to
+22,528 B with BLE up), which is what sizes the v3 per-file cap. The envelope it
+proved is gone since T-2124. T-2096, commit
 `8b20eceb`. Both boards provisioned with a known K over
 `CMD:WALLETPROVISION`, a **plaintext** tree pushed over BLE, and the sealed
 manifest pulled back to the laptop and decrypted there -- the proof is a byte
@@ -818,117 +829,138 @@ manifest that named the asset would not have authenticated.
 
 ## Manifest: the tag verifies before anything is parsed
 
+Manifest v3 since 2026-12-01 (T-2124). The list of documents is a **root**
+(`index.enc`), **list pages** (`l/<id>.enc`) and **chunks** (`m/<id>.enc`), each
+sealed on its own:
+
 ```
-manifest.enc = "EWM1" (4) | u8 version=2 | u8 flags | u8 nonce[12]
-               | u32 plaintextLen | u32 walletVersion | ciphertext | u8 tag[16]
+every file = "EWM3" (4) | u8 kind (1 root, 2 list, 3 chunk) | u8 flags=0
+             | u8 nonce[12] | u32 plaintextLen | u32 walletVersion (root) / 0
+             | ciphertext | u8 tag[16]
+AAD        = the 26-byte header || the 8-byte id from the file name (zeros: root)
 ```
 
-v1 envelopes carry no `walletVersion` and are 22 bytes instead of 26. Both are
-read; a card written before the field existed must not become unreadable.
-`walletVersion` sits **outside the tag** on purpose, so a locked device can say
-which version the card holds without a key.
+Parent repo `docs/wallet-format.md`, sections 8 and 11, is the contract.
+`WalletCrypto.h` has the envelope and the AAD, `WalletManifestReader.h` the walk,
+`WalletStore.cpp` `feedSealedFile()` the one function that opens a file.
 
-`parseManifestEnvelope()` reads the envelope, `feedEncryptedManifestAt()`
-(`WalletStore.cpp`) verifies the tag over the whole ciphertext, and only then feeds
-the plaintext to the same `StreamingJsonParser` the cleartext path uses, in the same
-256-byte bites. **There is no streaming path for an encrypted manifest and there
-must not be one**: GCM only authenticates once it has seen everything, and parsing
-JSON that has not authenticated yet is the mistake this ordering exists to prevent.
+**The whole file is in RAM before a byte of it is parsed.** GCM authenticates only
+once it has seen everything, and parsing JSON that has not authenticated yet is
+the mistake this ordering exists to prevent. So there is no streaming path and
+there must not be one. What v3 changed is the size of "the whole file".
 
-**The envelope itself is not authenticated.** The generator seals with no associated
-data, so magic, version, flags and `plaintextLen` are all outside the tag. A spliced
-`plaintextLen` is caught by the structural check that it must equal the ciphertext
-length, not by GCM. Worth knowing, because the natural assumption is the opposite.
+**The header is authenticated now.** It is the AAD, so `kind`, `flags`,
+`plaintextLen` and `walletVersion` are covered by the tag and still readable on a
+locked card. The v1/v2 single-file envelope left them outside; it is gone, readers
+included (T-2124, decision 1 -- the wallet was never published).
+
+**The reader builds the AAD from what it asked for**, never from what it read: the
+kind from the directory, the id from the file name. A list page renamed to another
+id, or copied into `m/`, fails its tag. After the decrypt a list page or chunk
+must also hash to its own name (`sha256(plaintext)[0:8]`), so an old chunk can
+never stand in for a new one.
 
 A tag failure is a hard error with one message for two causes -- wrong key or
-altered file -- because GCM cannot distinguish them, and pretending otherwise would
-be a lie about what was checked.
+altered file -- because GCM cannot distinguish them.
 
-### The manifest has to fit in RAM
+### The manifest has to fit in RAM: 8 KB a file, any number of files
 
-The cap is **32 KB** (`kMaxEncryptedManifestBytes`). Above it the wallet says
-"Wallet list is too big for this device" instead of failing an allocation.
+**Every sealed manifest file is at most 8,192 B** (`kMaxSealedManifestFileBytes`),
+so **at most 8,150 B of plaintext** (`kMaxManifestPlaintextBytes`, derived, with a
+`static_assert`). One number for every board and every kind: a card moves between
+boards, and a file one writes must open on the smallest.
 
-In documents rather than bytes: the demo tree's manifest is **8.8 KB for one
-document** with all three tile levels, 21 assets and one code. So the cap is about
-**three or four documents of that shape**, and considerably more for a page-image
-tree or a document whose 1:1 grid is small -- the tile arrays are most of the bulk.
-That is a real limit and it is stated rather than discovered: a rider with ten
-passports' worth of tiles hits it.
+Why 8 KB: the X3 (C3) refused a manifest allocation between 20,480 and 22,528 B
+with BLE up ("The manifest sealer, first measured" below), and the AES driver
+takes its own memory on top. 16 KB was rejected as too close to that.
 
-Below the cap the allocation can still fail when BLE holds the big blocks; that
-lands on the same message.
+What the old single-file cap cost, measured 2026-12-01 on board A (`t5s3pro`): a
+fifth grey photo grew the one manifest to 35,087 B against the 32,726 B cap, and
+the device refused it -- four grey photos were the whole wallet. On the laptop
+(`walletgen --panel t5s3 --grey --tone photo`, five drawn A4 sheets), half of that
+file was indentation:
 
-The plaintext is wiped (`secureWipe()`) before the buffer is freed. It held every
-title in the wallet.
+| class | B, five photos | share |
+|---|---|---|
+| whitespace (`indent=2`) | 17,608 | 50.2 % |
+| key names | 10,125 | 28.8 % |
+| sha256 hex | 2,970 | 8.5 % |
+| integers | 1,892 | 5.4 % |
+| punctuation | 1,098 | 3.1 % |
+| 16-hex ids | 900 | 2.6 % |
+| other strings | 486 | 1.4 % |
 
-### `manifest.bak` is the half-swap survivor, and nothing else
+v3 writes compact JSON (3,469 B per grey photo) and splits it: 50 grey photos
+are a 178 B root, 2 list pages and 25 chunks of two photos, largest file 8,039 B
+(8,081 B sealed). A list page holds about 47 documents, a root about 300 list
+pages, so the wallet's size is the card's.
 
-Open since the viewer was built, decided by T-2096: the backup is read, **only**
-when `manifest.enc` is missing, and the rider is told.
+**Reads, per screen.** The browse list opens the root and the list pages under the
+window (`WalletActivity`, `kMaxItems` rows, paged). A page lookup opens the root,
+one list page and one chunk; the viewer keeps which chunk holds the open page,
+keyed on the root's header, so a tile step opens one chunk (`WalletStore.cpp`,
+`PageCache`). Files are read one after another and freed in between: the peak is
+one file plus the parser. **Not yet measured on hardware** -- step 6 of
+`docs/tasks/T-2124.md` in the parent repo logs heap with the viewer open during a
+sync.
 
-The reason it earns a reader now is that the device writes this file itself. A
-FAT rename cannot replace an existing name, so installing a new list is two
-renames -- `manifest.enc` to `manifest.bak`, then `manifest.enc.part` into place
--- and a power cut between them leaves a card with no `manifest.enc` at all.
-Without a fallback that card reads as a **cleartext** tree (the encrypted one is
-named by the presence of `manifest.enc`), finds no `manifest.json`, and says the
-wallet is empty. With it, the board opens the list it had.
+### `index.bak` is the half-swap survivor, and nothing else
 
-So:
+The backup root is read **only** when `index.enc` is missing, and the rider is
+told ("Previous list, last sync unfinished", `STR_WALLET_OLD_LIST`). A FAT rename
+cannot replace an existing name, so installing a new root is two renames --
+`index.enc` to `index.bak`, then `index.enc.part` into place -- and a power cut
+between them leaves no `index.enc`. The sweep keeps every list page and chunk the
+backup reaches, so the backup is always whole.
 
-- `treeIsEncrypted()` is true for either file.
-- `encryptedManifestPath()` prefers `manifest.enc` and falls back to the backup,
-  logging loudly.
-- The browse screen replaces its document count with **"Previous list, last sync
-  unfinished"** (`STR_WALLET_OLD_LIST`), because a rider shown a list that is one
-  sync old has to be told rather than left to discover a missing document at a
-  border.
-- The next completed install clears it by itself.
+### Writing it: one shot per file, checked before the root commits
 
-The old objection -- that an older manifest may not match the assets on the card
--- still holds, and the message is the answer to it: every asset is verified by
-its own hash anyway, so the worst case is a document the list names and the card
-does not have, which the viewer already reports.
-
-### Writing it: one shot, and the size trap that decides that
-
-The device is the third writer of this envelope, after `tools/walletgen.py` and
-the phone (T-2096). The phone sends plaintext JSON to `wallet/manifest.json`,
-the device seals it and installs it as `manifest.enc`; the cleartext file is
-never kept.
+The device is one of three writers of this envelope, with `tools/walletgen.py` and
+the phone. The phone sends plaintext `wallet/index.json`, `wallet/l/<id>.json` and
+`wallet/m/<id>.json`; the device seals each and installs it under its own name.
+All three are one transfer target (`BeginTarget::WalletManifest`), so every one is
+behind the sealed-only, unlocked and size gates by construction.
 
 **The seal is not streamed, and mbedtls is not the reason.** `mbedtls_gcm_update()`
-streams perfectly well -- the pinned ESP-IDF (5.5.2.260206) documents the
-whole-block output buffering and states `output_size >= input_length + 15` is
-always sufficient. The reason is the paragraph above this one: **the read path
-cannot stream**, so it caps the file at 32 KB. A streamed seal would accept a
-manifest above that cap, write it successfully, confirm it to the phone, and
-leave a wallet that this same board can never open again. That is the worst
-failure the device-key ladder can produce.
+streams perfectly well (pinned ESP-IDF 5.5.2.260206). The read path cannot stream,
+so a streamed seal would accept a file above the read cap, confirm it to the
+phone, and leave a wallet this same board can never open. So each file is
+buffered, bounded by `kMaxManifestPlaintextBytes`, and refused at `begin` --
+`ERR manifest too big` costs nothing on the wire. That is the T-2096 trap, now one
+level down: per file instead of per wallet.
 
-So the plaintext is buffered, bounded by `kMaxManifestPlaintextBytes` --
-`kMaxEncryptedManifestBytes` minus the envelope and the tag, **derived from the
-read path's own constant rather than written next to it** -- and a manifest over
-it is refused at the `begin` frame, which already carries the length. The
-refusal costs nothing on the wire and the phone gets `ERR manifest too big`.
+In order (`WalletManifestIngest.h`, `WalletManifestInstall.h`):
 
-The order of everything else is in `WalletManifestIngest.h` and
-`WalletManifestInstall.h`. The two decisions worth repeating here:
+1. **CRC**, then **the name**: a list page or chunk whose bytes do not hash to the
+   id it was sent under is refused `ERR id mismatch` before it is sealed. Sealed
+   under a wrong name it would authenticate, fail every read, and be skipped by
+   every later sync as already present.
+2. **Parsed as its kind** with the reader's own parser: a root must say
+   `formatVersion` 3, a list page must name at least one document, a chunk must
+   hold at least one page record.
+3. **A list page or chunk** whose name is already on the card and opens is left
+   alone (same name, same bytes). Otherwise it is written as `.part`, opened with
+   the read path, and renamed into place.
+4. **A root** is written as `index.enc.part`, and then **every list page and chunk
+   it reaches is opened** before it is swapped in. One missing or unreadable file
+   refuses it with `ERR missing <id>`, and the old list stays. The phone's record
+   of what the card holds can be wrong (another board, a toggle, a refused root);
+   the device checks its own card.
+5. **The sweep** deletes every `l/` and `m/` file neither `index.enc` nor
+   `index.bak` reaches, and stray `.part` files. **It runs only on a complete
+   picture**: any failure to read the live root's tree -- key dropped, allocation
+   refused under BLE -- aborts it and deletes nothing. Only a backup that fails
+   its own tag drops out of the keep set.
+6. Pre-v3 `manifest.enc`, `manifest.bak`, `manifest.json` are deleted. A card that
+   holds only those reads "Old wallet format. Send it again from the phone".
 
-- **The device never authors the JSON.** It seals a blob it was handed. The one
-  number it reads out, `walletVersion`, it reads with `ManifestParser` -- the
-  same class the browse screen uses -- so a body that seals is a body that
-  opens. Authoring would hand the device the manifest format and a second
-  buffer.
-- **The sealed file is opened before the swap.** It is at most 32 KB and the key
-  is in hand, so the cheap proof that the card holds a readable list is
-  available, and nothing else gives it. An unreadable one is deleted and the
-  previous list stays live.
+The device never authors the JSON: it seals what it was handed. An empty wallet
+is a root with no list pages, and it is accepted.
 
-An empty manifest (`"items": []`) is accepted: it is what a rider who deleted
-their last document syncs, and refusing it would leave the device showing a list
-the phone no longer has.
+**A refused list says so on the panel.** The receiver publishes the last refusal of
+a list file (`Status::listRefusal`); the wallet screen shows "List too big for this
+device" or "List not updated: <reason>" until a file lands. `missing` is not
+shown: the phone resends and the next root succeeds.
 
 ## The key's lifetime
 
