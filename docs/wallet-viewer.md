@@ -1088,62 +1088,56 @@ Grey has its own rows, and its own reason for each
 | a grey frame | the base frame's `HALF`, then the grey nudge | a grey frame is a BW base plus a plane nudge; it is never a `FAST` |
 | the first BW frame after a grey one | `HALF`, promoted from `FAST` | grey residue ghosts the next frame and a fast diff cannot clear it (`EpubReaderActivity.cpp:1560-1567`) |
 
-## The overlay: a visitor, not a fixture
+## The controls: asked for, never timed
 
-**Replaced "no overlay", 2026-11-30, T-2122.** The first rider to open a real
-document on board A said "no buttons, nothing": the page filled the panel, the
-only screen with hints was the failure screen, and the button map lived only in
-this document. So the viewer now draws a strip over the bottom of the page --
-page and level ("Page 1 of 3, Fit"), the four front hints and the two side hints
--- and takes it off again.
+**2026-11-30, T-2122, two rounds.** The first rider to open a real document on
+board A said "no buttons, nothing": the page filled the panel and the button map
+lived only in this document. A first fix drew a strip that faded after 5 s. An
+independent design review the same night rejected that: a self-triggered redraw
+flickers -- and on a grey photo starts a 2.6 s grey frame -- while somebody else
+holds the device, and the faded strip left its hint boxes live and invisible.
+The rule now, `WalletViewActivity::drawOverlay()` and `loop()`:
 
 | when | strip |
 |---|---|
-| entering a document | on |
-| a level change (CONFIRM) | on |
-| a page change | on |
-| a press that moved nothing (a wall, the first or last page) | on; if already on, its clock restarts |
-| a tap anywhere on the page (touch boards) | on; a tap on a hint box is that button instead |
-| a pan that moved | off -- the rider is already using the buttons |
-| `kOverlayMs` (5 s) after it was drawn, no press | off, one `FAST` frame |
-| a grey page | shown in its 1bpp form with the strip; the grey frame replaces it when the strip goes |
-| a grey level whose planes are not the page image's size | never grey: drawn in 1bpp, so it pans (see below) |
+| entering a document, a level change, a page change | on |
+| a press against an edge or the last page | on |
+| "Hide" (the right-hand box wherever nothing pans across), or a tap on the page's middle | toggles |
+| a pan that moved | off, with the frame the pan draws anyway |
+| time | never |
 
-Why each rule:
+What the strip says:
 
-- **Transient, not a band.** Every pixel belongs to a paper somebody may have to
-  read; a permanent strip costs rows of the document for the life of the screen.
-- **A pan does not bring it back.** A pan is about 850 ms (design B, measured on
-  the X4); a second refresh per pan would double the cost the design was judged
-  against.
-- **A press that moved nothing does.** That is the moment a rider is unsure what
-  the buttons do, and silence there is the defect T-2122 reported.
-- **A grey frame never carries it; a grey page still gets it.** The plane nudge
-  would darken the strip, and taking it off would cost a whole grey frame. So
-  while the strip is wanted the page is drawn from its 1bpp page image, which
-  every grey level ships beside its planes, and when the strip times out the grey
-  frame replaces it. The first cut drew no strip on grey at all, on the belief
-  that grey was a lab path. A photo from the phone is grey by default, so the
-  first real document on board A showed no controls, the exact T-2122 report
-  (2026-11-30, maintainer on the glass).
+- **At FIT**, the document's name (a camera-named photo reads "Photo 2026-11-29
+  22:52", `WalletTitle.h`), plus "page 2/3" when there is more than one.
+- **Zoomed**, "Zoom 2/3" and a small outline of the page with the visible window
+  filled, so the rider sees where on the paper they are. No level words: "Detail"
+  and "1:1" read as jargon, and a band reading "Fit" over a box reading "Detail"
+  looked like a contradiction.
+- **OK** reads "Zoom +" while a deeper level exists, "Fit" from the deepest.
+  LEFT/RIGHT read "Left"/"Right" where the view pans across; where it cannot, RIGHT
+  reads "Hide". The side pair reads "Prev"/"Next" at FIT (only toward a page that
+  exists) and "Up"/"Down" when it pans.
 
-The hints name what each button does **from here**: OK names the level it goes
-to ("Detail", "1:1", "Fit"), LEFT/RIGHT are blank when the view cannot move
-across, and the side pair reads "Prev"/"Next" at FIT and "Up"/"Down" when it
-pans -- blank at the first or last page. Code:
-`WalletViewActivity::drawOverlay()`, the timeout at the top of `loop()`.
+**Hidden means hidden on the input too.** `BaseTheme::forgetHintTargets()` drops
+the remembered labels, so on a touch board a tap where "Right" was does not pan
+blind.
 
-**Cost of taking it off:** the window under it is read again from the card (283
-ms on the X4 for a page image, measured; ~65 ms for a tile) plus a 500 ms `FAST`
-waveform. Not yet measured on the T5 S3 Pro.
+**A tap on the page answers by zone** (`onPageTap`), because on the T5 S3 Pro only
+Back and OK are keys:
 
-**Open -- judged on one board so far.** The form was chosen against a real
-document on board A; see `docs/TODO.md`, T-2122, for which boards and documents
-it has been looked at on.
+| view | left | right | top | bottom | middle |
+|---|---|---|---|---|---|
+| FIT | previous page (outer third) | next page (outer third) | -- | -- | show/hide |
+| zoomed | pan left (outer quarter) | pan right | pan up (outer fifth) | pan down | show/hide |
 
-The code screen keeps its own single exception, one line naming the symbology,
-drawn only where the framebuffer proves there is no ink. See "The label, and why
-it reads the framebuffer".
+Taps inside the hint bands are the theme's, not the page's (`util/ContentTap.h`).
+**Seen on the glass**: board A, the maintainer with his own photo, "Použiteľné"
+(usable), `e9f53a44`; `x4pro` frames of a bench document at FIT, zoomed and after
+a pan.
+
+A grey frame never carries the strip: a grey page is drawn in 1bpp while the
+strip is up, and turns grey when the rider hides it.
 
 ### Grey only where it is the same picture
 
@@ -1179,8 +1173,10 @@ The rule, `WalletViewActivity::cycleLevel()`:
    missing file is the only error a skip may hide.
 4. A page change clears the marks: another page may hold levels this one did
    not.
-5. Once 1:1 is known missing, the overlay adds "Full resolution is still on your
-   phone" and OK's hint names the level it really goes to.
+5. Once 1:1 is known missing, OK's hint names the level it really goes to ("Fit"
+   from DETAIL) and the strip counts the levels that exist ("Zoom 2/2"). The line
+   "Full resolution is still on your phone" was cut in the review: a rider at a
+   roadside cannot act on it. The phone says it instead (T-2123, app side).
 
 **Not probed ahead.** The first time a page's 1:1 is missing, the rider learns it
 by pressing OK at DETAIL: the cycle wraps to FIT with the note. Probing every

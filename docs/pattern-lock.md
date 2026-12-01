@@ -553,11 +553,19 @@ already sat on the start cell or that the cell counted. The gate now says:
 
 | moment | caption (bold) | status line |
 |---|---|---|
-| walk at its first point | "You are on the start cell" | "1 of 8 points" |
-| below the floor | -- | "N of 8 points" (the floor, live) |
-| OK pressed below the floor | -- | **"Too short: N of 8 points"** (bold), until the next step or undo |
-| at or past the floor | -- | "N points. OK to unlock" |
-| a wrong pattern | -- | "Wrong pattern" (bold), caption suppressed |
+| walk at its first point | "Start at the ringed dot" | "1 point, need 8 or more" |
+| below the floor | -- | "N points, need 8 or more" |
+| OK pressed below the floor | -- | **"Too short: N of 8 minimum"** (bold), until the next step or undo |
+| at or past the floor | -- | "N points. Press OK to try" |
+| a wrong pattern | -- | "Wrong pattern. Start again" (bold), caption suppressed |
+
+Second round the same night, from an independent design review: no header
+subtitle ("trace your pattern" named a gesture the keys do not make); BACK reads
+**"Undo"** while there is a step to undo; the gate's meter counts to the floor,
+growing a slot per point past it, because twelve slots under "of 8" read as two
+targets; and a tap on a cell next to the cursor steps there on the T5 S3 Pro too
+(`util/ContentTap.h`; before, cells answered only in `TOUCH_ANYWHERE`). "Press OK
+to try" replaced "OK to unlock", which promised a result the screen cannot know.
 
 The refused OK is not an attempt: nothing reaches the verifier and nothing is
 billed (`PatternLockActivity::onConfirm`). It costs one `FAST` frame. The floor

@@ -444,8 +444,9 @@ transcript-checked option, and three independent things agree with it:
    stranger cannot learn whether the wallet is open.
 5. **Four phones per device.** Full means no code is issued at all -- a code
    that can only end in "table full" is a secret on the panel for nothing.
-6. **Forgetting.** On the pairing screen, LEFT twice forgets every phone, on the
-   device alone. `KeyStore::forgetWrap()` forgets the table and the static key
+6. **Forgetting.** On the pairing screen, RIGHT (the box furthest from "New
+   code") asks "Forget N paired phones?" on a screen of its own -- the live code
+   comes off the panel -- and OK forgets, BACK keeps. On the device alone. `KeyStore::forgetWrap()` forgets the table and the static key
    (invariant 5). Nothing calls `forgetWrap()` yet; T-2099 is the forget-the-wallet
    flow that will.
 7. **When the phone cannot scan: refuse, plainly.** Phase 1 needs a camera. No
@@ -460,8 +461,8 @@ transcript-checked option, and three independent things agree with it:
    +128 B DRAM, two parking slots.
 9. **The pairing screen has four outcomes, not two** (2026-11-30, T-2119). It
    draws the QR while a code is alive; "Checking the phone..." between the
-   handshake (which spends the code) and the phone's `PAIRED`; "Phone paired.
-   N paired now" once `OK paired` went out; and "Code expired" only for a code
+   handshake (which spends the code) and the phone's `PAIRED`; "Phone paired" /
+   "Send documents from the app" once `OK paired` went out; and "Code expired" only for a code
    that lapsed or a PAIR that failed. Before this a used code and a lapsed one
    were both "not alive", and the screen told the rider a pairing that worked
    had expired. The paired count cannot tell them apart -- a phone that pairs
