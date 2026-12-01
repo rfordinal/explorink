@@ -95,7 +95,8 @@ cleanupGrayscaleWithFrameBuffer() + resyncControllerBwRam()
 **Nothing draws a pixel.** The generator baked the planes, so a grey page is
 144 KB of card reads and four driver calls -- not the 13-callback
 `GrayscaleFrame::render()` the map would pay (`docs/eink-grayscale.md`, the
-optimisation note). That is why this shipped and the 2bpp path did not:
+optimisation note). That is why the plane set is the FIT form. Both forms are
+drawn now, each where it fits:
 
 - **`GREY_PLANES` is the cheap form.** No bit shuffling: a window of the base
   plane *is* a framebuffer, and a band of a plane *is* what
@@ -106,9 +107,10 @@ optimisation note). That is why this shipped and the 2bpp path did not:
   page image's extent, so it windows and pans like the 1bpp page. The reader
   (`GreyPageReader::open(..., GreyForm::Image)`) reads the window's 2bpp rows
   and turns each into one plane through a compile-time table of 256 entries per
-  plane (`WalletAsset.h`, `greyImageRowToPlane`). Two plane bits come from one
-  2bpp byte of four pixels; the table is built from `greyPlaneBit()`, the same
-  function the renderer uses, so the polarity cannot drift.
+  plane (`WalletAsset.h`, `greyImageRowToPlane`). One 2bpp byte of four pixels
+  gives four plane bits, a nibble; two such bytes make one plane byte. The table
+  is built from `greyPlaneBit()`, the same function the renderer uses, so the
+  polarity cannot drift.
 - **Read once when RAM allows, three times when not.** The base pass reads the
   2bpp window in bands of 16 rows (`kRawBandRows`, `WalletGreyPage.cpp`) and,
   if a plane cache of `2 x rowBytes x rows` fits (129,600 B on the T5 S3 Pro,
@@ -194,8 +196,10 @@ A level gains two optional objects beside `pageImage`, with the same fields:
   `greyPlanes`, `rowBytes * nativeHeight` for `greyPageImage`.
 - The geometry of `greyPlanes` should equal the geometry of `pageImage` for the
   same level. Nothing refuses a difference -- each asset is checked against its
-  own manifest entry -- but the viewer logs it, because the A/B is then not the
-  same window of the same page (`WalletViewActivity.cpp:290-300`).
+  own manifest entry -- but the viewer draws planes only where they match, and
+  otherwise falls to the 2bpp form or to 1bpp (`docs/wallet-viewer.md`, "Grey at
+  DETAIL and 1:1"). A 2bpp `nativeWidth` must be a multiple of 8, and
+  `checkGreyImage()` refuses one that is not.
 
 One parser context handles all three objects, with a pointer to the slot being
 filled instead of three flags (`WalletManifestParser.cpp:167-180`). They are read
@@ -484,7 +488,8 @@ Host side, all green:
   levels the generator baked.
 - **The two forms are decoded independently and compared pixel for pixel**, in
   the tests and in the preview. This is the only check that can catch a wrong bit
-  order, because the device streams planes without looking at them.
+  order: the device streams baked planes without looking at them, and its own
+  2bpp unpack is pinned only by `WalletGreyUnpackTest`.
 - **The assertions were proved able to fail.** Three mutations, each reverted and
   re-run green:
   - `greyPlaneBit()`'s LSB case set to the MSB expression -- three tests failed and

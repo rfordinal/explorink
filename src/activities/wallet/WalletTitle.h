@@ -33,7 +33,7 @@ inline bool displayTitle(const char* in, const char* photoFormat, char* out, con
   if (out == nullptr || outLen == 0) return false;
   out[0] = '\0';
   if (in == nullptr) return false;
-  // Copied into a fixed buffer first: the checks below then index a 17-byte
+  // Copied into a fixed buffer first: the checks below then index a 21-byte
   // array whatever `in` was, so a short title is never read past its end and the
   // compiler can see that too.
   char s[21] = {0};

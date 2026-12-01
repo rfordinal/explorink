@@ -73,9 +73,9 @@ struct PageLookup {
   // carrying the other two would be dead weight (design B).
   PageImageSpec pageImage;
   // The same level in grey (P2b), from the manifest's `greyPlanes` and
-  // `greyPageImage` objects. `greyPlanes` is the baked form the device draws;
-  // `greyImage` is the 2bpp form, read here so the host preview can render a
-  // four-level PNG through the same parser the device uses. A level may carry
+  // `greyPageImage` objects. `greyPlanes` is the baked one-screen form the device
+  // draws at FIT; `greyImage` is the 2bpp whole-page form it draws at DETAIL and
+  // 1:1 (T-196), and the host preview renders it too. A level may carry
   // neither, and a card with neither behaves exactly as it did before P2b
   // (../../../docs/wallet-grey.md).
   PageImageSpec greyPlanes;
