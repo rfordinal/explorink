@@ -27,8 +27,6 @@ namespace wallet {
 
 // A title long enough for "Vehicle registration certificate" and no longer.
 inline constexpr size_t kTitleBufBytes = 48;
-// A list page's or chunk's id as text: 16 hex characters and the terminator.
-inline constexpr size_t kFileIdBufBytes = kManifestFileIdLen * 2 + 1;
 
 struct ItemEntry {
   char title[kTitleBufBytes] = {0};

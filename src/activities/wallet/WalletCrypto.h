@@ -247,6 +247,8 @@ inline constexpr size_t kGcmTagLen = 16;
 inline constexpr size_t kManifestEnvelopeLen = 26;
 // A list page's or chunk's id: sha256(plaintext)[0:8], 16 hex on the card.
 inline constexpr size_t kManifestFileIdLen = 8;
+// The same id as text: 16 hex characters and the terminator.
+inline constexpr size_t kFileIdBufBytes = kManifestFileIdLen * 2 + 1;
 // The associated data GCM authenticates without encrypting: the whole header,
 // then the file id (zeros for the root).
 inline constexpr size_t kManifestAadLen = kManifestEnvelopeLen + kManifestFileIdLen;
