@@ -15,7 +15,7 @@ The viewer itself is `docs/wallet-viewer.md`; the panel mechanism is
 `docs/eink-grayscale.md`; the crypto is `docs/wallet-crypto.md`. This file is
 only the grey part.
 
-## Two asset types, and the device draws one of them
+## Two asset types, and the device draws both
 
 Both are page-image geometry -- the whole page, not the panel -- with the same
 32-byte header as every other asset (parent repo `docs/wallet-format.md`,
@@ -97,24 +97,36 @@ cleanupGrayscaleWithFrameBuffer() + resyncControllerBwRam()
 `GrayscaleFrame::render()` the map would pay (`docs/eink-grayscale.md`, the
 optimisation note). That is why this shipped and the 2bpp path did not:
 
-- **`GREY_PLANES` is what the device reads.** No bit shuffling: a window of the
-  base plane *is* a framebuffer, and a band of a plane *is* what
-  `writeGrayscalePlaneStrip()` wants.
-- **`PAGE_IMAGE_GREY` (2bpp) is not read by the device at all.** It would need a
-  2bpp-to-three-planes expansion per band, on top of reading the window twice
-  (once for the base, once for the planes), and the baked asset already carries
-  the answer. It is smaller on the card -- 2 bits a pixel against 3 -- which is a
-  BLE argument, not a render argument.
-- The fallback the brief allowed (`GrayscaleFrame::render()` with a callback
-  reading the 2bpp asset per band) was **not needed and not built**. It would
-  have called the callback 13 times, and the callback cannot know which band it
-  is drawing, so the card reads would have had to be tracked in the context --
-  more state and more reads for the same picture.
+- **`GREY_PLANES` is the cheap form.** No bit shuffling: a window of the base
+  plane *is* a framebuffer, and a band of a plane *is* what
+  `writeGrayscalePlaneStrip()` wants. But it is one screen, baked at the focal
+  window, so it cannot pan. The viewer draws it only where it covers the whole
+  1bpp page image, which is FIT.
+- **`PAGE_IMAGE_GREY` (2bpp) is drawn at DETAIL and 1:1 (T-196).** It has the
+  page image's extent, so it windows and pans like the 1bpp page. The reader
+  (`GreyPageReader::open(..., GreyForm::Image)`) reads the window's 2bpp rows
+  and turns each into one plane through a compile-time table of 256 entries per
+  plane (`WalletAsset.h`, `greyImageRowToPlane`). Two plane bits come from one
+  2bpp byte of four pixels; the table is built from `greyPlaneBit()`, the same
+  function the renderer uses, so the polarity cannot drift.
+- **Read once when RAM allows, three times when not.** The base pass reads the
+  2bpp window in bands of 16 rows (`kRawBandRows`, `WalletGreyPage.cpp`) and,
+  if a plane cache of `2 x rowBytes x rows` fits (129,600 B on the T5 S3 Pro,
+  which has PSRAM; which heap served it is not measured), unpacks base, LSB and MSB in that one pass. Then the plane passes
+  are a `memcpy`. On the X3 the cache does not fit: it logs `no room for the
+  plane cache: reading the 2bpp window three times` and reads the window once
+  per plane. 16 rows, not 80, because an 80-row raw band left the X3 at 28.5 KB
+  free heap (measured 2026-12-01); 16 rows leaves 41.6 KB.
+- The fallback the brief once allowed (`GrayscaleFrame::render()` with a callback
+  reading the 2bpp asset per band) is still **not built**. It would call the
+  callback 13 times, and the callback cannot know which band it draws.
 
-`PAGE_IMAGE_GREY` still earns its place: it is the only **independent** statement
-of the same picture, and the host preview reads it to cross-check the planes. The
-device never looks at a grey pixel, so nothing on the device can notice a wrong
-bit order -- see "Verification" below.
+Which form a level gets, and when it gets none, is the viewer's rule:
+`docs/wallet-viewer.md`, "Grey at DETAIL and 1:1".
+
+`PAGE_IMAGE_GREY` is also the only **independent** statement of the picture the
+planes carry, and the host preview reads it to cross-check them -- see
+"Verification" below.
 
 Band size is `GrayscaleFrame::STRIP_ROWS`, taken from it rather than repeated
 (`WalletGreyPage.cpp:24`): 80 physical rows x 100 bytes = **8,000 bytes of

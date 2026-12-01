@@ -1139,20 +1139,59 @@ a pan.
 A grey frame never carries the strip: a grey page is drawn in 1bpp while the
 strip is up, and turns grey when the rider hides it.
 
-### Grey only where it is the same picture
+### Grey at DETAIL and 1:1
 
 **2026-11-30, board A.** The phone bakes grey planes **one screen large at every
 level** (960x540 on the T5 S3 Pro), while the DETAIL and 1:1 page images are
 1920x1080 and 2576x1819 (serial log, `wallet-ux` `1584756b`, the maintainer's
 photo). Drawn grey, the view took its travel limits from the planes
-(`activeSpec()`), both were zero, and no arrow could move. The firmware already
-logged `grey ... and 1bpp ... disagree` and drew it anyway.
+(`activeSpec()`), both were zero, and no arrow could move.
 
-Rule, `WalletViewActivity::showCurrent()`: a level is drawn grey only when its
-planes match its page image in width, height and row bytes. Otherwise it is
-1bpp, which pans. In practice a phone document is grey at FIT and 1bpp at DETAIL
-and 1:1. **Open:** whether the phone should bake grey at the page image's size
-instead -- that is a pipeline change on `feat/wallet`, not taken here.
+Rule, `WalletViewActivity::showCurrent()`, "Which grey, if any (T-196)":
+
+1. **Planes (`assetType 7`)** when they match the 1bpp page image in width,
+   height and row bytes. That is FIT. No unpack.
+2. **Else the 2bpp page (`assetType 6`)** when it matches the page image in
+   width and height and its file is on the card. Windows and pans.
+   `docs/wallet-grey.md` has how it is read.
+3. **Else 1bpp.** It pans.
+
+No 1bpp page image means no grey on that level: grey cannot carry the strip, and
+the strip is drawn on the 1bpp page first.
+
+Grey only on a panel that has it: `renderer.supportsStripGrayscale()`. The X4
+Pro answers `no_grey_support` (measured 2026-12-01), and without the check it
+probed for a 2bpp page and said "grey on phone" over a page no grey could change.
+
+**Grey held on the phone.** The phone defers `assetType 6` with full resolution
+(`SyncClass.GREY_ZOOM`, parent `docs/wallet-format.md` section 13). The viewer
+checks the file once per page and level (`Storage.exists`, `greyChecked_`), and
+a missing one turns into ` - grey on phone` after `Zoom n/N` on the strip. The
+page is drawn in 1bpp. A grey file that fails while drawing falls back to the
+same 1bpp page and is not tried again on that page and level (`greyFailed_`): a
+plane-stage failure costs a HALF base flash every time.
+
+Measured, `WALLETGREY` lines, one frame each:
+
+| Board | Frame | Total | Note |
+|---|---|---|---|
+| T5 S3 Pro (board B) | FIT, 1bpp | 1.86 s | |
+| T5 S3 Pro (board B) | FIT, planes | 3.96 s | |
+| T5 S3 Pro (board B) | DETAIL, 1bpp | 2.0 s | |
+| T5 S3 Pro (board B) | DETAIL pan, 2bpp, read three times | 6.35 s | before the plane cache |
+| T5 S3 Pro (board B) | DETAIL pan, 2bpp, plane cache | 3.95 s | card 1.21 s |
+| T5 S3 Pro (board A) | DETAIL, 2bpp, plane cache | 3.89 s | phone-sent, encrypted |
+| T5 S3 Pro (board A) | 1:1 pan, 2bpp, plane cache | 4.15 s | phone-sent, encrypted |
+| X3 | FIT, planes | 4.44 s | |
+| X3 | DETAIL pan, 2bpp, read three times | 5.76 s | cache does not fit |
+
+Builds: `wallet-ux` `eba2440b` (board B, plane cache), `aa076b25` (X3, 16-row
+band; board A, sent from the S24 app `0.3.15-g78cea1d`). X3 heap with the 16-row band: 41.6 KB free, minimum 32.8 KB.
+
+A grey pan at DETAIL costs about the same as a grey FIT frame on the T5 S3 Pro,
+and 1.3 s more on the X3. Slow next to 1bpp, but a pan is a deliberate press and
+grey is what a photo is for, so it ships. A 4-level `CMD:SCREENSHOT_GRAY` of a
+DETAIL pan on board B showed real grey, not the 1bpp dither.
 
 ## A level the card does not hold is skipped
 
