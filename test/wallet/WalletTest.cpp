@@ -3548,6 +3548,7 @@ TEST(WalletManifestV3, VerifyTreeRefusesAnItemWhoseIdCanNeverOpen) {
   Error error = Error::None;
   EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
   EXPECT_EQ(error, Error::ManifestUnreadable);
+  EXPECT_EQ(missing[0], '\0');
 }
 
 TEST(WalletManifestV3, VerifyTreeAcceptsAWellFormedTree) {
@@ -3578,4 +3579,61 @@ TEST(WalletManifestV3, ForEachReachableSaysWhetherTheRootItselfFailed) {
   noRoot.files.erase("root");
   EXPECT_FALSE(forEachReachable(host::memorySource(noRoot), parser, RefSink{}, error, &rootFailed));
   EXPECT_TRUE(rootFailed);
+}
+
+TEST(WalletManifestV3, VerifyTreeRefusesAChunkThatHoldsNoPageItsRunPromised) {
+  host::V3Tree tree = host::splitLegacy(kTwoDocs);
+  ASSERT_EQ(tree.chunks.size(), 1u);
+  // Replace the chunk with an empty one under the right name: the list still
+  // promises its pages, the file is genuine and parses, and holds none.
+  const std::string empty = R"({"pages":[]})";
+  const std::string oldId = tree.chunks[0];
+  const std::string newId = host::idOf(empty);
+  tree.files.erase("m/" + oldId);
+  tree.files["m/" + newId] = empty;
+  for (auto& kv : tree.files) {
+    if (kv.first.rfind("l/", 0) != 0) continue;
+    std::string body = kv.second;
+    for (size_t at = body.find(oldId); at != std::string::npos; at = body.find(oldId))
+      body.replace(at, oldId.size(), newId);
+    const std::string newList = host::idOf(body);
+    std::string& root = tree.files["root"];
+    root.replace(root.find(kv.first.substr(2)), 16, newList);
+    tree.files.erase(kv.first);
+    tree.files["l/" + newList] = body;
+    break;
+  }
+  ManifestParser parser;
+  char missing[kFileIdBufBytes] = {0};
+  Error error = Error::None;
+  EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+  EXPECT_EQ(error, Error::ManifestUnreadable);
+  EXPECT_EQ(missing[0], '\0');
+}
+
+TEST(WalletManifestV3, VerifyTreeRefusesARootThatNamesOneListPageTwiceInARow) {
+  host::V3Tree tree = host::splitLegacy(kTwoDocs);
+  const std::string id = tree.lists[0];
+  rewriteRoot(tree, "[[\"" + id + "\",2]]", "[[\"" + id + "\",2],[\"" + id + "\",2]]");
+  ManifestParser parser;
+  char missing[kFileIdBufBytes] = {0};
+  Error error = Error::None;
+  EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+  EXPECT_EQ(error, Error::ManifestUnreadable);
+}
+
+// The two install decisions that depend on "whose fault is it", pure so the host
+// can hold them: a file at fault is asked for again and replaced; a board-side
+// failure is neither. Drift between the two once looped every session.
+TEST(WalletManifestV3, OneFaultPredicateForBothInstallDecisions) {
+  EXPECT_TRUE(manifestFileAtFault(Error::ManifestPartMissing));
+  EXPECT_TRUE(manifestFileAtFault(Error::ManifestAuth));
+  EXPECT_TRUE(manifestFileAtFault(Error::ManifestUnreadable));
+  EXPECT_FALSE(manifestFileAtFault(Error::Locked));
+  EXPECT_FALSE(manifestFileAtFault(Error::ManifestTooBig));
+  EXPECT_FALSE(manifestFileAtFault(Error::None));
+  EXPECT_TRUE(sweepMayDropBackup(true, Error::ManifestAuth));
+  EXPECT_FALSE(sweepMayDropBackup(false, Error::ManifestAuth));
+  EXPECT_FALSE(sweepMayDropBackup(true, Error::ManifestUnreadable));
+  EXPECT_FALSE(sweepMayDropBackup(true, Error::ManifestPartMissing));
 }

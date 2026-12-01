@@ -88,10 +88,13 @@ bool feedSealedFile(const char* path, const ManifestKind kind, const char* idHex
   file.close();
   if (got != static_cast<int>(fileSize)) {
     LOG_ERR(kLogTag, "short read %d of %u from %s", got, static_cast<unsigned>(fileSize), path);
-    // ShortRead, not ManifestAuth: the card did not hand over the bytes, which
-    // says nothing about whether they are genuine. The sweep and the install
-    // treat an auth failure as "this file is bad" and act on it.
-    error = Error::ShortRead;
+    // Unreadable, not ManifestAuth: the card did not hand the bytes over, which
+    // says nothing about whether they are genuine -- and the sweep forgets a
+    // backup only on an auth failure (sweepMayDropBackup). The install still
+    // treats it as this file's fault, so the phone resends and the file is
+    // replaced (manifestFileAtFault). Not ShortRead: that is an asset's message
+    // on the panel ("page file is damaged").
+    error = Error::ManifestUnreadable;
     return false;
   }
 

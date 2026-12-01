@@ -30,6 +30,12 @@ struct IdWindow {
   uint8_t count = 0;
   char last[kFileIdBufBytes] = {0};
   char ids[kIdWindow][kFileIdBufBytes] = {};
+  // A root that names one list page twice in a row. Content-addressed list pages
+  // make that a sender bug, and the browse path would map the second run of rows
+  // onto the first page's entries; the install refuses it.
+  bool repeatedList = false;
+  // The previous id met was stored in this window (so counts[count - 1] is its).
+  bool lastStored = false;
   // What the naming file promised about each id (RefSink::fn's `count`).
   uint32_t counts[kIdWindow] = {};
   // Passed through for forEachReachable(): called for an id on the one pass
@@ -46,10 +52,17 @@ void collect(void* ctx, const ManifestKind kind, const char* id, const uint32_t 
   // share a chunk. Counting a repeat once keeps the walk to one open per chunk
   // where the packing allows it; a chunk that recurs non-adjacently is merely
   // opened twice.
-  if (std::strcmp(id, w->last) == 0) return;
+  if (std::strcmp(id, w->last) == 0) {
+    if (kind == ManifestKind::List) w->repeatedList = true;
+    // Two runs sharing a chunk: the chunk owes the larger page count.
+    if (w->lastStored && promised > w->counts[w->count - 1]) w->counts[w->count - 1] = promised;
+    return;
+  }
   std::memcpy(w->last, id, sizeof(w->last));
   const uint32_t ordinal = w->seen++;
+  w->lastStored = false;
   if (ordinal < w->skip || w->count >= kIdWindow) return;
+  w->lastStored = true;
   if (w->visit.fn != nullptr) w->visit.fn(w->visit.ctx, kind, id, promised);
   w->counts[w->count] = promised;
   std::memcpy(w->ids[w->count++], id, kFileIdBufBytes);
@@ -123,12 +136,17 @@ bool walkLists(const ManifestSource& source, ManifestParser& parser, RefSink vis
     lists.seen = 0;
     lists.count = 0;
     lists.last[0] = '\0';
+    lists.lastStored = false;
     parser.beginRoot(0, 0, RefSink{&lists, collect});
     if (!feedChecked(source, ManifestKind::Root, nullptr, parser, error) || !checkRoot(parser, error)) {
       // Said apart from a failure further down the tree: the sweep may forget a
       // backup only when the backup's own root fails, never because one of its
       // files did (WalletManifestInstall.cpp, sweep()).
       if (rootFailed != nullptr) *rootFailed = true;
+      return false;
+    }
+    if (lists.repeatedList) {
+      error = Error::ManifestUnreadable;
       return false;
     }
     for (uint8_t i = 0; i < lists.count; ++i) {
@@ -290,6 +308,7 @@ bool verifyTree(const ManifestSource& source, ManifestParser& parser, char missi
           chunks.seen = 0;
           chunks.count = 0;
           chunks.last[0] = '\0';
+          chunks.lastStored = false;
           // No entry wanted (0xFFFF is never a local index): the pass only walks.
           parser.beginEntryForPage(0xFFFF, 0, RefSink{&chunks, collect});
           if (!feedChecked(source, ManifestKind::List, listId, parser, error)) {
@@ -297,10 +316,12 @@ bool verifyTree(const ManifestSource& source, ManifestParser& parser, char missi
             return false;
           }
           // Held to the root's promise the way the browse path is (listItems()):
-          // a list page that opens but disagrees with the root, or names an item
-          // that can never open, would install and then make the whole wallet
-          // unreadable. No id: the file is the sender's bytes, and sending it
-          // again changes nothing (T-2124 firmware review, MAJOR 2).
+          // a list page that opens but disagrees with the root would install and
+          // then make the whole wallet unreadable. An item whose id can never open
+          // would cost only that document on the browse path, and is refused here
+          // on purpose: the device installs no list it cannot fully open, and only
+          // a sender bug writes one. No id: the file is the sender's bytes, and
+          // sending it again changes nothing (T-2124 firmware review, MAJOR 2).
           if (parser.itemsSeen() != promisedItems || parser.invalidItemIds() != 0) {
             missingId[0] = '\0';
             error = Error::ManifestUnreadable;

@@ -33,4 +33,22 @@ enum class Error : uint8_t {
   CodeUnmarked,         // unverified, and the marker had nowhere to go
 };
 
+// The manifest file itself is at fault -- absent, failed its tag or name, does
+// not parse, or the card would not hand its bytes over -- as opposed to this
+// board failing for its own reasons (locked, no heap). One predicate for both
+// install decisions that depend on it: the root's `ERR missing <id>` and whether
+// an existing same-name file may be replaced. Two lists drifted once and asked
+// the phone for a file the device then refused to replace, every session
+// (T-2124 firmware review, round 2).
+inline bool manifestFileAtFault(const Error e) {
+  return e == Error::ManifestPartMissing || e == Error::ManifestAuth || e == Error::ManifestUnreadable;
+}
+
+// The sweep may forget index.bak's files only when the backup's **own root**
+// fails its tag: it protects nothing then. Anything else is not knowledge of what
+// the backup reaches, and a later half-swap must still fall back to a whole list.
+inline bool sweepMayDropBackup(const bool backupRootFailed, const Error e) {
+  return backupRootFailed && e == Error::ManifestAuth;
+}
+
 }  // namespace wallet

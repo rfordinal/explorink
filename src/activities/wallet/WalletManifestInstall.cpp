@@ -61,7 +61,7 @@ ManifestInstallStatus installPart(const ManifestKind kind, const char* idHex, co
     // the file, and replacing it means a remove before a rename: a power cut
     // between them leaves the live root reaching nothing (T-2124 firmware
     // review, MINOR 3).
-    if (error != Error::ManifestAuth && error != Error::ManifestUnreadable) return statusFor(error);
+    if (!manifestFileAtFault(error)) return statusFor(error);
   }
   Storage.mkdir(kind == ManifestKind::List ? kWalletListDir : kWalletChunkDir);
   char partPath[72];
@@ -202,7 +202,7 @@ void sweep() {
     // not knowledge of what it reaches: the sweep stops and deletes nothing, so
     // a later half-swap still falls back to a whole list (T-2124 firmware review,
     // MINOR 4).
-    if (!(bakRootFailed && error == Error::ManifestAuth)) {
+    if (!sweepMayDropBackup(bakRootFailed, error)) {
       LOG_ERR(kLogTag, "sweep skipped: the backup list did not read whole (error %u)", static_cast<unsigned>(error));
       return;
     }
@@ -241,9 +241,7 @@ ManifestInstallStatus installRoot(const uint8_t* sealed, const size_t len, char 
     // the phone, which believes it delivered it, never sent it again (T-2124
     // firmware review, MAJOR 1). A board-side failure -- locked, no heap -- keeps
     // its own answer.
-    const bool fileAtFault = error == Error::ManifestPartMissing || error == Error::ManifestAuth ||
-                             error == Error::ManifestUnreadable || error == Error::ShortRead;
-    if (fileAtFault && missingId[0] != '\0') {
+    if (manifestFileAtFault(error) && missingId[0] != '\0') {
       LOG_ERR(kLogTag, "the new list reaches %s, which the card does not hold readable -- keeping the old list",
               missingId);
       return ManifestInstallStatus::Missing;
