@@ -23,6 +23,13 @@ constexpr const char* kLogTag = "WALLETCODE";
 // code is why the screen exists.
 constexpr int kLabelBottomMargin = 10;
 constexpr int kLabelBandPad = 4;
+// White a band of chrome (the title, the hint boxes) must keep from any ink. The
+// blank-band test cannot tell a code's quiet zone from empty paper, so the
+// clearance stands in for it: the widest quiet zone walletgen draws today is a
+// QR's 4 modules at 16 px on the X3 (64 px), Code 128's is 10 modules at 4 px
+// (40 px) -- walletgen's own table, 2026-12-01. The symbology label keeps its
+// old, tighter rule: it is one line of text at the very bottom edge.
+constexpr int kChromeClearance = 64;
 
 }  // namespace
 
@@ -162,16 +169,27 @@ void WalletCodeActivity::showCurrent() {
     const int height = renderer.getScreenHeight();
     const bool portrait = renderer.getOrientation() == GfxRenderer::Portrait;
     const wallet::PanelGeometry live = wallet::livePanel(renderer);
-    const bool hintsFit = loaded && portrait && codeCount_ > 1 &&
-                          wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live,
-                                                     height - metrics.buttonHintsHeight - kLabelBandPad, height);
-    const bool titleFits =
-        loaded && portrait &&
-        wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live, 0, kLabelBottomMargin + lineHeight + kLabelBandPad);
+    // No boxes where the theme draws none (TOUCH_ANYWHERE): then the label must not
+    // be lifted for them either.
+    bool hintsFit = loaded && portrait && codeCount_ > 1 && GUI.buttonHintsRect(renderer).height > 0 &&
+                    wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live,
+                                               height - metrics.buttonHintsHeight - kChromeClearance, height);
+    const bool titleFits = loaded && portrait &&
+                           wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live, 0,
+                                                      kLabelBottomMargin + lineHeight + kChromeClearance);
     // The label goes in before the verdict, because the verdict depends on whether
     // it could be placed. Nothing has reached the panel yet either way. With hint
     // boxes at the bottom it sits above them.
-    if (loaded) marked = drawLabel(hintsFit ? metrics.buttonHintsHeight : 0);
+    if (loaded) {
+      marked = drawLabel(hintsFit ? metrics.buttonHintsHeight : 0);
+      // A code that reaches into the lifted band but not the bottom one keeps its
+      // label at the bottom and gets no boxes. Lifting must never cost a label: an
+      // unverified code with no label is refused outright (review, 2026-12-01).
+      if (!marked && hintsFit) {
+        hintsFit = false;
+        marked = drawLabel(0);
+      }
+    }
     if (titleFits) {
       char title[wallet::kTitleBufBytes];
       wallet::displayTitle(title_[0] != '\0' ? title_ : tr(STR_WALLET), tr(STR_WALLET_PHOTO_TITLE), title,

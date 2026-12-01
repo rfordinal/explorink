@@ -54,4 +54,7 @@ class WalletPairActivity final : public Activity {
   uint32_t shownLanded_ = 0;
   bool shownInProgress_ = false;
   bool forgetArmed_ = false;
+  // Whether a code was on the panel when the forget question took it off, so BACK
+  // restores a code only where there was one.
+  bool codeBeforeForget_ = false;
 };

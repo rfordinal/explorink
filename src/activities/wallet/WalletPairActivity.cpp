@@ -73,7 +73,10 @@ void WalletPairActivity::loop() {
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       forgetArmed_ = false;
-      issue();
+      // Back to what was there: a fresh code only if a code was showing. A
+      // "Phone paired" or "Code expired" screen must not turn into a new live
+      // secret nobody asked for (review, 2026-12-01).
+      if (codeBeforeForget_) issue();
       renderScreen(HalDisplay::HALF_REFRESH);
     }
     return;
@@ -92,9 +95,12 @@ void WalletPairActivity::loop() {
   // destructive act here and it does not sit beside the routine one.
   if (mappedInput.wasReleased(MappedInputManager::Button::Right) && link_ != nullptr && link_->pairedCount() > 0) {
     forgetArmed_ = true;
-    // The live code comes off the panel with the question: a secret nobody is
-    // using must not stay readable while the rider decides something else.
-    link_->killCode();
+    codeBeforeForget_ = showingCode_;
+    // The live code comes off the panel with the question, and any pairing still
+    // waiting for its proof ends with it: a secret nobody is using must not stay
+    // readable, and a phone must not land on the table while the question about
+    // forgetting the table is up (review, 2026-12-01).
+    link_->endPairing();
     showingCode_ = false;
     renderScreen(HalDisplay::HALF_REFRESH);
     return;

@@ -332,6 +332,7 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
       }
       pairAwaitingProof_ = op == syncchannel::kOpPair && o == syncchannel::Outcome::Reply &&
                            std::strncmp(channel_.line(), "NX2 ", 4) == 0;
+      if (pairAwaitingProof_) pairArmedMs_ = millis();
       // The cap refuses a NEW transfer, never one in flight: a BEGIN past it is
       // answered sealed and the accept closes, which ends the session. Checked
       // here, after the frame opened, because the opcode is inside the seal.
@@ -441,6 +442,11 @@ void WalletSyncLink::closeAcceptLocked(const char* why) {
 bool WalletSyncLink::issueCode(const uint32_t nowMs) {
   if (!running_) return false;
   Lock l(lock_);
+  // A pairing still waiting for its PAIRED belongs to the old code. Ended here,
+  // so it cannot land after the screen has re-based its "landed" count on the new
+  // code and be shown as that code's success (review, 2026-12-01).
+  if (!channel_.sessionOpen()) channel_.onDisconnect();
+  pairAwaitingProof_ = false;
   return channel_.issueCode(nowMs);
 }
 
@@ -456,10 +462,15 @@ bool WalletSyncLink::qrText(const uint32_t nowMs, char* out, const size_t cap) {
   return channel_.qrText(nowMs, out, cap);
 }
 
+bool WalletSyncLink::pairingInProgress() const {
+  return pairAwaitingProof_.load() && millis() - pairArmedMs_.load() < syncchannel::kCodeLifetimeMs;
+}
+
 void WalletSyncLink::killCode() {
   if (!running_) return;
   Lock l(lock_);
   channel_.killCode();
+  pairAwaitingProof_ = false;
 }
 
 uint8_t WalletSyncLink::pairedCount() {
@@ -476,6 +487,7 @@ bool WalletSyncLink::forgetAllPhones() {
   if (!running_) return false;
   Lock l(lock_);
   while (channel_.table().count > 0) channel_.forgetPhone(0);
+  pairAwaitingProof_ = false;  // forgetPhone() ended any pending pairing session
   // forgetPhone() ends any session. Only reachable from the pairing screen,
   // which closed the accept on the way in; kept consistent anyway so moving
   // the forget elsewhere cannot leave a stale mirror behind.

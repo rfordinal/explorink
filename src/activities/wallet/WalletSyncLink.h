@@ -96,7 +96,11 @@ class WalletSyncLink {
   uint32_t pairingsLanded() const { return pairingsLanded_.load(); }
   // Between the handshake (which spends the code) and the phone's PAIRED. Without
   // it the screen showed "Code expired" for that moment, the same false failure.
-  bool pairingInProgress() const { return pairAwaitingProof_.load(); }
+  // Bounded by the code's own lifetime: a stranger may send a valid first
+  // handshake message with no psk, take the NX2 and then say nothing, and the
+  // rider's screen must not read "Checking" for as long as that link stays up
+  // (review, 2026-12-01). After that it reads as the spent code it is.
+  bool pairingInProgress() const;
 
   MapTransferReceiver::Status transferStatus() const { return receiver_.status(); }
 
@@ -157,5 +161,6 @@ class WalletSyncLink {
   // refusal on that path is plain "ERR" (SyncChannel.h, onSealed, PairPending).
   // Atomic because the pairing screen reads it unlocked to say "checking".
   std::atomic<bool> pairAwaitingProof_{false};
+  std::atomic<uint32_t> pairArmedMs_{0};
   std::atomic<uint32_t> pairingsLanded_{0};
 };

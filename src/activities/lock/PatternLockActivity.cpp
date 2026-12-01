@@ -648,8 +648,7 @@ void PatternLockActivity::draw(const HalDisplay::RefreshMode mode) {
     renderer.drawRoundedRect(l.backLeft, l.boxTop, l.boxWidth, l.boxHeight, 2, l.boxHeight / 4, true);
     renderer.drawRoundedRect(l.okLeft, l.boxTop, l.boxWidth, l.boxHeight, 2, l.boxHeight / 4, true);
     const int textY = l.boxTop + (l.boxHeight - renderer.getLineHeight(UI_10_FONT_ID)) / 2;
-    const char* backLabel =
-        phase_ != Phase::PickStart && entry_.points() > 1 && !lockedOut_ ? tr(STR_PATTERN_UNDO) : tr(STR_BACK);
+    const char* backLabel = phase_ != Phase::PickStart && entry_.points() > 1 ? tr(STR_PATTERN_UNDO) : tr(STR_BACK);
     const char* okLabel = tr(STR_OK_BUTTON);
     renderer.drawText(UI_10_FONT_ID, l.backLeft + (l.boxWidth - renderer.getTextWidth(UI_10_FONT_ID, backLabel)) / 2,
                       textY, backLabel);
@@ -662,7 +661,7 @@ void PatternLockActivity::draw(const HalDisplay::RefreshMode mode) {
     // BACK undoes a step while there is one to undo, and only leaves from the
     // first point. "« Back" said "leave" on every frame, so a rider who mis-stepped
     // did not know the key that fixes it (wallet UX review, 2026-11-30).
-    const bool undo = phase_ != Phase::PickStart && entry_.points() > 1 && !lockedOut_;
+    const bool undo = phase_ != Phase::PickStart && entry_.points() > 1;
     const auto labels = mappedInput.mapLabels(undo ? tr(STR_PATTERN_UNDO) : tr(STR_BACK), tr(STR_OK_BUTTON),
                                               tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

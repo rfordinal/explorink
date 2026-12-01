@@ -173,6 +173,9 @@ void WalletViewActivity::loop() {
   int tapX = 0;
   int tapY = 0;
   if (contenttap::wasTapped(mappedInput, renderer, tapX, tapY)) {
+    // A raw tap is not one of the presses the idle clock counts at the top of
+    // loop(), so it is counted here: a rider reading by tap must not be locked out.
+    session.touch();
     onPageTap(tapX, tapY, stepDown, stepAcross);
     return;
   }
@@ -552,9 +555,12 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   // travel limits from the one-screen planes, both were zero, and no arrow could
   // move -- "I cannot zoom, cannot pan, nothing", the maintainer on board A,
   // 2026-11-30. A level whose grey does not match is shown in 1bpp, which pans.
-  const bool greyMatches = !page.pageImage.present || (page.greyPlanes.nativeWidth == page.pageImage.nativeWidth &&
-                                                       page.greyPlanes.nativeHeight == page.pageImage.nativeHeight &&
-                                                       page.greyPlanes.rowBytes == page.pageImage.rowBytes);
+  // A level with no 1bpp page image is never grey either: it could never show the
+  // strip, and every toggle would redraw the same 2.6 s grey frame (review,
+  // 2026-12-01). Every level the phone or walletgen builds carries one.
+  const bool greyMatches = page.pageImage.present && (page.greyPlanes.nativeWidth == page.pageImage.nativeWidth &&
+                                                      page.greyPlanes.nativeHeight == page.pageImage.nativeHeight &&
+                                                      page.greyPlanes.rowBytes == page.pageImage.rowBytes);
   if (greyWanted && page.greyPlanes.present && !greyMatches) {
     LOG_INF(kLogTag, "%s grey is %ux%u, the page image %ux%u: drawn in 1bpp so it pans", wallet::levelName(level_),
             static_cast<unsigned>(page.greyPlanes.nativeWidth), static_cast<unsigned>(page.greyPlanes.nativeHeight),
@@ -563,13 +569,18 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   if (greyWanted && page.greyPlanes.present && greyMatches && !overlayFirst) {
     bool fatal = false;
     if (showGreyPage(page, fatal)) {
-      // Grey never carries the overlay (header), so none is on the panel now.
+      // Grey never carries the overlay (header), so none is on the panel now, and
+      // its boxes must not stay live as invisible buttons (review, 2026-12-01).
+      GUI.forgetHintTargets();
       overlayOnPanel_ = false;
       return true;
     }
+    // greyMatches guarantees a 1bpp page image, so a grey file that is missing or
+    // bad still has the same page to show: draw that rather than replace a good
+    // page with a failure screen (review, 2026-12-01). Logged, not silent.
     if (fatal) {
-      drawFailure(HalDisplay::HALF_REFRESH);
-      return false;
+      LOG_ERR(kLogTag, "grey asset failed (error %u); drawing the 1bpp page", static_cast<unsigned>(error_));
+      error_ = wallet::Error::None;
     }
     // A capability answer: this panel cannot nudge, or there was no heap for the
     // 8 KB band. The 1bpp page below is the same document.
@@ -769,10 +780,13 @@ void WalletViewActivity::drawOverlay() {
   }
   // A long title is cut with "..." rather than run under the edge: the band is one
   // line on a 480 px panel.
-  const int maxW = pageWidth - metrics.contentSidePadding * 2;
+  const int maxW = pageWidth - metrics.contentSidePadding * 2 - (showMap ? kMapH * 2 + metrics.contentSidePadding : 0);
   size_t len = strlen(line);
   while (len > 4 && renderer.getTextWidth(UI_10_FONT_ID, line, EpdFontFamily::BOLD) > maxW) {
     len -= 1;
+    // Never cut a UTF-8 sequence: back up over continuation bytes so the "..."
+    // replaces whole characters (a Slovak title is mostly two-byte letters).
+    while (len > 4 && (static_cast<unsigned char>(line[len - 3]) & 0xC0) == 0x80) --len;
     line[len - 3] = '.';
     line[len - 2] = '.';
     line[len - 1] = '.';
@@ -833,8 +847,15 @@ void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {
            static_cast<int>(pageCount_ > 0 ? pageCount_ : 1));
   renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, where, true);
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_WALLET_LEVEL), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  // Up and Down are the side pair, not boxes three and four: those are LEFT and
+  // RIGHT, and on a touch board a box labelled "Up" that pans left is a lie
+  // (review, 2026-12-01). OK names where it goes, as on the page itself.
+  const int pages = pageCount_ > 0 ? pageCount_ : 1;
+  const auto labels = mappedInput.mapLabels(
+      tr(STR_BACK), nextShownLevel() == wallet::Level::Fit ? tr(STR_WALLET_LEVEL_FIT) : tr(STR_WALLET_ZOOM_IN), "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  GUI.drawSideButtonHints(renderer, pages > 1 && pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
+                          pages > 1 && pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
   renderer.displayBuffer(mode);
   // A full HALF frame is also the cadence that clears grey residue, which is why
   // every failure screen here is HALF and why this is the right place to forget the

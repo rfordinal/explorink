@@ -31,8 +31,18 @@ inline bool wasTapped(const MappedInputManager& input, const GfxRenderer& render
   float ny = 0.0f;
   if (!gpio.wasTouchTap(nx, ny)) return false;
   renderer.tapToLogical(nx, ny, x, y);
-  if (inRect(x, y, GUI.buttonHintsRect(renderer))) return false;
-  if (inRect(x, y, GUI.sideButtonHintsRect(renderer))) return false;
+  // Only a box that is a button right now: a band with no labelled box in it (the
+  // wallet viewer with its strip hidden) is page, and refusing the whole band left
+  // dead strips in the page's tap zones (review, 2026-12-01).
+  const int w = renderer.getScreenWidth();
+  const int h = renderer.getScreenHeight();
+  Rect box;
+  for (int i = 0; i < 4; ++i) {
+    if (GUI.frontHintBox(i, w, h, box) && inRect(x, y, box)) return false;
+  }
+  for (int i = 0; i < 2; ++i) {
+    if (GUI.sideHintBox(i, w, h, box) && inRect(x, y, box)) return false;
+  }
   return true;
 }
 

@@ -691,7 +691,6 @@ STR_SYNC_RECEIVE_NO_KEY: "Unavailable: no wallet key"
 STR_WALLET_MANIFEST_BROKEN_FILES: "%s -- %d files, %d codes"
 STR_WALLET_PAGES: "%d pages"
 STR_WALLET_PAGE_OF: "Page %d of %d"
-STR_WALLET_LEVEL: "Zoom"
 # The viewer's overlay (T-2122, T-2123). Every line under forty characters:
 # the X4 Pro's 480 px panel is the narrow one.
 STR_WALLET_LEVEL_FIT: "Fit"

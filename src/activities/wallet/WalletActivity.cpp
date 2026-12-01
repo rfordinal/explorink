@@ -163,6 +163,7 @@ void WalletActivity::loop() {
   int tapX = 0;
   int tapY = 0;
   if (contenttap::wasTapped(mappedInput, renderer, tapX, tapY)) {
+    wallet::Session::instance().touch();  // a raw tap is not a counted press
     int lx, ly, lw, lh;
     listRect(lx, ly, lw, lh);
     const int pitch = rowPitch();
@@ -505,7 +506,8 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
 
   const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
   // The phone rows are settings, not papers: a rule above the first one says so.
-  if (index == static_cast<int>(stored_) && stored_ > 0) {
+  // Not on the first visible row: there the gap above is the status line's.
+  if (index == static_cast<int>(stored_) && stored_ > 0 && index != firstVisibleRow()) {
     renderer.drawLine(lx, y - kRowGap / 2, lx + lw - 1, y - kRowGap / 2, true);
   }
   const bool highlighted = index == selected_;
