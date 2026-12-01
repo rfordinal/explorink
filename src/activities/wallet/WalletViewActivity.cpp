@@ -59,6 +59,7 @@ void WalletViewActivity::onEnter() {
   for (bool& g : greyFailed_) g = false;
   overlayWanted_ = true;
   overlayOnPanel_ = false;
+  failureOnPanel_ = false;
   // A switch flipped while the browse list was up has already been accounted for by
   // the frame below; without this the first loop() would repaint the same window a
   // second time, which is 1.7 s of HALF for nothing.

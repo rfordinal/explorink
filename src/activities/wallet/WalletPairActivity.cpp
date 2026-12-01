@@ -86,7 +86,8 @@ void WalletPairActivity::loop() {
     finish();
     return;
   }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+  // No link, no code: the box is blank, so the key does nothing rather than flash.
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && link_ != nullptr) {
     issue();
     renderScreen(HalDisplay::HALF_REFRESH);
     return;
