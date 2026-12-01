@@ -900,9 +900,23 @@ window (`WalletActivity`, `kMaxItems` rows, paged). A page lookup opens the root
 one list page and one chunk; the viewer keeps which chunk holds the open page,
 keyed on the root's header, so a tile step opens one chunk (`WalletStore.cpp`,
 `PageCache`). Files are read one after another and freed in between: the peak is
-one file plus the parser. **Not yet measured on hardware** -- step 6 of
-`docs/tasks/T-2124.md` in the parent repo logs heap with the viewer open during a
-sync.
+one file plus the parser.
+
+**Measured 2026-12-01** (`c7eb54f7`, phone S10, 50 documents each):
+
+| board | manifest on BLE | heap during the sync | host stack left after a root install |
+|---|---|---|---|
+| X3 (C3) | 19 s, 2 list pages, 8 chunks | min free 26,088 B, largest block never under 24 KB | 496 of 4,096 B |
+| X4 Pro (S3) | root over 10 files in under 1 s | not logged | 576 of 5,120 B |
+| T5 S3 Pro (board B) | 12 s, 2 list pages, 7 new chunks | not logged | (`57e8b02b`, before the log) |
+
+**The root's install runs on the NimBLE host task**, inside the write that
+delivers its last chunk: the tree walk, every file read and the sweep. That task
+overflowed on the X4 Pro before the id windows and the `Sha256` moved to the heap
+(parent repo `docs/crashes/2026-12-01-x4pro-root-install-crash/`). The margin left
+is the table's last column, logged on every install as
+`stack left after the install: N B`. It is thin; moving the install off the host
+task is the real fix and is open in T-2124.
 
 ### `index.bak` is the half-swap survivor, and nothing else
 
