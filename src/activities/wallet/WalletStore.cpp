@@ -88,7 +88,10 @@ bool feedSealedFile(const char* path, const ManifestKind kind, const char* idHex
   file.close();
   if (got != static_cast<int>(fileSize)) {
     LOG_ERR(kLogTag, "short read %d of %u from %s", got, static_cast<unsigned>(fileSize), path);
-    error = Error::ManifestAuth;
+    // ShortRead, not ManifestAuth: the card did not hand over the bytes, which
+    // says nothing about whether they are genuine. The sweep and the install
+    // treat an auth failure as "this file is bad" and act on it.
+    error = Error::ShortRead;
     return false;
   }
 
@@ -358,7 +361,7 @@ bool verifySealedFileAt(const char* path, const ManifestKind kind, const char* i
   return true;
 }
 
-bool forEachReachableAt(const char* rootFile, const RefSink visit, Error& error) {
+bool forEachReachableAt(const char* rootFile, const RefSink visit, Error& error, bool* rootFailed) {
   error = Error::None;
   auto parser = makeUniqueNoThrow<ManifestParser>();
   if (!parser) {
@@ -368,7 +371,7 @@ bool forEachReachableAt(const char* rootFile, const RefSink visit, Error& error)
   }
   CardSourceCtx ctx;
   ctx.root = rootFile;
-  return forEachReachable(cardSource(ctx), *parser, visit, error);
+  return forEachReachable(cardSource(ctx), *parser, visit, error, rootFailed);
 }
 
 void countCardAssets(uint16_t& assets, uint16_t& codes) {

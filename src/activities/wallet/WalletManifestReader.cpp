@@ -30,6 +30,8 @@ struct IdWindow {
   uint8_t count = 0;
   char last[kFileIdBufBytes] = {0};
   char ids[kIdWindow][kFileIdBufBytes] = {};
+  // What the naming file promised about each id (RefSink::fn's `count`).
+  uint32_t counts[kIdWindow] = {};
   // Passed through for forEachReachable(): called for an id on the one pass
   // whose window holds it. Adjacent repeats are reported once; an id a file names
   // twice apart is reported twice. Harmless for the one caller, the sweep, whose
@@ -37,7 +39,7 @@ struct IdWindow {
   RefSink visit;
 };
 
-void collect(void* ctx, const ManifestKind kind, const char* id) {
+void collect(void* ctx, const ManifestKind kind, const char* id, const uint32_t promised) {
   auto* w = static_cast<IdWindow*>(ctx);
   if (kind != w->kind) return;
   // Consecutive runs of one document, and of neighbouring documents, usually
@@ -48,7 +50,8 @@ void collect(void* ctx, const ManifestKind kind, const char* id) {
   std::memcpy(w->last, id, sizeof(w->last));
   const uint32_t ordinal = w->seen++;
   if (ordinal < w->skip || w->count >= kIdWindow) return;
-  if (w->visit.fn != nullptr) w->visit.fn(w->visit.ctx, kind, id);
+  if (w->visit.fn != nullptr) w->visit.fn(w->visit.ctx, kind, id, promised);
+  w->counts[w->count] = promised;
   std::memcpy(w->ids[w->count++], id, kFileIdBufBytes);
 }
 
@@ -110,7 +113,8 @@ std::unique_ptr<IdWindow> newWindow(const ManifestKind kind, Error& error) {
 }
 
 template <typename OnList>
-bool walkLists(const ManifestSource& source, ManifestParser& parser, RefSink visit, OnList onList, Error& error) {
+bool walkLists(const ManifestSource& source, ManifestParser& parser, RefSink visit, OnList onList, Error& error,
+               bool* rootFailed = nullptr) {
   std::unique_ptr<IdWindow> window = newWindow(ManifestKind::List, error);
   if (!window) return false;
   IdWindow& lists = *window;
@@ -120,10 +124,15 @@ bool walkLists(const ManifestSource& source, ManifestParser& parser, RefSink vis
     lists.count = 0;
     lists.last[0] = '\0';
     parser.beginRoot(0, 0, RefSink{&lists, collect});
-    if (!feedChecked(source, ManifestKind::Root, nullptr, parser, error)) return false;
-    if (!checkRoot(parser, error)) return false;
+    if (!feedChecked(source, ManifestKind::Root, nullptr, parser, error) || !checkRoot(parser, error)) {
+      // Said apart from a failure further down the tree: the sweep may forget a
+      // backup only when the backup's own root fails, never because one of its
+      // files did (WalletManifestInstall.cpp, sweep()).
+      if (rootFailed != nullptr) *rootFailed = true;
+      return false;
+    }
     for (uint8_t i = 0; i < lists.count; ++i) {
-      if (!onList(lists.ids[i])) return false;
+      if (!onList(lists.ids[i], lists.counts[i])) return false;
     }
     if (lists.skip + lists.count >= lists.seen) return true;
     lists.skip += lists.count;
@@ -272,7 +281,7 @@ bool verifyTree(const ManifestSource& source, ManifestParser& parser, char missi
   missingId[0] = '\0';
   return walkLists(
       source, parser, RefSink{},
-      [&](const char* listId) {
+      [&](const char* listId, const uint32_t promisedItems) {
         // The list page itself, and its chunks, window by window.
         std::unique_ptr<IdWindow> window = newWindow(ManifestKind::Chunk, error);
         if (!window) return false;
@@ -287,11 +296,27 @@ bool verifyTree(const ManifestSource& source, ManifestParser& parser, char missi
             std::memcpy(missingId, listId, kFileIdBufBytes);
             return false;
           }
+          // Held to the root's promise the way the browse path is (listItems()):
+          // a list page that opens but disagrees with the root, or names an item
+          // that can never open, would install and then make the whole wallet
+          // unreadable. No id: the file is the sender's bytes, and sending it
+          // again changes nothing (T-2124 firmware review, MAJOR 2).
+          if (parser.itemsSeen() != promisedItems || parser.invalidItemIds() != 0) {
+            missingId[0] = '\0';
+            error = Error::ManifestUnreadable;
+            return false;
+          }
           for (uint8_t i = 0; i < chunks.count; ++i) {
             // Opened and parsed whole; the item it is asked for is none of them.
             parser.beginChunkPage("", 0, Level::Fit, 0, 0);
             if (!feedChecked(source, ManifestKind::Chunk, chunks.ids[i], parser, error)) {
               std::memcpy(missingId, chunks.ids[i], kFileIdBufBytes);
+              return false;
+            }
+            // A run promised pages; a chunk with none cannot hold them.
+            if (chunks.counts[i] > 0 && parser.pageRecordsSeen() == 0) {
+              missingId[0] = '\0';
+              error = Error::ManifestUnreadable;
               return false;
             }
           }
@@ -302,16 +327,18 @@ bool verifyTree(const ManifestSource& source, ManifestParser& parser, char missi
       error);
 }
 
-bool forEachReachable(const ManifestSource& source, ManifestParser& parser, const RefSink visit, Error& error) {
+bool forEachReachable(const ManifestSource& source, ManifestParser& parser, const RefSink visit, Error& error,
+                      bool* rootFailed) {
+  if (rootFailed != nullptr) *rootFailed = false;
   return walkLists(
       source, parser, visit,
-      [&](const char* listId) {
+      [&](const char* listId, uint32_t) {
         // Chunk ids are reported straight from the list page's feed: `visit`
         // does no I/O, so nothing nests.
         parser.beginEntryForPage(0xFFFF, 0, visit);
         return feedChecked(source, ManifestKind::List, listId, parser, error);
       },
-      error);
+      error, rootFailed);
 }
 
 }  // namespace wallet

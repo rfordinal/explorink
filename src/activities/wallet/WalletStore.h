@@ -68,7 +68,7 @@ bool verifySealedFileAt(const char* path, ManifestKind kind, const char* idHex, 
 // Calls `visit` for every list page and chunk the root at `rootFile` reaches.
 // False on any failure, with `error` saying which -- the sweep runs only on a
 // complete picture (docs/tasks/T-2124.md, "Install and sweep").
-bool forEachReachableAt(const char* rootFile, RefSink visit, Error& error);
+bool forEachReachableAt(const char* rootFile, RefSink visit, Error& error, bool* rootFailed = nullptr);
 
 // Walks /explorink/wallet's shard directories and counts the assets whose 32-byte
 // header parses, plus how many of those are machine codes. No key needed and no

@@ -118,9 +118,12 @@ struct EntryLookup {
 
 // Every list page or chunk id a file names, in order, for the install's "does
 // the card hold everything this root reaches" walk and the sweep's keep set.
+// `count` is what the naming file promises about it: the item count of a list
+// page (from the root's pair), the page count of a run (from the list entry), so
+// the install can hold each file to its promise the way the browse path does.
 struct RefSink {
   void* ctx = nullptr;
-  void (*fn)(void* ctx, ManifestKind kind, const char* id) = nullptr;
+  void (*fn)(void* ctx, ManifestKind kind, const char* id, uint32_t count) = nullptr;
 };
 
 class ManifestParser {
@@ -160,6 +163,10 @@ class ManifestParser {
   // Chunk modes: the item's page records seen in this chunk, so a reader can
   // tell "the chunk does not hold the page the list promised" from a miss.
   bool pageRecordFound() const { return pageRecordFound_; }
+  // List modes: entries whose `id` is not a 16-hex asset id. Such an entry can be
+  // listed but never opened (WalletManifestReader.cpp, findEntryForPage), so the
+  // install refuses a list page that has one.
+  uint32_t invalidItemIds() const { return invalidItemIds_; }
   // Chunk modes: every page record in the file, wanted or not. The receiver's
   // inspection refuses a chunk with none, so a list page or a root sent under an
   // `m/` name is not sealed as a chunk (T-2124 test port review).
@@ -284,6 +291,7 @@ class ManifestParser {
   CodeEntry code_;
   bool pageRecordFound_ = false;
   uint32_t pageRecordsSeen_ = 0;
+  uint32_t invalidItemIds_ = 0;
   // The page record being read
   char recordItem[kAssetIdBufBytes] = {0};
   bool recordItemKnown = false;

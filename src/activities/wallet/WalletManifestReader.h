@@ -70,6 +70,9 @@ bool verifyTree(const ManifestSource& source, ManifestParser& parser, char missi
 // Calls `visit` once per list page and chunk id the root reaches (a chunk named
 // by several runs is visited once per run). False on any failure: the sweep
 // must never run on a partial picture (T-2124, "Install and sweep").
-bool forEachReachable(const ManifestSource& source, ManifestParser& parser, RefSink visit, Error& error);
+// `rootFailed`, when set, says the failure was the root itself (absent, failed
+// its tag, wrong version), as opposed to a file further down the tree.
+bool forEachReachable(const ManifestSource& source, ManifestParser& parser, RefSink visit, Error& error,
+                      bool* rootFailed = nullptr);
 
 }  // namespace wallet

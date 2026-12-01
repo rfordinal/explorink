@@ -54,8 +54,14 @@ ManifestInstallStatus installPart(const ManifestKind kind, const char* idHex, co
   // these very bytes, so there is nothing to write. A name that does not open
   // is replaced, never trusted -- "skip if present" alone would keep a bad
   // chunk bad for ever (T-2124 review, B2).
-  if (Storage.exists(finalPath) && verifySealedFileAt(finalPath, kind, idHex, error)) {
-    return ManifestInstallStatus::Ok;
+  if (Storage.exists(finalPath)) {
+    if (verifySealedFileAt(finalPath, kind, idHex, error)) return ManifestInstallStatus::Ok;
+    // Replaced only when the file itself is bad. A check that failed for this
+    // board's sake -- no heap under BLE, the wallet locked -- says nothing about
+    // the file, and replacing it means a remove before a rename: a power cut
+    // between them leaves the live root reaching nothing (T-2124 firmware
+    // review, MINOR 3).
+    if (error != Error::ManifestAuth && error != Error::ManifestUnreadable) return statusFor(error);
   }
   Storage.mkdir(kind == ManifestKind::List ? kWalletListDir : kWalletChunkDir);
   char partPath[72];
@@ -94,7 +100,7 @@ struct SweepSet {
   size_t count = 0;
 };
 
-void markReachable(void* ctx, const ManifestKind kind, const char* idHex) {
+void markReachable(void* ctx, const ManifestKind kind, const char* idHex, uint32_t) {
   auto* set = static_cast<SweepSet*>(ctx);
   uint8_t raw[kManifestFileIdLen];
   if (!parseManifestFileId(idHex, raw)) return;
@@ -188,13 +194,19 @@ void sweep() {
   // The backup too, so it stays whole for the half-swap it exists for. A backup
   // that fails its tag protects nothing and may drop out; any other failure is
   // not knowledge of what it reaches, so the sweep stops.
+  bool bakRootFailed = false;
   if (Storage.exists(kWalletIndexBakPath) &&
-      !forEachReachableAt(kWalletIndexBakPath, RefSink{&set, markReachable}, error)) {
-    if (error != Error::ManifestAuth && error != Error::ManifestPartMissing) {
-      LOG_ERR(kLogTag, "sweep skipped: the backup list did not read (error %u)", static_cast<unsigned>(error));
+      !forEachReachableAt(kWalletIndexBakPath, RefSink{&set, markReachable}, error, &bakRootFailed)) {
+    // Only a backup whose own root fails its tag protects nothing and may drop
+    // out. A file further down its tree that fails, or a read that fails, is
+    // not knowledge of what it reaches: the sweep stops and deletes nothing, so
+    // a later half-swap still falls back to a whole list (T-2124 firmware review,
+    // MINOR 4).
+    if (!(bakRootFailed && error == Error::ManifestAuth)) {
+      LOG_ERR(kLogTag, "sweep skipped: the backup list did not read whole (error %u)", static_cast<unsigned>(error));
       return;
     }
-    LOG_ERR(kLogTag, "index.bak is unreadable (error %u); its files are not kept", static_cast<unsigned>(error));
+    LOG_ERR(kLogTag, "index.bak fails its tag; its files are not kept");
   }
 
   unsigned removed = 0;
@@ -223,8 +235,17 @@ ManifestInstallStatus installRoot(const uint8_t* sealed, const size_t len, char 
   Error error = Error::None;
   if (!verifyTreeAt(kIndexPartPath, missingId, error)) {
     Storage.remove(kIndexPartPath);
-    if (error == Error::ManifestPartMissing && missingId[0] != '\0') {
-      LOG_ERR(kLogTag, "the new list reaches %s, which is not on the card -- keeping the old list", missingId);
+    // Absent or unreadable alike: the phone resends that file either way, and
+    // installPart() replaces a same-name file that does not verify. Without this
+    // a chunk that rotted on the card answered `manifest unreadable` for ever and
+    // the phone, which believes it delivered it, never sent it again (T-2124
+    // firmware review, MAJOR 1). A board-side failure -- locked, no heap -- keeps
+    // its own answer.
+    const bool fileAtFault = error == Error::ManifestPartMissing || error == Error::ManifestAuth ||
+                             error == Error::ManifestUnreadable || error == Error::ShortRead;
+    if (fileAtFault && missingId[0] != '\0') {
+      LOG_ERR(kLogTag, "the new list reaches %s, which the card does not hold readable -- keeping the old list",
+              missingId);
       return ManifestInstallStatus::Missing;
     }
     LOG_ERR(kLogTag, "the new list did not open (error %u) -- keeping the old list", static_cast<unsigned>(error));

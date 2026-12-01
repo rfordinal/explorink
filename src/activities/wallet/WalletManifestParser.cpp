@@ -89,6 +89,7 @@ void ManifestParser::reset(const Mode m) {
   code_ = CodeEntry{};
   pageRecordFound_ = false;
   pageRecordsSeen_ = 0;
+  invalidItemIds_ = 0;
   recordItem[0] = '\0';
   recordItemKnown = false;
   recordPage = -1;
@@ -330,7 +331,7 @@ void ManifestParser::commitPair() {
   const uint32_t start = root_.totalItems;
   const uint32_t n = tupleNum[0];
   root_.totalItems += n;
-  if (sink_.fn != nullptr) sink_.fn(sink_.ctx, ManifestKind::List, tupleId);
+  if (sink_.fn != nullptr) sink_.fn(sink_.ctx, ManifestKind::List, tupleId, n);
   // Overlaps [wantFirst, wantFirst + wantCount)?
   if (wantCount == 0 || n == 0) return;
   if (start + n <= wantFirst || start >= wantFirst + wantCount) return;
@@ -348,7 +349,7 @@ void ManifestParser::commitRun() {
     overflowed = true;
     return;
   }
-  if (sink_.fn != nullptr) sink_.fn(sink_.ctx, ManifestKind::Chunk, tupleId);
+  if (sink_.fn != nullptr) sink_.fn(sink_.ctx, ManifestKind::Chunk, tupleId, tupleNum[1]);
   if (itemIndex != static_cast<int>(wantLocal)) return;
   const uint32_t first = tupleNum[0];
   const uint32_t pages = tupleNum[1];
@@ -371,6 +372,7 @@ void ManifestParser::commitRun() {
 
 void ManifestParser::commitItem() {
   ++seen;
+  if (!isValidAssetId(itemId)) ++invalidItemIds_;
   const uint16_t local = static_cast<uint16_t>(itemIndex);
   if (mode == Mode::ListItems) {
     if (out != nullptr && local >= lo && local < hi) {

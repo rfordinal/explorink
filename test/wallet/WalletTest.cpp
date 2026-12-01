@@ -478,7 +478,7 @@ struct Visits {
   std::map<std::string, int> chunks;
 };
 
-void countVisit(void* ctx, const ManifestKind kind, const char* id) {
+void countVisit(void* ctx, const ManifestKind kind, const char* id, uint32_t) {
   auto* v = static_cast<Visits*>(ctx);
   ++(kind == ManifestKind::List ? v->lists : v->chunks)[id];
 }
@@ -3508,4 +3508,74 @@ TEST(WalletManifestV3, PageRecordsAreCountedOnlyInAChunk) {
   parser.beginChunkPage("", 0, wallet::Level::Fit, 0, 0);
   parser.feed(root, std::strlen(root));
   EXPECT_EQ(parser.pageRecordsSeen(), 0u);
+}
+
+namespace {
+// Rewrites the root of a split tree with `edit` applied to its JSON text.
+void rewriteRoot(host::V3Tree& tree, const std::string& from, const std::string& to) {
+  std::string& root = tree.files["root"];
+  const size_t at = root.find(from);
+  ASSERT_NE(at, std::string::npos) << root;
+  root.replace(at, from.size(), to);
+}
+const char* kTwoDocs = R"({"formatVersion":1,"walletVersion":4,"items":[)"
+                       R"({"id":"0000000000000001","title":"A","pages":[{"id":"p001","levels":{}}]},)"
+                       R"({"id":"0000000000000002","title":"B","pages":[{"id":"p001","levels":{}}]}]})";
+}  // namespace
+
+// The install must hold a list page to the root's promise the way the browse path
+// does (listItems()). A root that promises 3 items on a page holding 2 used to
+// install and then make the whole wallet read "bad manifest" (T-2124 firmware
+// review, MAJOR 2). No id comes back: resending the same bytes changes nothing.
+TEST(WalletManifestV3, VerifyTreeRefusesAListPageThatBreaksTheRootsCount) {
+  host::V3Tree tree = host::splitLegacy(kTwoDocs);
+  ASSERT_TRUE(tree.ok);
+  rewriteRoot(tree, "\"," + std::string("2]"), "\",3]");
+  ManifestParser parser;
+  char missing[kFileIdBufBytes] = {0};
+  Error error = Error::None;
+  EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+  EXPECT_EQ(error, Error::ManifestUnreadable);
+  EXPECT_EQ(missing[0], '\0');
+}
+
+TEST(WalletManifestV3, VerifyTreeRefusesAnItemWhoseIdCanNeverOpen) {
+  host::V3Tree tree = host::splitLegacy(
+      R"({"formatVersion":1,"items":[{"id":"not-an-id","title":"A","pages":[{"id":"p001","levels":{}}]}]})");
+  ASSERT_TRUE(tree.ok);
+  ManifestParser parser;
+  char missing[kFileIdBufBytes] = {0};
+  Error error = Error::None;
+  EXPECT_FALSE(verifyTree(host::memorySource(tree), parser, missing, error));
+  EXPECT_EQ(error, Error::ManifestUnreadable);
+}
+
+TEST(WalletManifestV3, VerifyTreeAcceptsAWellFormedTree) {
+  host::V3Tree tree = host::splitLegacy(kTwoDocs);
+  ManifestParser parser;
+  char missing[kFileIdBufBytes] = {0};
+  Error error = Error::None;
+  EXPECT_TRUE(verifyTree(host::memorySource(tree), parser, missing, error));
+}
+
+// The sweep may forget a backup only when the backup's own root fails, never
+// because a file further down its tree did (T-2124 firmware review, MINOR 4).
+TEST(WalletManifestV3, ForEachReachableSaysWhetherTheRootItselfFailed) {
+  host::V3Tree tree = host::splitLegacy(kTwoDocs);
+  ManifestParser parser;
+  Error error = Error::None;
+  bool rootFailed = true;
+  ASSERT_TRUE(forEachReachable(host::memorySource(tree), parser, RefSink{}, error, &rootFailed));
+  EXPECT_FALSE(rootFailed);
+
+  host::V3Tree noChunk = tree;
+  for (const std::string& c : noChunk.chunks) noChunk.files.erase("m/" + c);
+  for (const std::string& l : noChunk.lists) noChunk.files.erase("l/" + l);
+  EXPECT_FALSE(forEachReachable(host::memorySource(noChunk), parser, RefSink{}, error, &rootFailed));
+  EXPECT_FALSE(rootFailed) << "a missing list page is not the root failing";
+
+  host::V3Tree noRoot = tree;
+  noRoot.files.erase("root");
+  EXPECT_FALSE(forEachReachable(host::memorySource(noRoot), parser, RefSink{}, error, &rootFailed));
+  EXPECT_TRUE(rootFailed);
 }
