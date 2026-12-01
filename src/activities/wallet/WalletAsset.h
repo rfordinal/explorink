@@ -262,6 +262,48 @@ constexpr uint8_t greyValueFromPlaneBits(const bool baseBit, const bool lsbBit, 
 constexpr uint32_t greyRowBytes2bpp(const uint32_t width) { return (width + 3u) / 4u; }
 constexpr uint32_t greyPlaneRowBytes(const uint32_t width) { return (width + 7u) / 8u; }
 
+// --- A plane out of a 2bpp row (assetType 6, T-196) ------------------------
+//
+// The whole-page 2bpp grey is windowed like the 1bpp page image, and the panel
+// still wants three 1bpp planes per screen. One 2bpp byte holds four pixels, MSB
+// first (pixel x in bits 6 - 2*(x & 3), walletgen.pack2bpp), so it yields four
+// plane bits; two source bytes make one plane byte. The nibble table is computed
+// at compile time from greyPlaneBit(), so the encoding is written once, here and
+// in GrayShade.h, never a third time.
+constexpr uint8_t greyNibbleFor(const uint8_t src, const GreyPlane plane) {
+  uint8_t out = 0;
+  for (int i = 0; i < 4; ++i) {
+    const uint8_t value = static_cast<uint8_t>((src >> (6 - 2 * i)) & 0x3);
+    out = static_cast<uint8_t>((out << 1) | (greyPlaneBit(greyShadeFromValue(value), plane) ? 1 : 0));
+  }
+  return out;
+}
+
+struct GreyNibbleTable {
+  uint8_t v[kGreyPlaneCount][256];
+};
+
+constexpr GreyNibbleTable makeGreyNibbleTable() {
+  GreyNibbleTable t{};
+  for (uint8_t p = 0; p < kGreyPlaneCount; ++p) {
+    for (int b = 0; b < 256; ++b) t.v[p][b] = greyNibbleFor(static_cast<uint8_t>(b), static_cast<GreyPlane>(p));
+  }
+  return t;
+}
+
+// 768 bytes in flash: a whole screen is 48,000 plane bytes per plane, and a
+// per-pixel switch would cost a branch per bit on the pan path (docs/wallet-viewer.md).
+inline constexpr GreyNibbleTable kGreyNibbles = makeGreyNibbleTable();
+
+// `planeBytes` plane bytes from 2 * planeBytes source bytes.
+inline void greyImageRowToPlane(const uint8_t* src2bpp, uint8_t* dst, const uint32_t planeBytes,
+                                const GreyPlane plane) {
+  const uint8_t* lut = kGreyNibbles.v[static_cast<uint8_t>(plane)];
+  for (uint32_t i = 0; i < planeBytes; ++i) {
+    dst[i] = static_cast<uint8_t>((lut[src2bpp[2 * i]] << 4) | lut[src2bpp[2 * i + 1]]);
+  }
+}
+
 inline uint16_t readLe16(const uint8_t* p) {
   return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
 }

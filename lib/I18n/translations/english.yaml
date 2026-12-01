@@ -699,6 +699,8 @@ STR_WALLET_HIDE: "Hide"
 STR_WALLET_VIEW_PAGE: "%s - page %d/%d"
 STR_WALLET_VIEW_ZOOM: "Zoom %d/%d"
 STR_WALLET_VIEW_ZOOM_PAGE: "Zoom %d/%d - page %d/%d"
+# Appended to the zoom line when the 2bpp grey of that level is still on the phone.
+STR_WALLET_GREY_ON_PHONE: "grey on phone"
 # A camera-named photo ("20261129_225222") shown as a date. Numbers, not month
 # names, so no table needs translating (WalletTitle.h).
 STR_WALLET_PHOTO_TITLE: "Photo %04d-%02d-%02d %02d:%02d"

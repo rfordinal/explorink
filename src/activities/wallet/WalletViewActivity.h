@@ -123,7 +123,8 @@ class WalletViewActivity final : public Activity {
   // The grey frame for the page on screen. `fatal` comes back true when the grey
   // asset itself is wrong, i.e. the caller must show a failure screen rather than
   // quietly drawing the 1bpp version of the same page.
-  bool showGreyPage(const wallet::PageLookup& page, bool& fatal);
+  bool showGreyPage(const wallet::PageLookup& page, const wallet::PageImageSpec& src, wallet::GreyForm form,
+                    bool& fatal);
   // The 1bpp comparison point, measured on the same page in the same session:
   // one card read plus the refresh that follows it. Printed in the same
   // WALLETGREY line shape as the grey stages, so a host captures both.
@@ -201,6 +202,10 @@ class WalletViewActivity final : public Activity {
   // Levels whose grey asset failed on this page: shown in 1bpp from then on, so a
   // failure is paid once and not on every pan. Reset with levelMissing_.
   bool greyFailed_[wallet::kLevelCount] = {};
+  // Levels whose whole-page grey is listed but not on the card: the phone is still
+  // holding it (SyncClass.GREY_ZOOM). The strip names it. Reset with greyFailed_.
+  bool greyOnPhone_[wallet::kLevelCount] = {};
+  bool greyChecked_[wallet::kLevelCount] = {};
   // cycleLevel() is trying a level: a missing file then returns quietly instead of
   // drawing the failure screen, so the cycle can go on to the next level.
   bool probingLevel_ = false;

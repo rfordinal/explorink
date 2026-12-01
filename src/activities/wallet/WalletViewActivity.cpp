@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <HalGPIO.h>
+#include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
 
@@ -57,6 +58,8 @@ void WalletViewActivity::onEnter() {
   confirmDownMs_ = 0;
   for (bool& m : levelMissing_) m = false;
   for (bool& g : greyFailed_) g = false;
+  for (bool& g : greyOnPhone_) g = false;
+  for (bool& g : greyChecked_) g = false;
   overlayWanted_ = true;
   overlayOnPanel_ = false;
   failureOnPanel_ = false;
@@ -415,12 +418,15 @@ bool WalletViewActivity::stepPage(const int delta) {
   // Another page may hold levels this one did not.
   for (bool& m : levelMissing_) m = false;
   for (bool& g : greyFailed_) g = false;
+  for (bool& g : greyOnPhone_) g = false;
+  for (bool& g : greyChecked_) g = false;
   return true;
 }
 
-bool WalletViewActivity::showGreyPage(const wallet::PageLookup& page, bool& fatal) {
+bool WalletViewActivity::showGreyPage(const wallet::PageLookup& page, const wallet::PageImageSpec& src,
+                                      const wallet::GreyForm form, bool& fatal) {
   fatal = false;
-  const wallet::GreyOutcome opened = greyPage_.open(page.greyPlanes, renderer);
+  const wallet::GreyOutcome opened = greyPage_.open(src, renderer, form);
   if (opened != wallet::GreyOutcome::Ok) {
     LOG_ERR(kLogTag, "grey page not opened: %s", wallet::greyOutcomeName(opened));
     // A capability answer is not the card's fault, so the caller draws the 1bpp
@@ -430,16 +436,11 @@ bool WalletViewActivity::showGreyPage(const wallet::PageLookup& page, bool& fata
     error_ = wallet::greyOutcomeToError(opened);
     return false;
   }
-  if (page.pageImage.present && (page.greyPlanes.nativeWidth != page.pageImage.nativeWidth ||
-                                 page.greyPlanes.nativeHeight != page.pageImage.nativeHeight ||
-                                 page.greyPlanes.rowBytes != page.pageImage.rowBytes)) {
-    // Not refused: each asset is checked against its own manifest entry and both
-    // are internally consistent. But the A/B is then not the same window of the
-    // same page, which is the one thing this phase exists to compare.
-    LOG_ERR(kLogTag, "grey %ux%u/%u B row and 1bpp %ux%u/%u B row disagree: the A/B is not the same window",
-            static_cast<unsigned>(page.greyPlanes.nativeWidth), static_cast<unsigned>(page.greyPlanes.nativeHeight),
-            static_cast<unsigned>(page.greyPlanes.rowBytes), static_cast<unsigned>(page.pageImage.nativeWidth),
-            static_cast<unsigned>(page.pageImage.nativeHeight), static_cast<unsigned>(page.pageImage.rowBytes));
+  // The caller picked a source whose extent is the page image's; the plane stride
+  // must agree as well, or the window limits would not be the 1bpp page's.
+  if (page.pageImage.present && greyPage_.spec().rowBytes != page.pageImage.rowBytes) {
+    LOG_ERR(kLogTag, "grey plane row %u B and 1bpp row %u B disagree: not the same window",
+            static_cast<unsigned>(greyPage_.spec().rowBytes), static_cast<unsigned>(page.pageImage.rowBytes));
   }
 
   usingPageImage_ = true;
@@ -566,18 +567,43 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   // A level with no 1bpp page image is never grey either: it could never show the
   // strip, and every toggle would redraw the same 2.6 s grey frame (review,
   // 2026-12-01). Every level the phone or walletgen builds carries one.
-  const bool greyMatches = page.pageImage.present && (page.greyPlanes.nativeWidth == page.pageImage.nativeWidth &&
-                                                      page.greyPlanes.nativeHeight == page.pageImage.nativeHeight &&
-                                                      page.greyPlanes.rowBytes == page.pageImage.rowBytes);
-  if (greyWanted && page.greyPlanes.present && !greyMatches) {
-    LOG_INF(kLogTag, "%s grey is %ux%u, the page image %ux%u: drawn in 1bpp so it pans", wallet::levelName(level_),
-            static_cast<unsigned>(page.greyPlanes.nativeWidth), static_cast<unsigned>(page.greyPlanes.nativeHeight),
+  // Which grey, if any (T-196). The plane set (assetType 7) when it is the same
+  // picture as the page image -- FIT, in practice -- because it streams with no
+  // unpack. Otherwise the whole-page 2bpp (assetType 6), which windows and pans
+  // like the 1bpp page image. Otherwise none: the level is drawn in 1bpp, which
+  // pans. Never the plane set at DETAIL or 1:1: it is one screen, its travel
+  // limits were zero and no arrow could move (board A, 2026-11-30). And never
+  // grey on a level with no 1bpp page image: it could not show the strip.
+  const bool planesMatch = page.pageImage.present && page.greyPlanes.present &&
+                           page.greyPlanes.nativeWidth == page.pageImage.nativeWidth &&
+                           page.greyPlanes.nativeHeight == page.pageImage.nativeHeight &&
+                           page.greyPlanes.rowBytes == page.pageImage.rowBytes;
+  const bool imageMatches = page.pageImage.present && page.greyImage.present &&
+                            page.greyImage.nativeWidth == page.pageImage.nativeWidth &&
+                            page.greyImage.nativeHeight == page.pageImage.nativeHeight;
+  // A whole-page grey the phone has not sent yet is known before the strip goes
+  // up, not after Hide: otherwise the rider would see dither with no strip to say
+  // why. One Storage.exists() per page and level, remembered.
+  const uint8_t li = static_cast<uint8_t>(level_);
+  if (greyWanted && !planesMatch && imageMatches && !greyChecked_[li]) {
+    greyChecked_[li] = true;
+    char path[wallet::kAssetPathBufBytes];
+    if (wallet::buildAssetPath(page.greyImage.assetId, path, sizeof(path)) && !Storage.exists(path)) {
+      greyOnPhone_[li] = true;
+      LOG_INF(kLogTag, "%s grey %s is not on the card yet: drawn in 1bpp", wallet::levelName(level_),
+              page.greyImage.assetId);
+    }
+  }
+  const wallet::PageImageSpec* greySrc =
+      planesMatch ? &page.greyPlanes : (imageMatches && !greyOnPhone_[li] ? &page.greyImage : nullptr);
+  const wallet::GreyForm greyForm = planesMatch ? wallet::GreyForm::Planes : wallet::GreyForm::Image;
+  if (greyWanted && greySrc == nullptr && (page.greyPlanes.present || page.greyImage.present)) {
+    LOG_INF(kLogTag, "%s has no grey that covers its %ux%u page image: drawn in 1bpp", wallet::levelName(level_),
             static_cast<unsigned>(page.pageImage.nativeWidth), static_cast<unsigned>(page.pageImage.nativeHeight));
   }
-  if (greyWanted && page.greyPlanes.present && greyMatches && !overlayFirst &&
-      !greyFailed_[static_cast<uint8_t>(level_)]) {
+  if (greyWanted && greySrc != nullptr && !overlayFirst && !greyFailed_[static_cast<uint8_t>(level_)]) {
     bool fatal = false;
-    if (showGreyPage(page, fatal)) {
+    if (showGreyPage(page, *greySrc, greyForm, fatal)) {
       // Grey never carries the overlay (header), so none is on the panel now, and
       // its boxes must not stay live as invisible buttons (review, 2026-12-01).
       GUI.forgetHintTargets();
@@ -590,6 +616,12 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
     // page with a failure screen (review, 2026-12-01). Logged, not silent.
     if (fatal) {
       LOG_ERR(kLogTag, "grey asset failed (error %u); drawing the 1bpp page", static_cast<unsigned>(error_));
+      // A whole-page grey that is not on the card is the phone holding it back
+      // until the rider asks for full quality (SyncClass.GREY_ZOOM). Said on the
+      // strip, so a photo never turns into dither silently.
+      if (greyForm == wallet::GreyForm::Image && error_ == wallet::Error::NoAsset) {
+        greyOnPhone_[static_cast<uint8_t>(level_)] = true;
+      }
       error_ = wallet::Error::None;
       // Not again on this page and level: a plane-stage failure costs a HALF
       // base flash each time, and every pan or hide would pay it (review round 2).
@@ -755,6 +787,12 @@ void WalletViewActivity::drawOverlay() {
     snprintf(line, sizeof(line), tr(STR_WALLET_VIEW_ZOOM_PAGE), levelNo, levels, pageIndex_ + 1, pages);
   } else {
     snprintf(line, sizeof(line), tr(STR_WALLET_VIEW_ZOOM), levelNo, levels);
+  }
+  // A zoomed photo drawn in 1bpp because its grey is still on the phone says so,
+  // on the same line: the rider sees dither and is told why (T-196).
+  if (level_ != wallet::Level::Fit && greyOnPhone_[static_cast<uint8_t>(level_)]) {
+    const size_t at = strlen(line);
+    snprintf(line + at, sizeof(line) - at, " - %s", tr(STR_WALLET_GREY_ON_PHONE));
   }
 
   // Zoomed into a page image: a small outline of the page with the visible window

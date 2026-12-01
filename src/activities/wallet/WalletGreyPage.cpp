@@ -56,13 +56,10 @@ Error greyOutcomeToError(const GreyOutcome outcome) {
   return Error::BadAsset;
 }
 
-GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& renderer) {
+GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, const GreyForm form) {
   if (!page.present || !isValidAssetId(page.assetId)) return GreyOutcome::BadAsset;
   // Already the right file: an A/B toggle or a pan must not pay for an open.
-  if (open_ && std::strcmp(spec_.assetId, page.assetId) == 0) {
-    spec_ = page;
-    return GreyOutcome::Ok;
-  }
+  if (open_ && form_ == form && std::strcmp(spec_.assetId, page.assetId) == 0) return GreyOutcome::Ok;
   close();
 
   char path[kAssetPathBufBytes];
@@ -85,7 +82,8 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
   // same rule as every other asset: grey is not a second crypto path, it is more
   // rows of the same one (docs/wallet-crypto.md).
   const bool haveKey = Session::instance().hasKey();
-  const AssetCheck check = checkGreyPlanes(raw, rawLen, page, live, header_, haveKey);
+  const AssetCheck check = form == GreyForm::Image ? checkGreyImage(raw, rawLen, page, live, header_, haveKey)
+                                                   : checkGreyPlanes(raw, rawLen, page, live, header_, haveKey);
   if (check != AssetCheck::Ok) {
     LOG_ERR(kLogTag, "grey asset %s refused: type %u depth %u %ux%u rawLen %lu vs manifest %ux%u/%u B row, rawLen %lu",
             path, static_cast<unsigned>(header_.assetType), static_cast<unsigned>(header_.bitDepth),
@@ -110,13 +108,27 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
     file_.close();
     return GreyOutcome::BadAsset;
   }
+  form_ = form;
+  srcRowBytes_ = page.rowBytes;
   spec_ = page;
+  if (form == GreyForm::Image) {
+    // The plane geometry the rest of this file and the viewer work in.
+    spec_.rowBytes = static_cast<uint16_t>(greyPlaneRowBytes(page.nativeWidth));
+    rawRows_ = static_cast<uint32_t>(kBandRows);
+    rawPlaneRowBytes_ = live.rowBytes;
+    raw_ = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(live.rowBytes) * 2u * rawRows_);
+    if (!raw_) {
+      LOG_ERR(kLogTag, "OOM: %u bytes for the 2bpp band", static_cast<unsigned>(live.rowBytes * 2u * rawRows_));
+      file_.close();
+      return GreyOutcome::NoScratch;
+    }
+  }
   open_ = true;
-  LOG_INF(kLogTag, "grey planes open: %s %ux%u, %u B/row, %lu B/plane, step %u,%u%s", page.assetId,
-          static_cast<unsigned>(page.nativeWidth), static_cast<unsigned>(page.nativeHeight),
-          static_cast<unsigned>(page.rowBytes), static_cast<unsigned long>(greyPlaneBytes(page)),
-          static_cast<unsigned>(page.windowStepX), static_cast<unsigned>(page.windowStepY),
-          encrypted_ ? ", encrypted" : "");
+  LOG_INF(kLogTag, "grey %s open: %s %ux%u, %u B/row, %lu B/plane, step %u,%u%s",
+          form == GreyForm::Image ? "page (2bpp)" : "planes", page.assetId, static_cast<unsigned>(page.nativeWidth),
+          static_cast<unsigned>(page.nativeHeight), static_cast<unsigned>(page.rowBytes),
+          static_cast<unsigned long>(greyPlaneBytes(page)), static_cast<unsigned>(page.windowStepX),
+          static_cast<unsigned>(page.windowStepY), encrypted_ ? ", encrypted" : "");
   return GreyOutcome::Ok;
 }
 
@@ -129,6 +141,11 @@ void GreyPageReader::close() {
   header_ = AssetHeader{};
   encrypted_ = false;
   secureWipe(iv_, sizeof(iv_));
+  raw_.reset();
+  rawRows_ = 0;
+  rawPlaneRowBytes_ = 0;
+  srcRowBytes_ = 0;
+  form_ = GreyForm::Planes;
 }
 
 void GreyPageReader::releaseReplaySource() {
@@ -163,6 +180,27 @@ GreyOutcome GreyPageReader::readPlaneRows(const GreyPlane plane, const uint32_t 
   // row's card read (WalletStore.h). A wallet locked between rows ends the page.
   if (encrypted_ && !Session::instance().hasKey()) return GreyOutcome::Locked;
   Error error = Error::None;
+  if (form_ == GreyForm::Image) {
+    // Two 2bpp bytes per plane byte: the window starts at 2 * xByte in the file's
+    // own stride and is 2 * destRowBytes wide. Read a band, unpack each row into
+    // the plane asked for, next band. The same rows are read once per plane --
+    // three passes a screen, the price WalletPipeline.kt names for this form.
+    if (!raw_ || destRowBytes > rawPlaneRowBytes_) return GreyOutcome::NoScratch;
+    if ((xByte + destRowBytes) * 2u > srcRowBytes_) return GreyOutcome::OutOfRange;
+    for (uint32_t done = 0; done < rows;) {
+      const uint32_t n = rows - done < rawRows_ ? rows - done : rawRows_;
+      if (!readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), 0, srcRowBytes_,
+                           xByte * 2u, y + done, n, raw_.get(), destRowBytes * 2u, error)) {
+        if (error == Error::Locked) return GreyOutcome::Locked;
+        return error == Error::AssetDecrypt ? GreyOutcome::DecryptFailed : GreyOutcome::ShortRead;
+      }
+      for (uint32_t r = 0; r < n; ++r) {
+        greyImageRowToPlane(raw_.get() + r * destRowBytes * 2u, dest + (done + r) * destRowBytes, destRowBytes, plane);
+      }
+      done += n;
+    }
+    return GreyOutcome::Ok;
+  }
   if (!readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()),
                        greyPlaneOffset(spec_, plane), spec_.rowBytes, xByte, y, rows, dest, destRowBytes, error)) {
     if (error == Error::Locked) return GreyOutcome::Locked;

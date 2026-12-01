@@ -4,6 +4,7 @@
 #include <HalStorage.h>
 
 #include <cstdint>
+#include <memory>
 
 #include "WalletAsset.h"
 #include "WalletCrypto.h"
@@ -40,7 +41,18 @@ namespace wallet {
 // the one place the meaning of every number CMD:WALLETGREY prints is decided.
 Error greyOutcomeToError(GreyOutcome outcome);
 
-// One open GreyPlanes asset, and the whole grey sequence for one window.
+// Which grey asset a reader draws from. Both end as the same three planes on the
+// panel; they differ in where the planes come from.
+//
+//   Planes -- assetType 7: one screen, baked. Streamed straight from the card, no
+//             unpack. Cannot pan: it is exactly one window (the level's focal one).
+//   Image  -- assetType 6: the whole page at 2bpp, the same extent as the 1bpp page
+//             image, so it windows and pans like it. Each plane row is unpacked
+//             from two 2bpp bytes per plane byte (greyImageRowToPlane), three
+//             passes per screen (T-196, docs/wallet-viewer.md).
+enum class GreyForm : uint8_t { Planes, Image };
+
+// One open grey asset, and the whole grey sequence for one window.
 //
 // Kept open across presses for the same reason PageReader is: a window with the
 // file already open is the measured cost, reopening per frame is not
@@ -55,9 +67,13 @@ class GreyPageReader {
   // Opens `page.assetId` and checks it against the manifest's promise, against
   // this panel and against the window fitting. A second call for the same assetId
   // is a no-op, so a pan does not reopen anything.
-  GreyOutcome open(const PageImageSpec& page, const GfxRenderer& renderer);
+  GreyOutcome open(const PageImageSpec& page, const GfxRenderer& renderer, GreyForm form = GreyForm::Planes);
+  GreyForm form() const { return form_; }
   void close();
   bool isOpen() const { return open_; }
+  // The plane geometry: for Image, `rowBytes` is the 1bpp stride of one plane row,
+  // not the 2bpp stride of the file, so the viewer's window limits come out the
+  // same as for the 1bpp page image of the level.
   const PageImageSpec& spec() const { return spec_; }
   const AssetHeader& header() const { return header_; }
 
@@ -101,6 +117,14 @@ class GreyPageReader {
 
   HalFile file_;
   PageImageSpec spec_;
+  GreyForm form_ = GreyForm::Planes;
+  // Image only: the file's own 2bpp stride, and one band of raw 2bpp rows to
+  // unpack from (2 x plane stride x STRIP_ROWS -- 16 KB on the X4, 21.6 KB on the
+  // T5 S3 Pro). Allocated at open, freed at close: a pan must not allocate.
+  uint32_t srcRowBytes_ = 0;
+  std::unique_ptr<uint8_t[]> raw_;
+  uint32_t rawRows_ = 0;
+  uint32_t rawPlaneRowBytes_ = 0;  // the widest plane row raw_ can hold
   AssetHeader header_;
   bool open_ = false;
   bool encrypted_ = false;
