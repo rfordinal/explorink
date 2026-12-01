@@ -3,6 +3,8 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <cstdio>
 #include <cstring>
@@ -249,6 +251,12 @@ ManifestInstallStatus installRoot(const uint8_t* sealed, const size_t len, char 
   }
 
   sweep();
+  // The root's install is the deepest thing the NimBLE host task does: a tree
+  // walk, a file read, the parser and SdFat, all in the write callback. It
+  // overflowed that stack once (docs/crashes/2026-12-01-x4pro-root-install-crash
+  // in the parent repo), so the margin is logged as a number on every install,
+  // not assumed.
+  LOG_INF(kLogTag, "stack left after the install: %u B", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
   // Pre-v3 files, which nothing reads any more. Their documents' assets stay:
   // orphan assets are out of this task (docs/tasks/T-2124.md).
   for (const char* old :

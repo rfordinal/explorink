@@ -1,6 +1,8 @@
 #include "WalletManifestReader.h"
 
 #include <cstring>
+#include <memory>
+#include <new>
 
 namespace wallet {
 
@@ -12,7 +14,13 @@ namespace {
 // Eight because the walk below re-reads the file the ids came from once per
 // window, and a wallet of fifty grey photos has two list pages and 25 chunks
 // (parent repo docs/wallet-format.md, section 8): three passes over a list page,
-// one over the root. 8 x 17 B stays off the heap and under the stack budget.
+// one over the root.
+//
+// **On the heap, never the stack.** The root's install runs this walk on the
+// NimBLE host task inside the write that delivers the root, and that stack is
+// 5,120 B on an S3. Two windows nested on it, with the file read and the parser
+// underneath, overflowed it on an X4 Pro: `nimble_host 5056/52` in the core
+// (parent repo docs/crashes/2026-12-01-x4pro-root-install-crash/).
 constexpr uint8_t kIdWindow = 8;
 
 struct IdWindow {
@@ -90,10 +98,22 @@ bool locateItem(const ManifestSource& source, ManifestParser& parser, const uint
 
 // Walks every list page the root names, window by window. For each one,
 // `onList` runs after that list page's own feed is over.
+std::unique_ptr<IdWindow> newWindow(const ManifestKind kind, Error& error) {
+  std::unique_ptr<IdWindow> w(new (std::nothrow) IdWindow);
+  if (!w) {
+    // ManifestTooBig: the receiver maps it to `ERR oom`, which is the truth.
+    error = Error::ManifestTooBig;
+    return w;
+  }
+  w->kind = kind;
+  return w;
+}
+
 template <typename OnList>
 bool walkLists(const ManifestSource& source, ManifestParser& parser, RefSink visit, OnList onList, Error& error) {
-  IdWindow lists;
-  lists.kind = ManifestKind::List;
+  std::unique_ptr<IdWindow> window = newWindow(ManifestKind::List, error);
+  if (!window) return false;
+  IdWindow& lists = *window;
   lists.visit = visit;
   for (;;) {
     lists.seen = 0;
@@ -254,8 +274,9 @@ bool verifyTree(const ManifestSource& source, ManifestParser& parser, char missi
       source, parser, RefSink{},
       [&](const char* listId) {
         // The list page itself, and its chunks, window by window.
-        IdWindow chunks;
-        chunks.kind = ManifestKind::Chunk;
+        std::unique_ptr<IdWindow> window = newWindow(ManifestKind::Chunk, error);
+        if (!window) return false;
+        IdWindow& chunks = *window;
         for (;;) {
           chunks.seen = 0;
           chunks.count = 0;

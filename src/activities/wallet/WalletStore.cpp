@@ -132,10 +132,18 @@ bool feedSealedFile(const char* path, const ManifestKind kind, const char* idHex
   // and the list pages mean by it, so an old chunk can never stand in for a new
   // one (parent repo docs/wallet-format.md, section 11).
   if (kind != ManifestKind::Root) {
-    Sha256 hash;
-    hash.update(cipher, envelope.ciphertextLen);
+    // Heap, not stack: this runs on the NimBLE host task during a root's install,
+    // whose 5 KB stack this walk once overflowed (WalletManifestReader.cpp, the
+    // IdWindow note).
+    auto hash = makeUniqueNoThrow<Sha256>();
+    if (!hash) {
+      secureWipe(buffer.get(), fileSize);
+      error = Error::ManifestTooBig;
+      return false;
+    }
+    hash->update(cipher, envelope.ciphertextLen);
     uint8_t digest[kSha256Bytes];
-    hash.finish(digest);
+    hash->finish(digest);
     const bool same = std::memcmp(digest, rawId, kManifestFileIdLen) == 0;
     secureWipe(digest, sizeof(digest));
     if (!same) {
