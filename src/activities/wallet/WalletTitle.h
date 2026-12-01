@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 
 // A document title a person can read.
 //
@@ -11,6 +12,12 @@
 // `photoFormat` ("Photo %04d-%02d-%02d %02d:%02d" in English); anything else is
 // passed through. ISO date order on purpose: a month name would need a
 // translated table, a number does not. Pure, so the host test can pin it.
+//
+// The phone keeps two imports of one file apart with a "~N" suffix
+// ("20261128_091121~2"), and board A's list showed that raw while the row
+// above it read "Photo ..." (2026-12-01). So a stamp followed by "~" and one to
+// three digits keeps the suffix after the formatted title: the two rows must
+// stay told apart, and the number is how.
 namespace wallet {
 
 inline bool isDigit(const char c) { return c >= '0' && c <= '9'; }
@@ -29,13 +36,16 @@ inline bool displayTitle(const char* in, const char* photoFormat, char* out, con
   // Copied into a fixed buffer first: the checks below then index a 17-byte
   // array whatever `in` was, so a short title is never read past its end and the
   // compiler can see that too.
-  char s[17] = {0};
+  char s[21] = {0};
   size_t n = 0;
-  while (n < 16 && in[n] != '\0') {
+  while (n < 20 && in[n] != '\0') {
     s[n] = in[n];
     ++n;
   }
-  bool stamp = n == 15;  // the loop stopped at 15, so in[15] is the terminator
+  // Exactly 15, or 15 plus "~" and one to three digits; n == 20 means the
+  // loop stopped early, so the title is longer than any of those.
+  bool stamp = n == 15 || (n >= 17 && n <= 19 && s[15] == '~');
+  for (size_t i = 16; i < n && stamp; ++i) stamp = isDigit(s[i]);
   for (size_t i = 0; i < 15 && stamp; ++i) stamp = i == 8 ? s[i] == '_' : isDigit(s[i]);
   if (stamp) {
     const int month = digits(s + 4, 2);
@@ -44,7 +54,15 @@ inline bool displayTitle(const char* in, const char* photoFormat, char* out, con
     const int minute = digits(s + 11, 2);
     if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) stamp = false;
     if (stamp) {
-      snprintf(out, outLen, photoFormat, digits(s, 4), month, day, hour, minute);
+      const int used = snprintf(out, outLen, photoFormat, digits(s, 4), month, day, hour, minute);
+      // Whole or not at all: a cut "~1" of "~12" names a different copy.
+      if (n > 15 && used >= 0 && static_cast<size_t>(used) + 1 + (n - 15) < outLen) {
+        // memcpy, not snprintf: the length is known and checked above, and
+        // snprintf's "%s" drew -Wformat-truncation the guard cannot silence.
+        out[used] = ' ';
+        memcpy(out + used + 1, s + 15, n - 15);
+        out[used + 1 + (n - 15)] = '\0';
+      }
       return true;
     }
   }
