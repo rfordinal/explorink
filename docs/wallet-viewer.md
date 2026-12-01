@@ -1183,11 +1183,18 @@ Measured, `WALLETGREY` lines, one frame each:
 | T5 S3 Pro (board B) | DETAIL pan, 2bpp, plane cache | 3.95 s | card 1.21 s |
 | T5 S3 Pro (board A) | DETAIL, 2bpp, plane cache | 3.89 s | phone-sent, encrypted |
 | T5 S3 Pro (board A) | 1:1 pan, 2bpp, plane cache | 4.15 s | phone-sent, encrypted |
+| T5 S3 Pro (board A) | DETAIL pan, 2bpp, plane cache | 3.77-3.88 s | after review fixes, card 129,600 B |
+| T5 S3 Pro (board A) | 1:1 pan, 2bpp, plane cache | 3.99-4.10 s | after review fixes, card 129,600 B |
 | X3 | FIT, planes | 4.44 s | |
 | X3 | DETAIL pan, 2bpp, read three times | 5.76 s | cache does not fit |
 
 Builds: `wallet-ux` `eba2440b` (board B, plane cache), `aa076b25` (X3, 16-row
-band; board A, sent from the S24 app `0.3.15-g78cea1d`). X3 heap with the 16-row band: 41.6 KB free, minimum 32.8 KB.
+band; board A, sent from the S24 app `0.3.15-g78cea1d`), `7e34dc38` (board A
+after the review fixes, S24 app `0.3.15-g8a87d3b`, 2026-12-01). The later rows
+read `card_bytes=129600`: one 2bpp window read, two source bytes per plane byte,
+and nothing for the planes the cache serves. The earlier rows counted the cached
+planes as card reads (194,400). A level is entered with the strip up, so its
+first frame is 1bpp; grey comes with the first pan or Hide. X3 heap with the 16-row band: 41.6 KB free, minimum 32.8 KB.
 
 A grey pan at DETAIL costs about the same as a grey FIT frame on the T5 S3 Pro,
 and 1.3 s more on the X3. Slow next to 1bpp, but a pan is a deliberate press and
