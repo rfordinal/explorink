@@ -330,9 +330,12 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
         pairingsLanded_.fetch_add(1);
         LOG_INF(kLogTag, "pairing landed");
       }
-      pairAwaitingProof_ = op == syncchannel::kOpPair && o == syncchannel::Outcome::Reply &&
-                           std::strncmp(channel_.line(), "NX2 ", 4) == 0;
-      if (pairAwaitingProof_) pairArmedMs_ = millis();
+      // Time first, flag second: the main task reads the two without the lock,
+      // and a flag seen before its time would read as already expired.
+      const bool armed = op == syncchannel::kOpPair && o == syncchannel::Outcome::Reply &&
+                         std::strncmp(channel_.line(), "NX2 ", 4) == 0;
+      if (armed) pairArmedMs_ = millis();
+      pairAwaitingProof_ = armed;
       // The cap refuses a NEW transfer, never one in flight: a BEGIN past it is
       // answered sealed and the accept closes, which ends the session. Checked
       // here, after the frame opened, because the opcode is inside the seal.

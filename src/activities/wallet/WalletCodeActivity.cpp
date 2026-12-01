@@ -180,16 +180,9 @@ void WalletCodeActivity::showCurrent() {
     // The label goes in before the verdict, because the verdict depends on whether
     // it could be placed. Nothing has reached the panel yet either way. With hint
     // boxes at the bottom it sits above them.
-    if (loaded) {
-      marked = drawLabel(hintsFit ? metrics.buttonHintsHeight : 0);
-      // A code that reaches into the lifted band but not the bottom one keeps its
-      // label at the bottom and gets no boxes. Lifting must never cost a label: an
-      // unverified code with no label is refused outright (review, 2026-12-01).
-      if (!marked && hintsFit) {
-        hintsFit = false;
-        marked = drawLabel(0);
-      }
-    }
+    // With hint boxes the label sits above them; their band was just proven blank
+    // with 64 px to spare, which covers the lifted label too.
+    if (loaded) marked = drawLabel(hintsFit ? metrics.buttonHintsHeight : 0);
     if (titleFits) {
       char title[wallet::kTitleBufBytes];
       wallet::displayTitle(title_[0] != '\0' ? title_ : tr(STR_WALLET), tr(STR_WALLET_PHOTO_TITLE), title,
@@ -200,6 +193,9 @@ void WalletCodeActivity::showCurrent() {
       renderer.drawCenteredText(UI_10_FONT_ID, kLabelBottomMargin, which, true, EpdFontFamily::BOLD);
     }
     if (hintsFit) {
+      // The side pair is not drawn here: forget the list's Up/Down so they do not
+      // stay live over the code as invisible boxes.
+      GUI.forgetHintTargets();
       const auto labels =
           mappedInput.mapLabels(tr(STR_BACK), nullptr, tr(STR_WALLET_CODE_PREV), tr(STR_WALLET_CODE_NEXT));
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

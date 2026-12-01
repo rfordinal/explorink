@@ -198,6 +198,9 @@ class WalletViewActivity final : public Activity {
   // Levels whose file this page turned out not to have. Per page: cleared on a
   // page change and on entry.
   bool levelMissing_[wallet::kLevelCount] = {};
+  // Levels whose grey asset failed on this page: shown in 1bpp from then on, so a
+  // failure is paid once and not on every pan. Reset with levelMissing_.
+  bool greyFailed_[wallet::kLevelCount] = {};
   // cycleLevel() is trying a level: a missing file then returns quietly instead of
   // drawing the failure screen, so the cycle can go on to the next level.
   bool probingLevel_ = false;

@@ -150,6 +150,7 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     renderer.drawCenteredText(UI_12_FONT_ID, y, line, true, EpdFontFamily::BOLD);
     y += renderer.getLineHeight(UI_12_FONT_ID) + metrics.verticalSpacing;
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_FORGET_SUB), true);
+    GUI.forgetHintTargets();  // no side pair here; the list's Up/Down must not stay live
     const auto confirm = mappedInput.mapLabels(tr(STR_SYNC_KEEP), tr(STR_SYNC_FORGET), "", "");
     GUI.drawButtonHints(renderer, confirm.btn1, confirm.btn2, confirm.btn3, confirm.btn4);
     renderer.displayBuffer(mode);
@@ -202,6 +203,7 @@ void WalletPairActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     renderer.drawCenteredText(UI_10_FONT_ID, y, tr(STR_SYNC_PAIR_EXPIRED), true, EpdFontFamily::BOLD);
   }
 
+  GUI.forgetHintTargets();  // no side pair here; the list's Up/Down must not stay live
   const auto labels =
       mappedInput.mapLabels(tr(STR_BACK), justPaired ? tr(STR_SYNC_PAIR_ANOTHER) : tr(STR_SYNC_NEW_CODE), "",
                             paired > 0 ? tr(STR_SYNC_FORGET) : "");

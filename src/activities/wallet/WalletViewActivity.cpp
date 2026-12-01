@@ -56,6 +56,7 @@ void WalletViewActivity::onEnter() {
   lastFrameWasGrey_ = false;
   confirmDownMs_ = 0;
   for (bool& m : levelMissing_) m = false;
+  for (bool& g : greyFailed_) g = false;
   overlayWanted_ = true;
   overlayOnPanel_ = false;
   // A switch flipped while the browse list was up has already been accounted for by
@@ -407,6 +408,7 @@ bool WalletViewActivity::stepPage(const int delta) {
   needsReposition_ = true;
   // Another page may hold levels this one did not.
   for (bool& m : levelMissing_) m = false;
+  for (bool& g : greyFailed_) g = false;
   return true;
 }
 
@@ -460,7 +462,7 @@ bool WalletViewActivity::showGreyPage(const wallet::PageLookup& page, bool& fata
     error_ = wallet::greyOutcomeToError(outcome);
     usingGrey_ = false;
     // Whatever the panel now holds, the cleanup ran inside render(), so the next
-    // refresh is an ordinary one. The failure screen the caller draws is HALF.
+    // refresh is an ordinary one: the caller draws the same page in 1bpp.
     noteBwFrameOnPanel();
     return false;
   }
@@ -566,7 +568,8 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
             static_cast<unsigned>(page.greyPlanes.nativeWidth), static_cast<unsigned>(page.greyPlanes.nativeHeight),
             static_cast<unsigned>(page.pageImage.nativeWidth), static_cast<unsigned>(page.pageImage.nativeHeight));
   }
-  if (greyWanted && page.greyPlanes.present && greyMatches && !overlayFirst) {
+  if (greyWanted && page.greyPlanes.present && greyMatches && !overlayFirst &&
+      !greyFailed_[static_cast<uint8_t>(level_)]) {
     bool fatal = false;
     if (showGreyPage(page, fatal)) {
       // Grey never carries the overlay (header), so none is on the panel now, and
@@ -581,6 +584,9 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
     if (fatal) {
       LOG_ERR(kLogTag, "grey asset failed (error %u); drawing the 1bpp page", static_cast<unsigned>(error_));
       error_ = wallet::Error::None;
+      // Not again on this page and level: a plane-stage failure costs a HALF
+      // base flash each time, and every pan or hide would pay it (review round 2).
+      greyFailed_[static_cast<uint8_t>(level_)] = true;
     }
     // A capability answer: this panel cannot nudge, or there was no heap for the
     // 8 KB band. The 1bpp page below is the same document.
@@ -847,15 +853,22 @@ void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {
            static_cast<int>(pageCount_ > 0 ? pageCount_ : 1));
   renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, y, where, true);
 
-  // Up and Down are the side pair, not boxes three and four: those are LEFT and
-  // RIGHT, and on a touch board a box labelled "Up" that pans left is a lie
-  // (review, 2026-12-01). OK names where it goes, as on the page itself.
+  // The labels say what loop() will do with each key here, the same rule as the
+  // strip: boxes three and four are LEFT and RIGHT, so they pan or are blank; the
+  // side pair turns pages where nothing moves vertically and pans where something
+  // does (review, 2026-12-01).
   const int pages = pageCount_ > 0 ? pageCount_ : 1;
+  const bool panAcross = acrossLimitOfView() > 0;
   const auto labels = mappedInput.mapLabels(
-      tr(STR_BACK), nextShownLevel() == wallet::Level::Fit ? tr(STR_WALLET_LEVEL_FIT) : tr(STR_WALLET_ZOOM_IN), "", "");
+      tr(STR_BACK), nextShownLevel() == wallet::Level::Fit ? tr(STR_WALLET_LEVEL_FIT) : tr(STR_WALLET_ZOOM_IN),
+      panAcross ? tr(STR_DIR_LEFT) : "", panAcross ? tr(STR_DIR_RIGHT) : "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, pages > 1 && pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
-                          pages > 1 && pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
+  if (verticalAxisIdle()) {
+    GUI.drawSideButtonHints(renderer, pages > 1 && pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
+                            pages > 1 && pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
+  } else {
+    GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  }
   renderer.displayBuffer(mode);
   // A full HALF frame is also the cadence that clears grey residue, which is why
   // every failure screen here is HALF and why this is the right place to forget the

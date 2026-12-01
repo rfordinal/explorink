@@ -220,7 +220,8 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
   timings.cardBytes += rowBytes * rows;
   if (base != GreyOutcome::Ok) {
     // Nothing has been written to the controller yet, and the framebuffer holds a
-    // half-read frame the caller is about to replace with a failure screen.
+    // half-read frame the caller is about to replace (the viewer draws the same
+    // page in 1bpp).
     return base;
   }
 
@@ -261,7 +262,7 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
     // now, and the next refresh would diff them against the frame and drive nearly
     // every pixel (measured 2026-08-05, docs/eink-grayscale.md, "The window is the
     // diff"). No nudge is fired, so the panel keeps the base frame, where grey
-    // reads black; the caller replaces it with a failure screen at HALF.
+    // reads black; the caller replaces it (the viewer draws the same page in 1bpp).
     const uint32_t tCleanup = micros();
     renderer.cleanupGrayscaleWithFrameBuffer();
     renderer.resyncControllerBwRam();
