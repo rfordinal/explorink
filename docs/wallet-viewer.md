@@ -288,7 +288,7 @@ therefore does two jobs.
 
 | button | in the viewer |
 |---|---|
-| CONFIRM (front) | cycle level: FIT -> DETAIL -> 1:1 -> FIT |
+| CONFIRM (front) | cycle level: FIT -> DETAIL -> 1:1 -> FIT, skipping a level the card does not hold |
 | LEFT / RIGHT (front) | move the view across the document, clamped |
 | UP / DOWN (side) | move the view down/up the document, clamped |
 | UP / DOWN (side), where the view cannot travel down at all | previous / next page |
@@ -358,6 +358,12 @@ is where this device puts list movement everywhere else, and the front pair's
 hints now read `< Code` and `Code >`, which is the thing a rider would never have
 guessed. The row itself says how many codes a document has, so LEFT/RIGHT doing
 nothing is explained on screen rather than felt as a dead button.
+
+**The code hints follow the selected row** (2026-11-30, T-2120). `< Code` and
+`Code >` are drawn only on a document row with two or more codes; a document
+with one code shows `Code >` alone, since either button opens it; a document
+with none, and the "Receive documents" and "Pair a phone" rows, show neither.
+Drawing them on every row promised a code walk where there is none.
 
 ## Whole-screen paging was rejected, and design B replaced it
 
@@ -1082,17 +1088,150 @@ Grey has its own rows, and its own reason for each
 | a grey frame | the base frame's `HALF`, then the grey nudge | a grey frame is a BW base plus a plane nudge; it is never a `FAST` |
 | the first BW frame after a grey one | `HALF`, promoted from `FAST` | grey residue ghosts the next frame and a fast diff cannot clear it (`EpubReaderActivity.cpp:1560-1567`) |
 
-## No overlay
+## The controls: asked for, never timed
 
-The asset fills the panel and nothing is drawn on top of it -- no level badge, no
-page counter, no button hints. Every pixel belongs to a paper somebody may have
-to read. The cost is discoverability: the button map is only in this document and
-in the user guide, not on the screen. **Open** -- worth revisiting after the
-first real use, and worth measuring rather than guessing.
+**2026-11-30, T-2122, two rounds.** The first rider to open a real document on
+board A said "no buttons, nothing": the page filled the panel and the button map
+lived only in this document. A first fix drew a strip that faded after 5 s. An
+independent design review the same night rejected that: a self-triggered redraw
+flickers -- and on a grey photo starts a 2.6 s grey frame -- while somebody else
+holds the device, and the faded strip left its hint boxes live and invisible.
+The rule now, `WalletViewActivity::drawOverlay()` and `loop()`:
 
-The code screen has **one** exception, and it is not a relaxation of this rule:
-one line naming the symbology, drawn only where the framebuffer proves there is
-no ink. See "The label, and why it reads the framebuffer".
+| when | strip |
+|---|---|
+| entering a document, a level change, a page change | on |
+| a press against an edge or the last page | on |
+| "Hide" (the right-hand box wherever nothing pans across), or a tap on the page's middle | toggles |
+| a pan that moved | off, with the frame the pan draws anyway |
+| time | never |
+
+What the strip says:
+
+- **At FIT**, the document's name (a camera-named photo reads "Photo 2026-11-29
+  22:52", `WalletTitle.h`), plus "page 2/3" when there is more than one.
+- **Zoomed**, "Zoom 2/3" and a small outline of the page with the visible window
+  filled, so the rider sees where on the paper they are. No level words: "Detail"
+  and "1:1" read as jargon, and a band reading "Fit" over a box reading "Detail"
+  looked like a contradiction.
+- **OK** reads "Zoom +" while a deeper level exists, "Fit" from the deepest.
+  LEFT/RIGHT read "Left"/"Right" where the view pans across; where it cannot, RIGHT
+  reads "Hide". The side pair reads "Prev"/"Next" at FIT (only toward a page that
+  exists) and "Up"/"Down" when it pans.
+
+**Hidden means hidden on the input too.** `BaseTheme::forgetHintTargets()` drops
+the remembered labels, so on a touch board a tap where "Right" was does not pan
+blind.
+
+**A tap on the page answers by zone** (`onPageTap`), because on the T5 S3 Pro only
+Back and OK are keys:
+
+| view | left | right | top | bottom | middle |
+|---|---|---|---|---|---|
+| FIT | previous page (outer third) | next page (outer third) | -- | -- | show/hide |
+| zoomed | pan left (outer quarter) | pan right | pan up (outer fifth) | pan down | show/hide |
+
+Taps inside the hint bands are the theme's, not the page's (`util/ContentTap.h`).
+**Seen on the glass**: board A, the maintainer with his own photo, "Použiteľné"
+(usable), `e9f53a44`; `x4pro` frames of a bench document at FIT, zoomed and after
+a pan.
+
+A grey frame never carries the strip: a grey page is drawn in 1bpp while the
+strip is up, and turns grey when the rider hides it.
+
+### Grey at DETAIL and 1:1
+
+**2026-11-30, board A.** The phone bakes grey planes **one screen large at every
+level** (960x540 on the T5 S3 Pro), while the DETAIL and 1:1 page images are
+1920x1080 and 2576x1819 (serial log, `wallet-ux` `1584756b`, the maintainer's
+photo). Drawn grey, the view took its travel limits from the planes
+(`activeSpec()`), both were zero, and no arrow could move.
+
+Rule, `WalletViewActivity::showCurrent()`, "Which grey, if any (T-196)":
+
+1. **Planes (`assetType 7`)** when they match the 1bpp page image in width,
+   height and row bytes. That is FIT. No unpack.
+2. **Else the 2bpp page (`assetType 6`)** when it matches the page image in
+   width and height and its file is on the card. Windows and pans.
+   `docs/wallet-grey.md` has how it is read.
+3. **Else 1bpp.** It pans.
+
+No 1bpp page image means no grey on that level: grey cannot carry the strip, and
+the strip is drawn on the 1bpp page first.
+
+Grey only on a panel that has it: `renderer.supportsStripGrayscale()`. The X4
+Pro answers `no_grey_support` (measured 2026-12-01), and without the check it
+probed for a 2bpp page and said "grey on phone" over a page no grey could change.
+
+**Grey held on the phone.** The phone defers `assetType 6` with full resolution
+(DETAIL's in `SyncClass.GREY_ZOOM`, 1:1's in `ONE_TO_ONE`; parent
+`docs/wallet-format.md` section 13). The viewer
+checks the file once per page and level (`Storage.exists`, `greyChecked_`), and
+a missing one turns into ` - grey on phone` after `Zoom n/N` on the strip. The
+page is drawn in 1bpp. A grey file that fails while drawing falls back to the
+same 1bpp page and is not tried again on that page and level (`greyFailed_`): a
+plane-stage failure costs a HALF base flash every time.
+
+Measured, `WALLETGREY` lines, one frame each:
+
+| Board | Frame | Total | Note |
+|---|---|---|---|
+| T5 S3 Pro (board B) | FIT, 1bpp | 1.86 s | |
+| T5 S3 Pro (board B) | FIT, planes | 3.96 s | |
+| T5 S3 Pro (board B) | DETAIL, 1bpp | 2.0 s | |
+| T5 S3 Pro (board B) | DETAIL pan, 2bpp, read three times | 6.35 s | before the plane cache |
+| T5 S3 Pro (board B) | DETAIL pan, 2bpp, plane cache | 3.95 s | card 1.21 s |
+| T5 S3 Pro (board A) | DETAIL, 2bpp, plane cache | 3.89 s | phone-sent, encrypted |
+| T5 S3 Pro (board A) | 1:1 pan, 2bpp, plane cache | 4.15 s | phone-sent, encrypted |
+| T5 S3 Pro (board A) | DETAIL pan, 2bpp, plane cache | 3.77-3.88 s | after review fixes, card 129,600 B |
+| T5 S3 Pro (board A) | 1:1 pan, 2bpp, plane cache | 3.99-4.10 s | after review fixes, card 129,600 B |
+| X3 | FIT, planes | 4.44 s | |
+| X3 | DETAIL pan, 2bpp, read three times | 5.76 s | cache does not fit |
+
+Builds: `wallet-ux` `eba2440b` (board B, plane cache), `aa076b25` (X3, 16-row
+band; board A, sent from the S24 app `0.3.15-g78cea1d`), `7e34dc38` (board A
+after the review fixes, S24 app `0.3.15-g8a87d3b`, 2026-12-01). The later rows
+read `card_bytes=129600`: one 2bpp window read, two source bytes per plane byte,
+and nothing for the planes the cache serves. The earlier rows counted the cached
+planes as card reads (194,400). A level is entered with the strip up, so its
+first frame is 1bpp; grey comes with the first pan or Hide. X3 heap with the 16-row band: 41.6 KB free, minimum 32.8 KB.
+
+A grey pan at DETAIL costs about the same as a grey FIT frame on the T5 S3 Pro,
+and 1.3 s more on the X3. Slow next to 1bpp, but a pan is a deliberate press and
+grey is what a photo is for, so it ships. A 4-level `CMD:SCREENSHOT_GRAY` of a
+DETAIL pan on board B showed real grey, not the 1bpp dither.
+
+## A level the card does not hold is skipped
+
+**2026-11-30, T-2123.** CONFIRM used to move to the next level unconditionally
+(FIT -> DETAIL -> 1:1), so a page with no 1:1 file landed on "This page is not on
+the card" with nothing offered. That page is normal, not broken: the phone
+defers the whole 1:1 level until the rider asks for full resolution
+(`WalletSyncQueue.isWanted`, app `feat/wallet`). The manifest still names the 1:1
+assets; only the files are absent.
+
+The rule, `WalletViewActivity::cycleLevel()`:
+
+1. CONFIRM tries the next level not already known to be missing.
+2. If its file is missing (`Error::NoAsset` or `Error::NotInManifest`) nothing is
+   drawn, the level is marked missing **for this page**, and the next one is
+   tried. At most `kLevelCount` tries.
+3. Any other error (damaged, wrong panel, decrypt) keeps its failure screen. A
+   missing file is the only error a skip may hide.
+4. A page change clears the marks: another page may hold levels this one did
+   not.
+5. Once 1:1 is known missing, OK's hint names the level it really goes to ("Fit"
+   from DETAIL) and the strip counts the levels that exist ("Zoom 2/2"). The line
+   "Full resolution is still on your phone" was cut in the review: a rider at a
+   roadside cannot act on it. The phone says it instead (T-2123, app side).
+
+**Not probed ahead.** The first time a page's 1:1 is missing, the rider learns it
+by pressing OK at DETAIL: the cycle wraps to FIT with the note. Probing every
+level on entry would cost a manifest pass per level, which is unmeasured on the
+device and paid on every page open.
+
+A page whose FIT itself is missing still shows "This page is not on the card",
+now with "Send it again from the phone" under it.
 
 ## Failure states
 

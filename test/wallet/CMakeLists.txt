@@ -21,6 +21,10 @@ add_executable(WalletTest
   # Who runs the 120 s idle lock off the wallet screens (T-2113). The Session
   # needs FreeRTOS; the rule beside it does not.
   WalletIdleTest.cpp
+  # The readable title for a camera-named photo (wallet UX review, 2026-11-30).
+  WalletTitleTest.cpp
+  # The 2bpp page -> plane unpack behind grey at DETAIL and 1:1 (T-196).
+  WalletGreyUnpackTest.cpp
   ${REPO_ROOT}/src/activities/wallet/WalletManifestParser.cpp
   ${REPO_ROOT}/lib/JsonParser/StreamingJsonParser.cpp
   # The hint-label width check measures with the firmware's own font table

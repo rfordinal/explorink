@@ -262,6 +262,48 @@ constexpr uint8_t greyValueFromPlaneBits(const bool baseBit, const bool lsbBit, 
 constexpr uint32_t greyRowBytes2bpp(const uint32_t width) { return (width + 3u) / 4u; }
 constexpr uint32_t greyPlaneRowBytes(const uint32_t width) { return (width + 7u) / 8u; }
 
+// --- A plane out of a 2bpp row (assetType 6, T-196) ------------------------
+//
+// The whole-page 2bpp grey is windowed like the 1bpp page image, and the panel
+// still wants three 1bpp planes per screen. One 2bpp byte holds four pixels, MSB
+// first (pixel x in bits 6 - 2*(x & 3), walletgen.pack2bpp), so it yields four
+// plane bits; two source bytes make one plane byte. The nibble table is computed
+// at compile time from greyPlaneBit(), so the encoding is written once, here and
+// in GrayShade.h, never a third time.
+constexpr uint8_t greyNibbleFor(const uint8_t src, const GreyPlane plane) {
+  uint8_t out = 0;
+  for (int i = 0; i < 4; ++i) {
+    const uint8_t value = static_cast<uint8_t>((src >> (6 - 2 * i)) & 0x3);
+    out = static_cast<uint8_t>((out << 1) | (greyPlaneBit(greyShadeFromValue(value), plane) ? 1 : 0));
+  }
+  return out;
+}
+
+struct GreyNibbleTable {
+  uint8_t v[kGreyPlaneCount][256];
+};
+
+constexpr GreyNibbleTable makeGreyNibbleTable() {
+  GreyNibbleTable t{};
+  for (uint8_t p = 0; p < kGreyPlaneCount; ++p) {
+    for (int b = 0; b < 256; ++b) t.v[p][b] = greyNibbleFor(static_cast<uint8_t>(b), static_cast<GreyPlane>(p));
+  }
+  return t;
+}
+
+// 768 bytes in flash: a whole screen is 48,000 plane bytes per plane, and a
+// per-pixel switch would cost a branch per bit on the pan path (docs/wallet-viewer.md).
+inline constexpr GreyNibbleTable kGreyNibbles = makeGreyNibbleTable();
+
+// `planeBytes` plane bytes from 2 * planeBytes source bytes.
+inline void greyImageRowToPlane(const uint8_t* src2bpp, uint8_t* dst, const uint32_t planeBytes,
+                                const GreyPlane plane) {
+  const uint8_t* lut = kGreyNibbles.v[static_cast<uint8_t>(plane)];
+  for (uint32_t i = 0; i < planeBytes; ++i) {
+    dst[i] = static_cast<uint8_t>((lut[src2bpp[2 * i]] << 4) | lut[src2bpp[2 * i + 1]]);
+  }
+}
+
 inline uint16_t readLe16(const uint8_t* p) {
   return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
 }
@@ -694,9 +736,9 @@ inline AssetCheck checkGreyGeometry(const AssetHeader& header, const PageImageSp
   if (payloadBytes != page.rawLen) return AssetCheck::PageImageMismatch;
   if (header.rawLen != page.rawLen) return AssetCheck::PageImageMismatch;
   // The window has to fit. Checked in the plane's own 1bpp stride, because that is
-  // what a panel row is read out of; the 2bpp form is not read by the device at
-  // all, so it is checked against the same 1bpp requirement on purpose -- a grey
-  // image narrower than the panel is a wrong-device asset either way.
+  // what a panel row is read out of, for the 2bpp form too: the device windows it
+  // in plane bytes and reads two 2bpp bytes per plane byte (WalletGreyPage.cpp).
+  // A grey image narrower than the panel is a wrong-device asset either way.
   const uint32_t planeRowBytes = pixelsPerByte == 8u ? page.rowBytes : greyPlaneRowBytes(page.nativeWidth);
   if (planeRowBytes < live.rowBytes || page.nativeHeight < live.height) return AssetCheck::WrongPanel;
   return AssetCheck::Ok;
@@ -711,14 +753,19 @@ inline AssetCheck checkGreyPlanes(const uint8_t* bytes, size_t len, const PageIm
   return checkGreyGeometry(out, page, live, greyPlaneBytes(page) * kGreyPlaneCount, 8u);
 }
 
-// The 2bpp form. Gated here rather than in the host tool so both forms are
-// refused by the same file -- the device does not read it, and the moment
-// something does, this is the gate it goes through.
+// The 2bpp form, which the viewer draws at DETAIL and 1:1 (T-196). Gated here
+// rather than in the host tool so both forms are refused by the same file.
 inline AssetCheck checkGreyImage(const uint8_t* bytes, size_t len, const PageImageSpec& page, const PanelGeometry& live,
                                  AssetHeader& out, bool allowEncrypted = false) {
   const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2);
   if (common != AssetCheck::Ok) return common;
   if (out.assetType != AssetType::PageImageGrey) return AssetCheck::PageImageMismatch;
+  // The format says a multiple of 8, same as the 1bpp page image (wallet-format.md
+  // section 13). The reader relies on it: it windows in plane bytes of 8 pixels and
+  // reads two 2bpp bytes per plane byte, so a width of 964 would let the view pan to
+  // a last plane byte whose 2bpp bytes are not in the row -- OutOfRange, the level
+  // marked failed, after every other pan had worked (review, 2026-12-01).
+  if (page.nativeWidth % 8u != 0) return AssetCheck::PageImageMismatch;
   return checkGreyGeometry(out, page, live, static_cast<uint32_t>(page.rowBytes) * page.nativeHeight, 4u);
 }
 

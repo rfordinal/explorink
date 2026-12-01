@@ -177,6 +177,7 @@ void WalletSyncLink::disconnectTrampoline(void* ctx) {
   {
     Lock l(self->lock_);
     self->channel_.onDisconnect();
+    self->pairAwaitingProof_ = false;
     if (walletaccept::closesOnDisconnect(self->acceptOpen_, self->admittedSync_)) {
       self->acceptOpen_ = false;
       LOG_INF(kLogTag, "accept closed: the sync it admitted ended");
@@ -322,6 +323,19 @@ void WalletSyncLink::handleFrame(const uint8_t* data, const size_t len) {
                 channel_.line()[0] == 'N' ? "ok" : channel_.line(), static_cast<unsigned long>(took));
       }
       if (op == syncchannel::kOpOpen && channel_.sessionOpen()) admittedSync_ = true;
+      // Bookkeeping for the pairing screen only (pairingsLanded()); nothing
+      // here decides whether a frame is accepted.
+      if (op == syncchannel::kOpSealed && pairAwaitingProof_ && o == syncchannel::Outcome::Reply &&
+          std::strncmp(channel_.line(), "NXS ", 4) == 0) {
+        pairingsLanded_.fetch_add(1);
+        LOG_INF(kLogTag, "pairing landed");
+      }
+      // Time first, flag second: the main task reads the two without the lock,
+      // and a flag seen before its time would read as already expired.
+      const bool armed = op == syncchannel::kOpPair && o == syncchannel::Outcome::Reply &&
+                         std::strncmp(channel_.line(), "NX2 ", 4) == 0;
+      if (armed) pairArmedMs_ = millis();
+      pairAwaitingProof_ = armed;
       // The cap refuses a NEW transfer, never one in flight: a BEGIN past it is
       // answered sealed and the accept closes, which ends the session. Checked
       // here, after the frame opened, because the opcode is inside the seal.
@@ -383,6 +397,7 @@ void WalletSyncLink::endPairing() {
   Lock l(lock_);
   channel_.killCode();
   if (!channel_.sessionOpen()) channel_.onDisconnect();
+  pairAwaitingProof_ = false;
 }
 
 bool WalletSyncLink::openAccept() {
@@ -430,6 +445,11 @@ void WalletSyncLink::closeAcceptLocked(const char* why) {
 bool WalletSyncLink::issueCode(const uint32_t nowMs) {
   if (!running_) return false;
   Lock l(lock_);
+  // A pairing still waiting for its PAIRED belongs to the old code. Ended here,
+  // so it cannot land after the screen has re-based its "landed" count on the new
+  // code and be shown as that code's success (review, 2026-12-01).
+  if (!channel_.sessionOpen()) channel_.onDisconnect();
+  pairAwaitingProof_ = false;
   return channel_.issueCode(nowMs);
 }
 
@@ -445,10 +465,15 @@ bool WalletSyncLink::qrText(const uint32_t nowMs, char* out, const size_t cap) {
   return channel_.qrText(nowMs, out, cap);
 }
 
+bool WalletSyncLink::pairingInProgress() const {
+  return pairAwaitingProof_.load() && millis() - pairArmedMs_.load() < syncchannel::kCodeLifetimeMs;
+}
+
 void WalletSyncLink::killCode() {
   if (!running_) return;
   Lock l(lock_);
   channel_.killCode();
+  pairAwaitingProof_ = false;
 }
 
 uint8_t WalletSyncLink::pairedCount() {
@@ -465,6 +490,7 @@ bool WalletSyncLink::forgetAllPhones() {
   if (!running_) return false;
   Lock l(lock_);
   while (channel_.table().count > 0) channel_.forgetPhone(0);
+  pairAwaitingProof_ = false;  // forgetPhone() ended any pending pairing session
   // forgetPhone() ends any session. Only reachable from the pairing screen,
   // which closed the accept on the way in; kept consistent anyway so moving
   // the forget elsewhere cannot leave a stale mirror behind.

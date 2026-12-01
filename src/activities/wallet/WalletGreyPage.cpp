@@ -22,6 +22,7 @@ constexpr const char* kLogTag = "WALLETGREY";
 // The RLE sidecar's band size is the same number for the same reason (parent repo
 // docs/wallet-format.md, section 7).
 constexpr int kBandRows = GrayscaleFrame::STRIP_ROWS;
+constexpr uint32_t kRawBandRows = 16;
 
 }  // namespace
 
@@ -56,13 +57,10 @@ Error greyOutcomeToError(const GreyOutcome outcome) {
   return Error::BadAsset;
 }
 
-GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& renderer) {
+GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, const GreyForm form) {
   if (!page.present || !isValidAssetId(page.assetId)) return GreyOutcome::BadAsset;
   // Already the right file: an A/B toggle or a pan must not pay for an open.
-  if (open_ && std::strcmp(spec_.assetId, page.assetId) == 0) {
-    spec_ = page;
-    return GreyOutcome::Ok;
-  }
+  if (open_ && form_ == form && std::strcmp(spec_.assetId, page.assetId) == 0) return GreyOutcome::Ok;
   close();
 
   char path[kAssetPathBufBytes];
@@ -85,7 +83,8 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
   // same rule as every other asset: grey is not a second crypto path, it is more
   // rows of the same one (docs/wallet-crypto.md).
   const bool haveKey = Session::instance().hasKey();
-  const AssetCheck check = checkGreyPlanes(raw, rawLen, page, live, header_, haveKey);
+  const AssetCheck check = form == GreyForm::Image ? checkGreyImage(raw, rawLen, page, live, header_, haveKey)
+                                                   : checkGreyPlanes(raw, rawLen, page, live, header_, haveKey);
   if (check != AssetCheck::Ok) {
     LOG_ERR(kLogTag, "grey asset %s refused: type %u depth %u %ux%u rawLen %lu vs manifest %ux%u/%u B row, rawLen %lu",
             path, static_cast<unsigned>(header_.assetType), static_cast<unsigned>(header_.bitDepth),
@@ -110,13 +109,34 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
     file_.close();
     return GreyOutcome::BadAsset;
   }
+  form_ = form;
+  srcRowBytes_ = page.rowBytes;
   spec_ = page;
+  if (form == GreyForm::Image) {
+    // The plane geometry the rest of this file and the viewer work in.
+    spec_.rowBytes = static_cast<uint16_t>(greyPlaneRowBytes(page.nativeWidth));
+    // 16 rows, not the 80-row plane band: readPlaneWindow() reads one row at a
+    // time anyway, so a taller band buys no speed and costs heap. At 80 rows the
+    // X3 (C3) dropped to 28.5 KB free and a 16 KB largest block while a grey page
+    // was open (measured 2026-12-01); 16 rows is 3.2 KB there.
+    rawRows_ = kRawBandRows;
+    rawPlaneRowBytes_ = live.rowBytes;
+    raw_ = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(live.rowBytes) * 2u * rawRows_);
+    if (!raw_) {
+      LOG_ERR(kLogTag, "OOM: %u bytes for the 2bpp band", static_cast<unsigned>(live.rowBytes * 2u * rawRows_));
+      file_.close();
+      return GreyOutcome::NoScratch;
+    }
+  }
   open_ = true;
-  LOG_INF(kLogTag, "grey planes open: %s %ux%u, %u B/row, %lu B/plane, step %u,%u%s", page.assetId,
-          static_cast<unsigned>(page.nativeWidth), static_cast<unsigned>(page.nativeHeight),
-          static_cast<unsigned>(page.rowBytes), static_cast<unsigned long>(greyPlaneBytes(page)),
-          static_cast<unsigned>(page.windowStepX), static_cast<unsigned>(page.windowStepY),
-          encrypted_ ? ", encrypted" : "");
+  // B/row is the file's own stride (2bpp for the image form); B/plane is one 1bpp
+  // plane in the stride this reader windows in -- the earlier line printed the 2bpp
+  // stride times the height as a plane, twice the real size (review, 2026-12-01).
+  LOG_INF(kLogTag, "grey %s open: %s %ux%u, %u B/row, %lu B/plane, step %u,%u%s",
+          form == GreyForm::Image ? "page (2bpp)" : "planes", page.assetId, static_cast<unsigned>(page.nativeWidth),
+          static_cast<unsigned>(page.nativeHeight), static_cast<unsigned>(srcRowBytes_),
+          static_cast<unsigned long>(spec_.rowBytes) * spec_.nativeHeight, static_cast<unsigned>(page.windowStepX),
+          static_cast<unsigned>(page.windowStepY), encrypted_ ? ", encrypted" : "");
   return GreyOutcome::Ok;
 }
 
@@ -129,6 +149,11 @@ void GreyPageReader::close() {
   header_ = AssetHeader{};
   encrypted_ = false;
   secureWipe(iv_, sizeof(iv_));
+  raw_.reset();
+  rawRows_ = 0;
+  rawPlaneRowBytes_ = 0;
+  srcRowBytes_ = 0;
+  form_ = GreyForm::Planes;
 }
 
 void GreyPageReader::releaseReplaySource() {
@@ -163,10 +188,57 @@ GreyOutcome GreyPageReader::readPlaneRows(const GreyPlane plane, const uint32_t 
   // row's card read (WalletStore.h). A wallet locked between rows ends the page.
   if (encrypted_ && !Session::instance().hasKey()) return GreyOutcome::Locked;
   Error error = Error::None;
+  if (form_ == GreyForm::Image) {
+    // Two 2bpp bytes per plane byte: the window starts at 2 * xByte in the file's
+    // own stride and is 2 * destRowBytes wide. Read a band, unpack each row into
+    // the plane asked for, next band. The same rows are read once per plane --
+    // three passes a screen, the price WalletPipeline.kt names for this form.
+    if (!raw_ || destRowBytes > rawPlaneRowBytes_) return GreyOutcome::NoScratch;
+    if ((xByte + destRowBytes) * 2u > srcRowBytes_) return GreyOutcome::OutOfRange;
+    for (uint32_t done = 0; done < rows;) {
+      const uint32_t n = rows - done < rawRows_ ? rows - done : rawRows_;
+      if (!readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), 0, srcRowBytes_,
+                           xByte * 2u, y + done, n, raw_.get(), destRowBytes * 2u, error)) {
+        if (error == Error::Locked) return GreyOutcome::Locked;
+        return error == Error::AssetDecrypt ? GreyOutcome::DecryptFailed : GreyOutcome::ShortRead;
+      }
+      for (uint32_t r = 0; r < n; ++r) {
+        greyImageRowToPlane(raw_.get() + r * destRowBytes * 2u, dest + (done + r) * destRowBytes, destRowBytes, plane);
+      }
+      done += n;
+    }
+    return GreyOutcome::Ok;
+  }
   if (!readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()),
                        greyPlaneOffset(spec_, plane), spec_.rowBytes, xByte, y, rows, dest, destRowBytes, error)) {
     if (error == Error::Locked) return GreyOutcome::Locked;
     return error == Error::AssetDecrypt ? GreyOutcome::DecryptFailed : GreyOutcome::ShortRead;
+  }
+  return GreyOutcome::Ok;
+}
+
+GreyOutcome GreyPageReader::readImageAllPlanes(const uint32_t xByte, const uint32_t y, const uint32_t rows,
+                                               uint8_t* const base, uint8_t* const lsb, uint8_t* const msb,
+                                               const uint32_t destRowBytes) {
+  if (encrypted_ && !Session::instance().hasKey()) return GreyOutcome::Locked;
+  if (!raw_ || destRowBytes > rawPlaneRowBytes_) return GreyOutcome::NoScratch;
+  if ((xByte + destRowBytes) * 2u > srcRowBytes_) return GreyOutcome::OutOfRange;
+  Error error = Error::None;
+  for (uint32_t done = 0; done < rows;) {
+    const uint32_t n = rows - done < rawRows_ ? rows - done : rawRows_;
+    if (!readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), 0, srcRowBytes_,
+                         xByte * 2u, y + done, n, raw_.get(), destRowBytes * 2u, error)) {
+      if (error == Error::Locked) return GreyOutcome::Locked;
+      return error == Error::AssetDecrypt ? GreyOutcome::DecryptFailed : GreyOutcome::ShortRead;
+    }
+    for (uint32_t r = 0; r < n; ++r) {
+      const uint8_t* const src = raw_.get() + r * destRowBytes * 2u;
+      const size_t at = static_cast<size_t>(done + r) * destRowBytes;
+      greyImageRowToPlane(src, base + at, destRowBytes, GreyPlane::Base);
+      greyImageRowToPlane(src, lsb + at, destRowBytes, GreyPlane::Lsb);
+      greyImageRowToPlane(src, msb + at, destRowBytes, GreyPlane::Msb);
+    }
+    done += n;
   }
   return GreyOutcome::Ok;
 }
@@ -212,15 +284,36 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
 
   const uint32_t tStart = micros();
 
+  // The 2bpp page, read once: when there is room, the base pass also unpacks both
+  // planes into RAM, so the plane pass below streams from memory instead of
+  // reading the same window off the card twice more. Measured on board B
+  // (T5 S3 Pro, 960x540), 2026-12-01: three reads cost 1.20 + 2.41 s of card and a
+  // grey pan took 6.35 s. 2 x one plane is 129.6 KB there -- PSRAM on an S3. On a
+  // C3 the allocation fails and the three-pass read stays, slower but the same
+  // picture.
+  std::unique_ptr<uint8_t[]> planeCache;
+  if (form_ == GreyForm::Image) {
+    planeCache = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(rowBytes) * rows * 2u);
+    if (!planeCache) LOG_INF(kLogTag, "no room for the plane cache: reading the 2bpp window three times");
+  }
+  uint8_t* const lsbCache = planeCache ? planeCache.get() : nullptr;
+  uint8_t* const msbCache = planeCache ? planeCache.get() + static_cast<size_t>(rowBytes) * rows : nullptr;
+
   // 1. The base plane, straight into the framebuffer. Same window, same row maths
   // as the 1bpp page -- it *is* a 1bpp page, the one where black and both greys
   // are ink.
-  const GreyOutcome base = readPlaneRows(GreyPlane::Base, xByte, y, rows, renderer.getFrameBuffer(), rowBytes);
+  const GreyOutcome base =
+      planeCache ? readImageAllPlanes(xByte, y, rows, renderer.getFrameBuffer(), lsbCache, msbCache, rowBytes)
+                 : readPlaneRows(GreyPlane::Base, xByte, y, rows, renderer.getFrameBuffer(), rowBytes);
   timings.baseCardUs = micros() - tStart;
-  timings.cardBytes += rowBytes * rows;
+  // Bytes off the card, not bytes into the panel: the 2bpp form reads two source
+  // bytes per plane byte, and with the cache this pass is the only card read.
+  const uint32_t srcPerPlaneByte = form_ == GreyForm::Image ? 2u : 1u;
+  if (base == GreyOutcome::Ok) timings.cardBytes += rowBytes * rows * srcPerPlaneByte;
   if (base != GreyOutcome::Ok) {
     // Nothing has been written to the controller yet, and the framebuffer holds a
-    // half-read frame the caller is about to replace with a failure screen.
+    // half-read frame the caller is about to replace (the viewer draws the same
+    // page in 1bpp).
     return base;
   }
 
@@ -244,11 +337,19 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
     for (uint32_t band = 0; band < rows; band += kBandRows) {
       const uint32_t bandRows = (rows - band < static_cast<uint32_t>(kBandRows)) ? rows - band : kBandRows;
       const uint32_t tRead = micros();
-      planes = readPlaneRows(plane, xByte, y + band, bandRows, scratch.get(), rowBytes);
+      if (planeCache) {
+        const uint8_t* const cache = plane == GreyPlane::Lsb ? lsbCache : msbCache;
+        std::memcpy(scratch.get(), cache + static_cast<size_t>(band) * rowBytes,
+                    static_cast<size_t>(bandRows) * rowBytes);
+      } else {
+        planes = readPlaneRows(plane, xByte, y + band, bandRows, scratch.get(), rowBytes);
+      }
       const uint32_t tWrite = micros();
+      // With the cache this is a memcpy: its time still lands here (it is the
+      // fetch step of the band), but no card bytes do.
       timings.planeCardUs += tWrite - tRead;
-      timings.cardBytes += rowBytes * bandRows;
       if (planes != GreyOutcome::Ok) break;
+      if (!planeCache) timings.cardBytes += rowBytes * bandRows * srcPerPlaneByte;
       renderer.writeGrayscalePlaneStrip(plane == GreyPlane::Lsb, scratch.get(), static_cast<int>(band),
                                         static_cast<int>(bandRows));
       timings.planeWriteUs += micros() - tWrite;
@@ -261,7 +362,7 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
     // now, and the next refresh would diff them against the frame and drive nearly
     // every pixel (measured 2026-08-05, docs/eink-grayscale.md, "The window is the
     // diff"). No nudge is fired, so the panel keeps the base frame, where grey
-    // reads black; the caller replaces it with a failure screen at HALF.
+    // reads black; the caller replaces it (the viewer draws the same page in 1bpp).
     const uint32_t tCleanup = micros();
     renderer.cleanupGrayscaleWithFrameBuffer();
     renderer.resyncControllerBwRam();

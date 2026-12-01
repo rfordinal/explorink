@@ -8,6 +8,7 @@
 
 #include "MappedInputManager.h"
 #include "WalletCryptoDevice.h"
+#include "WalletTitle.h"
 #include "activities/ActivityManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -22,6 +23,13 @@ constexpr const char* kLogTag = "WALLETCODE";
 // code is why the screen exists.
 constexpr int kLabelBottomMargin = 10;
 constexpr int kLabelBandPad = 4;
+// White a band of chrome (the title, the hint boxes) must keep from any ink. The
+// blank-band test cannot tell a code's quiet zone from empty paper, so the
+// clearance stands in for it: the widest quiet zone walletgen draws today is a
+// QR's 4 modules at 16 px on the X3 (64 px), Code 128's is 10 modules at 4 px
+// (40 px) -- walletgen's own table, 2026-12-01. The symbology label keeps its
+// old, tighter rule: it is one line of text at the very bottom edge.
+constexpr int kChromeClearance = 64;
 
 }  // namespace
 
@@ -79,7 +87,7 @@ bool WalletCodeActivity::stepCode(const int delta) {
   return true;
 }
 
-bool WalletCodeActivity::drawLabel() {
+bool WalletCodeActivity::drawLabel(const int reserveBottom) {
   // ## Where the label may go
   //
   // Not "the bottom of the screen": the bottom of the screen may be part of the
@@ -97,7 +105,7 @@ bool WalletCodeActivity::drawLabel() {
   // (docs/wallet-viewer.md).
   const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
   const int height = renderer.getScreenHeight();
-  const int y = height - kLabelBottomMargin - lineHeight;
+  const int y = height - reserveBottom - kLabelBottomMargin - lineHeight;
   if (y <= 0) return false;
 
   if (renderer.getOrientation() != GfxRenderer::Portrait) {
@@ -151,9 +159,51 @@ void WalletCodeActivity::showCurrent() {
     // and the refresh would put half a barcode on the glass.
     RenderLock lock;
     loaded = wallet::Store::loadCodeIntoFrameBuffer(code_, renderer, header, error_);
+    // Chrome around the code -- which document, which code, how to step -- in the
+    // same frame, and only where the framebuffer proves there is no ink. A code
+    // screen with nothing but the code left a rider unable to tell which of two
+    // codes was up or that there was a second (wallet UX review, 2026-11-30). Both
+    // bands are tested on the pristine frame, before anything is drawn into it.
+    const auto& metrics = UITheme::getInstance().getMetrics();
+    const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+    const int height = renderer.getScreenHeight();
+    const bool portrait = renderer.getOrientation() == GfxRenderer::Portrait;
+    const wallet::PanelGeometry live = wallet::livePanel(renderer);
+    // No boxes where the theme draws none (TOUCH_ANYWHERE): then the label must not
+    // be lifted for them either.
+    bool hintsFit = loaded && portrait && codeCount_ > 1 && GUI.buttonHintsRect(renderer).height > 0 &&
+                    wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live,
+                                               height - metrics.buttonHintsHeight - kChromeClearance, height);
+    const bool titleFits = loaded && portrait &&
+                           wallet::logicalBandIsBlank(renderer.getFrameBuffer(), live, 0,
+                                                      kLabelBottomMargin + lineHeight + kChromeClearance);
     // The label goes in before the verdict, because the verdict depends on whether
-    // it could be placed. Nothing has reached the panel yet either way.
-    if (loaded) marked = drawLabel();
+    // it could be placed. Nothing has reached the panel yet either way. With hint
+    // boxes at the bottom it sits above them.
+    // With hint boxes the label sits above them; their band was just proven blank
+    // with 64 px to spare, which covers the lifted label too.
+    if (loaded) marked = drawLabel(hintsFit ? metrics.buttonHintsHeight : 0);
+    if (titleFits) {
+      char title[wallet::kTitleBufBytes];
+      wallet::displayTitle(title_[0] != '\0' ? title_ : tr(STR_WALLET), tr(STR_WALLET_PHOTO_TITLE), title,
+                           sizeof(title));
+      char which[96];
+      snprintf(which, sizeof(which), tr(STR_WALLET_CODE_TITLE), title, codeIndex_ + 1,
+               static_cast<int>(codeCount_ > 0 ? codeCount_ : 1));
+      renderer.drawCenteredText(UI_10_FONT_ID, kLabelBottomMargin, which, true, EpdFontFamily::BOLD);
+    }
+    if (hintsFit) {
+      // The side pair is not drawn here: forget the list's Up/Down so they do not
+      // stay live over the code as invisible boxes.
+      GUI.forgetHintTargets();
+      const auto labels =
+          mappedInput.mapLabels(tr(STR_BACK), nullptr, tr(STR_WALLET_CODE_PREV), tr(STR_WALLET_CODE_NEXT));
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    } else {
+      // No boxes drawn means no boxes on the input either: the list's "< Code" and
+      // "Code >" would otherwise stay live as invisible targets over the code.
+      GUI.forgetHintTargets();
+    }
     verdict = wallet::codeVerdict(loaded, code_.verified, marked);
     if (verdict == wallet::CodeVerdict::Draw) {
       // ## Refresh: HALF, and never FAST
@@ -231,7 +281,12 @@ void WalletCodeActivity::drawFailure() {
   // Directional labels, not two boxes both reading "Code". mapLabels() takes them
   // as (previous, next) and swaps them itself when the nav direction is swapped,
   // so the arrows always point where the button goes.
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), nullptr, tr(STR_WALLET_CODE_PREV), tr(STR_WALLET_CODE_NEXT));
+  // Only where there is another code to step to (stepCode() needs two), and the
+  // list's side targets are dropped: this screen has no side pair (review round 3).
+  const bool walk = codeCount_ > 1;
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), nullptr, walk ? tr(STR_WALLET_CODE_PREV) : "",
+                                            walk ? tr(STR_WALLET_CODE_NEXT) : "");
+  GUI.forgetHintTargets();
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   // HALF: replacing whatever was on the panel with text.
   renderer.displayBuffer(HalDisplay::HALF_REFRESH);

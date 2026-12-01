@@ -87,6 +87,20 @@ class WalletSyncLink {
   void killCode();
   uint8_t pairedCount();
   bool forgetAllPhones();
+  // How many pairings have completed on this link since start(): the phone's
+  // sealed PAIRED was answered "OK paired". The pairing screen compares it with
+  // the value it saw when it issued its code. The paired count cannot answer
+  // that question, because a phone that pairs again leaves the count where it
+  // was (PairedPhones::add, "Already there is success"), and the screen then
+  // read a success as "Code expired" (T-2119).
+  uint32_t pairingsLanded() const { return pairingsLanded_.load(); }
+  // Between the handshake (which spends the code) and the phone's PAIRED. Without
+  // it the screen showed "Code expired" for that moment, the same false failure.
+  // Bounded by the code's own lifetime: a stranger may send a valid first
+  // handshake message with no psk, take the NX2 and then say nothing, and the
+  // rider's screen must not read "Checking" for as long as that link stays up
+  // (review, 2026-12-01). After that it reads as the spent code it is.
+  bool pairingInProgress() const;
 
   MapTransferReceiver::Status transferStatus() const { return receiver_.status(); }
 
@@ -141,4 +155,12 @@ class WalletSyncLink {
   // in this link's life, so the first call always prints the baseline.
   uint32_t stackLogged_ = UINT32_MAX;
   uint32_t frameCount_ = 0;
+  // A PAIR handshake was answered (NX2) and its sealed PAIRED is the next frame.
+  // Under lock_. Inferred from the channel's public replies, not its private
+  // state: a sealed answer (NXS) to that next frame is "OK paired" and every
+  // refusal on that path is plain "ERR" (SyncChannel.h, onSealed, PairPending).
+  // Atomic because the pairing screen reads it unlocked to say "checking".
+  std::atomic<bool> pairAwaitingProof_{false};
+  std::atomic<uint32_t> pairArmedMs_{0};
+  std::atomic<uint32_t> pairingsLanded_{0};
 };

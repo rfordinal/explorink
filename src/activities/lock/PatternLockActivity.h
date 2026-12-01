@@ -260,6 +260,11 @@ class PatternLockActivity final : public Activity {
   bool mismatch_ = false;
   bool lockedOut_ = false;
   bool lastAttemptWrong_ = false;
+  // CONFIRM was pressed below the floor. Without a flag of its own the refused
+  // press redrew nothing and read as a dead button: the maintainer stopped at 6
+  // of 8 points on board A, pressed OK, and the panel did not move (T-2121).
+  // Cleared by any step or undo, because the count it names is then stale.
+  bool tooShort_ = false;
   // At least one speculative probe has been fired for the current walk and the
   // caller has not been told about it yet.
   bool speculativeOutstanding_ = false;

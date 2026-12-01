@@ -62,12 +62,31 @@
 // is not one. `CMD:WALLETGREY` is the same switch from a host, which is how the
 // verification runs without hands.
 //
-// ## No overlay
+// ## The controls are asked for, never timed (T-2122)
 //
-// The asset fills the panel; nothing is drawn on top of it. A level or page
-// badge would sit over the document, and every pixel here belongs to a paper the
-// rider may have to show to somebody. The failure screen is the only frame this
-// activity draws itself.
+// The asset fills the panel, and every pixel belongs to a paper the rider may
+// have to show to somebody. So a strip -- the document's name or "Zoom 2/3", and
+// the hint boxes -- is laid over the bottom of the page on entry, on a level or
+// page change and on a press against an edge, and stays until the rider hides
+// it: the right-hand box reads "Hide" wherever nothing can move across, and a tap
+// on the middle of the page does the same. A pan takes it off with the frame it
+// draws anyway. Nothing redraws on its own: the first version faded the strip
+// after 5 s, which is a flicker -- and on a grey photo a 2.6 s grey frame --
+// while an officer holds the device (wallet UX review, 2026-11-30).
+//
+// When the strip is off, its boxes are off the input too
+// (BaseTheme::forgetHintTargets), and a tap on the page answers by zone
+// (onPageTap): on the T5 S3 Pro only Back and OK are keys, so the page itself
+// has to be the control. A grey frame never carries the strip; a grey page is
+// shown in 1bpp while the strip is up and turns grey when it is hidden.
+//
+// ## A level the card does not hold is skipped (T-2123)
+//
+// The phone defers the 1:1 level until the rider asks for full resolution, so a
+// page that synced whole can still have no 1:1 file. CONFIRM used to land on
+// "This page is not on the card" with nothing offered. Now a level whose file is
+// missing is remembered for the page and skipped, the cycle goes on to the next
+// level that is there, and the overlay says where the missing one is.
 //
 // Read-only: no write path of any kind.
 class WalletViewActivity final : public Activity {
@@ -80,11 +99,32 @@ class WalletViewActivity final : public Activity {
   void loop() override;
 
  private:
-  void showCurrent(HalDisplay::RefreshMode mode);
+  // True when a frame of the document reached the panel. False when it did not:
+  // a failure screen was drawn instead, or -- only while cycleLevel() is probing
+  // -- the level's file is missing and nothing was drawn at all.
+  bool showCurrent(HalDisplay::RefreshMode mode);
+  bool fail();
+  // The strip over the bottom of the page: page, level, hints. Called under the
+  // RenderLock, between the window read and the refresh.
+  void drawOverlay();
+  // The level CONFIRM goes to next, skipping a level already known to be missing.
+  wallet::Level nextShownLevel() const;
+  // Called when a press moved nothing: brings the overlay back over the same view.
+  void showOverlayAgain();
+  // The four ways a press or a tap moves the view, shared by the keys, the hint
+  // boxes and the page's tap zones so all three mean the same thing.
+  void moveAcross(int across);
+  void moveDown(int dir, int stepDown);
+  void toggleChrome();
+  void onPageTap(int x, int y, int stepDown, int stepAcross);
+  // Travel across, for either source: a page image's pixels, or 1 when a tile
+  // grid has more than one column. Zero means LEFT/RIGHT have nothing to move.
+  uint32_t acrossLimitOfView() const;
   // The grey frame for the page on screen. `fatal` comes back true when the grey
   // asset itself is wrong, i.e. the caller must show a failure screen rather than
   // quietly drawing the 1bpp version of the same page.
-  bool showGreyPage(const wallet::PageLookup& page, bool& fatal);
+  bool showGreyPage(const wallet::PageLookup& page, const wallet::PageImageSpec& src, wallet::GreyForm form,
+                    bool& fatal);
   // The 1bpp comparison point, measured on the same page in the same session:
   // one card read plus the refresh that follows it. Printed in the same
   // WALLETGREY line shape as the grey stages, so a host captures both.
@@ -156,4 +196,22 @@ class WalletViewActivity final : public Activity {
   // pass that fetched the asset. What the arrows clamp against.
   wallet::LevelGrid grid_[wallet::kLevelCount] = {};
   wallet::Error error_ = wallet::Error::None;
+  // Levels whose file this page turned out not to have. Per page: cleared on a
+  // page change and on entry.
+  bool levelMissing_[wallet::kLevelCount] = {};
+  // Levels whose grey asset failed on this page: shown in 1bpp from then on, so a
+  // failure is paid once and not on every pan. Reset with levelMissing_.
+  bool greyFailed_[wallet::kLevelCount] = {};
+  // Levels whose whole-page grey is listed but not on the card: the phone is still
+  // holding it (SyncClass.GREY_ZOOM). The strip names it. Reset with greyFailed_.
+  bool greyOnPhone_[wallet::kLevelCount] = {};
+  bool greyChecked_[wallet::kLevelCount] = {};
+  // cycleLevel() is trying a level: a missing file then returns quietly instead of
+  // drawing the failure screen, so the cycle can go on to the next level.
+  bool probingLevel_ = false;
+  // The next document frame carries the overlay; and the one on the panel does.
+  bool overlayWanted_ = true;
+  bool overlayOnPanel_ = false;
+  // The frame on the panel is the failure screen, not a page.
+  bool failureOnPanel_ = false;
 };
