@@ -104,6 +104,9 @@ class GreyPageReader {
  private:
   GreyOutcome readPlaneRows(GreyPlane plane, uint32_t xByte, uint32_t y, uint32_t rows, uint8_t* dest,
                             uint32_t destRowBytes);
+  // Image form: one read of the 2bpp window, all three planes out of it.
+  GreyOutcome readImageAllPlanes(uint32_t xByte, uint32_t y, uint32_t rows, uint8_t* base, uint8_t* lsb, uint8_t* msb,
+                                 uint32_t destRowBytes);
 
   // The grey capture path. GrayscaleFrame replays a *drawn* frame by re-running its
   // draw callback; a wallet grey frame was never drawn -- the generator baked the

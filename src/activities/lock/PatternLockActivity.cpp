@@ -657,14 +657,15 @@ void PatternLockActivity::draw(const HalDisplay::RefreshMode mode) {
   } else {
     // UP/DOWN are the side buttons and they are fixed there, so they get labels --
     // the two directions a rider cannot find by looking at the bottom band.
-    GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    // Arrows, as on the map: the side boxes rotate their text 90 degrees clockwise,
+    // so Up (top) gets "->" and Down "<-" (MapActivity, drawPanSideHints).
+    GUI.drawSideButtonHints(renderer, "→", "←", UI_10_FONT_ID);
     // BACK undoes a step while there is one to undo, and only leaves from the
     // first point. "« Back" said "leave" on every frame, so a rider who mis-stepped
     // did not know the key that fixes it (wallet UX review, 2026-11-30).
     const bool undo = phase_ != Phase::PickStart && entry_.points() > 1;
-    const auto labels = mappedInput.mapLabels(undo ? tr(STR_PATTERN_UNDO) : tr(STR_BACK), tr(STR_OK_BUTTON),
-                                              tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    const auto labels = mappedInput.mapLabels(undo ? tr(STR_PATTERN_UNDO) : tr(STR_BACK), tr(STR_OK_BUTTON), "←", "→");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, 0, UI_10_FONT_ID, UI_10_FONT_ID);
   }
   renderer.displayBuffer(mode);
 }

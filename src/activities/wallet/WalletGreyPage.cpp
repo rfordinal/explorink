@@ -209,6 +209,32 @@ GreyOutcome GreyPageReader::readPlaneRows(const GreyPlane plane, const uint32_t 
   return GreyOutcome::Ok;
 }
 
+GreyOutcome GreyPageReader::readImageAllPlanes(const uint32_t xByte, const uint32_t y, const uint32_t rows,
+                                               uint8_t* const base, uint8_t* const lsb, uint8_t* const msb,
+                                               const uint32_t destRowBytes) {
+  if (encrypted_ && !Session::instance().hasKey()) return GreyOutcome::Locked;
+  if (!raw_ || destRowBytes > rawPlaneRowBytes_) return GreyOutcome::NoScratch;
+  if ((xByte + destRowBytes) * 2u > srcRowBytes_) return GreyOutcome::OutOfRange;
+  Error error = Error::None;
+  for (uint32_t done = 0; done < rows;) {
+    const uint32_t n = rows - done < rawRows_ ? rows - done : rawRows_;
+    if (!readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), 0, srcRowBytes_,
+                         xByte * 2u, y + done, n, raw_.get(), destRowBytes * 2u, error)) {
+      if (error == Error::Locked) return GreyOutcome::Locked;
+      return error == Error::AssetDecrypt ? GreyOutcome::DecryptFailed : GreyOutcome::ShortRead;
+    }
+    for (uint32_t r = 0; r < n; ++r) {
+      const uint8_t* const src = raw_.get() + r * destRowBytes * 2u;
+      const size_t at = static_cast<size_t>(done + r) * destRowBytes;
+      greyImageRowToPlane(src, base + at, destRowBytes, GreyPlane::Base);
+      greyImageRowToPlane(src, lsb + at, destRowBytes, GreyPlane::Lsb);
+      greyImageRowToPlane(src, msb + at, destRowBytes, GreyPlane::Msb);
+    }
+    done += n;
+  }
+  return GreyOutcome::Ok;
+}
+
 GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRenderer& renderer,
                                    const HalDisplay::RefreshMode baseMode, GreyTimings& timings) {
   timings = GreyTimings{};
@@ -250,10 +276,27 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
 
   const uint32_t tStart = micros();
 
+  // The 2bpp page, read once: when there is room, the base pass also unpacks both
+  // planes into RAM, so the plane pass below streams from memory instead of
+  // reading the same window off the card twice more. Measured on board B
+  // (T5 S3 Pro, 960x540), 2026-12-01: three reads cost 1.20 + 2.41 s of card and a
+  // grey pan took 6.35 s. 2 x one plane is 129.6 KB there -- PSRAM on an S3. On a
+  // C3 the allocation fails and the three-pass read stays, slower but the same
+  // picture.
+  std::unique_ptr<uint8_t[]> planeCache;
+  if (form_ == GreyForm::Image) {
+    planeCache = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(rowBytes) * rows * 2u);
+    if (!planeCache) LOG_INF(kLogTag, "no room for the plane cache: reading the 2bpp window three times");
+  }
+  uint8_t* const lsbCache = planeCache ? planeCache.get() : nullptr;
+  uint8_t* const msbCache = planeCache ? planeCache.get() + static_cast<size_t>(rowBytes) * rows : nullptr;
+
   // 1. The base plane, straight into the framebuffer. Same window, same row maths
   // as the 1bpp page -- it *is* a 1bpp page, the one where black and both greys
   // are ink.
-  const GreyOutcome base = readPlaneRows(GreyPlane::Base, xByte, y, rows, renderer.getFrameBuffer(), rowBytes);
+  const GreyOutcome base =
+      planeCache ? readImageAllPlanes(xByte, y, rows, renderer.getFrameBuffer(), lsbCache, msbCache, rowBytes)
+                 : readPlaneRows(GreyPlane::Base, xByte, y, rows, renderer.getFrameBuffer(), rowBytes);
   timings.baseCardUs = micros() - tStart;
   timings.cardBytes += rowBytes * rows;
   if (base != GreyOutcome::Ok) {
@@ -283,7 +326,13 @@ GreyOutcome GreyPageReader::render(const uint32_t x, const uint32_t y, GfxRender
     for (uint32_t band = 0; band < rows; band += kBandRows) {
       const uint32_t bandRows = (rows - band < static_cast<uint32_t>(kBandRows)) ? rows - band : kBandRows;
       const uint32_t tRead = micros();
-      planes = readPlaneRows(plane, xByte, y + band, bandRows, scratch.get(), rowBytes);
+      if (planeCache) {
+        const uint8_t* const cache = plane == GreyPlane::Lsb ? lsbCache : msbCache;
+        std::memcpy(scratch.get(), cache + static_cast<size_t>(band) * rowBytes,
+                    static_cast<size_t>(bandRows) * rowBytes);
+      } else {
+        planes = readPlaneRows(plane, xByte, y + band, bandRows, scratch.get(), rowBytes);
+      }
       const uint32_t tWrite = micros();
       timings.planeCardUs += tWrite - tRead;
       timings.cardBytes += rowBytes * bandRows;

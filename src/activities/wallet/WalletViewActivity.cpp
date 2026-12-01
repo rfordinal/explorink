@@ -26,6 +26,15 @@ constexpr const char* kLogTag = "WALLETVIEW";
 // enough to be usable in gloves.
 constexpr uint32_t kGreyHoldMs = 700;
 
+// Direction glyphs, exactly the map's (MapActivity.cpp, drawPanSideHints and the
+// Observe front hints). Side boxes draw their text rotated 90 degrees clockwise
+// (BaseTheme::drawSideButtonHints), so the top box (Up) gets "->" and the bottom
+// (Down) "<-" -- confirmed on hardware for the map. Front boxes are not rotated.
+constexpr const char* kArrowLeft = "←";
+constexpr const char* kArrowRight = "→";
+constexpr const char* kArrowSideUp = "→";
+constexpr const char* kArrowSideDown = "←";
+
 // A missing file, as opposed to a damaged or foreign one. Only these mean "this
 // level is not here"; anything else is a real fault and keeps its failure screen.
 bool levelFileMissing(const wallet::Error e) {
@@ -600,7 +609,7 @@ bool WalletViewActivity::showCurrent(const HalDisplay::RefreshMode mode) {
   const wallet::PageImageSpec* greySrc =
       planesMatch ? &page.greyPlanes : (imageMatches && !greyOnPhone_[li] ? &page.greyImage : nullptr);
   const wallet::GreyForm greyForm = planesMatch ? wallet::GreyForm::Planes : wallet::GreyForm::Image;
-  if (greyWanted && greySrc == nullptr && (page.greyPlanes.present || page.greyImage.present)) {
+  if (greyWanted && greySrc == nullptr && !greyOnPhone_[li] && (page.greyPlanes.present || page.greyImage.present)) {
     LOG_INF(kLogTag, "%s has no grey that covers its %ux%u page image: drawn in 1bpp", wallet::levelName(level_),
             static_cast<unsigned>(page.pageImage.nativeWidth), static_cast<unsigned>(page.pageImage.nativeHeight));
   }
@@ -858,16 +867,22 @@ void WalletViewActivity::drawOverlay() {
   const wallet::Level next = nextShownLevel();
   const char* okLabel = next == wallet::Level::Fit ? tr(STR_WALLET_LEVEL_FIT) : tr(STR_WALLET_ZOOM_IN);
   const bool panAcross = acrossLimitOfView() > 0;
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), okLabel, panAcross ? tr(STR_DIR_LEFT) : "",
-                                            panAcross ? tr(STR_DIR_RIGHT) : tr(STR_WALLET_HIDE));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  // Directions are arrows, the same glyphs and the same font the map uses for its
+  // pan boxes (MapActivity, drawPanSideHints and the Observe hints): words for a
+  // direction were the maintainer's complaint, 2026-12-01, "as in the map". Only
+  // the arrow boxes get UI_10 (the one face with U+2190-2193); "Hide" and the
+  // other words stay at the theme's size.
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), okLabel, panAcross ? kArrowLeft : "",
+                                            panAcross ? kArrowRight : tr(STR_WALLET_HIDE));
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, 0, UI_10_FONT_ID,
+                      panAcross ? UI_10_FONT_ID : 0);
   if (verticalAxisIdle()) {
     // At FIT the side pair turns pages, so it is labelled only when there is a page
     // to turn to -- a one-page document gets no side boxes at all.
     GUI.drawSideButtonHints(renderer, pages > 1 && pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
                             pages > 1 && pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
   } else {
-    GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawSideButtonHints(renderer, kArrowSideUp, kArrowSideDown, UI_10_FONT_ID);
   }
   overlayOnPanel_ = true;
 }
@@ -910,13 +925,13 @@ void WalletViewActivity::drawFailure(const HalDisplay::RefreshMode mode) {
   const bool panAcross = acrossLimitOfView() > 0;
   const auto labels = mappedInput.mapLabels(
       tr(STR_BACK), nextShownLevel() == wallet::Level::Fit ? tr(STR_WALLET_LEVEL_FIT) : tr(STR_WALLET_ZOOM_IN),
-      panAcross ? tr(STR_DIR_LEFT) : "", panAcross ? tr(STR_DIR_RIGHT) : "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+      panAcross ? kArrowLeft : "", panAcross ? kArrowRight : "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, 0, UI_10_FONT_ID, UI_10_FONT_ID);
   if (verticalAxisIdle()) {
     GUI.drawSideButtonHints(renderer, pages > 1 && pageIndex_ > 0 ? tr(STR_WALLET_PAGE_PREV) : "",
                             pages > 1 && pageIndex_ + 1 < pages ? tr(STR_WALLET_PAGE_NEXT) : "");
   } else {
-    GUI.drawSideButtonHints(renderer, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawSideButtonHints(renderer, kArrowSideUp, kArrowSideDown, UI_10_FONT_ID);
   }
   renderer.displayBuffer(mode);
   // A full HALF frame is also the cadence that clears grey residue, which is why
