@@ -562,7 +562,12 @@ correct reading. Before the key question, too: a locked rider told "unlock
 first" would unlock and still not get the page.
 
 **What it costs.** A board whose card still holds `EWA1` assets shows the
-refusal on those pages until they are sent again over BLE. Manifest v2 is
+refusal on those pages until they are sent again over BLE -- **and the phone
+does not send them again by itself** (measured on an X3 with the S10,
+2026-12-02): the app sends an asset only when that board's ledger lacks it,
+and a page confirmed over BLE before Wi-Fi overwrote it stays confirmed. A
+BLE sync then carries only the root. The repair belongs to the phone's ledger
+(T-2124), and the parent repo's T-2103 entry has the run. Manifest v2 is
 retired and every board re-syncs under T-2124, so nothing in the field is
 expected to depend on it. `countCardAssets()` counts only what the rule
 accepts, so the "your documents are still here" line does not count files no
