@@ -24,6 +24,8 @@
 #include "WalletAssetIngest.h"
 #include "WalletCryptoHost.h"
 #include "WalletKeySlot.h"
+#include "WalletPayloadVerify.h"
+#include "WalletWebGate.h"
 
 namespace {
 
@@ -982,5 +984,385 @@ TEST(WalletPanelField, OnlyTheWrongPanelRefusalCarriesTheField) {
         wallet::IngestStatus::CipherFailed, wallet::IngestStatus::WriteFailed, wallet::IngestStatus::NotActive}) {
     EXPECT_STREQ(wallet::ingestRefusalReason(status, &live, reason, sizeof(reason)),
                  wallet::ingestStatusReason(status));
+  }
+}
+
+// --- T-2103: what the card may hold, and what Wi-Fi may write --------------
+//
+// The defect these stand on, measured 2026-12-01 on an X3: the phone's own EWA1
+// asset, copied over Wi-Fi past the sealer, opened under the DEVICE's key and
+// drew a page of noise with every check passing. Three rules close it, and each
+// has its own tests below: the card holds EWA2 or nothing (AssetSource::Card),
+// a page's whole payload is checked before it is drawn (checkPayloadAgainstHeader),
+// and Wi-Fi does not write the wallet at all (webPathReachesWallet).
+
+namespace {
+
+// The phone's key: any key that is not the device's.
+const uint8_t kPhoneKey[wallet::kWalletKeyLen] = {0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+                                                  0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11,
+                                                  0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b};
+
+// The X3's FIT page image of the measured case: 792x528, 99 B/row, 52,272 B.
+wallet::PageImageSpec x3FitPage() {
+  wallet::PageImageSpec page;
+  page.present = true;
+  std::memcpy(page.assetId, "b02fd1071ca5887f", wallet::kAssetIdLen);
+  page.nativeWidth = wallet::kPanelX3.width;
+  page.nativeHeight = wallet::kPanelX3.height;
+  page.rowBytes = wallet::kPanelX3.rowBytes;
+  page.rawLen = wallet::kPanelX3.bufferBytes;
+  return page;
+}
+
+std::vector<uint8_t> buildX3PageImage(uint32_t seed = 3) {
+  return buildPlainAsset(fakePayload(wallet::kPanelX3.bufferBytes, seed), wallet::AssetType::PageImage,
+                         wallet::kBitDepth1, wallet::kPanelX3.width, wallet::kPanelX3.height, 1);
+}
+
+// What the phone writes and what the Wi-Fi path put on the card verbatim: EWA1,
+// encrypted under the phone's key with the content IV (android WalletCrypto.kt,
+// FLAG_CONTENT_IV).
+std::vector<uint8_t> encryptLikeThePhone(std::vector<uint8_t> file, const char* assetId) {
+  file[20] = wallet::kFlagEncrypted | wallet::kFlagContentIv;
+  wallet::AssetHeader header;
+  EXPECT_TRUE(wallet::parseAssetHeader(file.data(), file.size(), header));
+  uint8_t iv[wallet::kAssetIvLen];
+  EXPECT_TRUE(wallet::buildAssetIvForAsset(header, assetId, iv));
+  wallet::host::ctrXor(kPhoneKey, iv, 0, file.data() + header.payloadOffset(), file.size() - header.payloadOffset());
+  return file;
+}
+
+// HalFile's read and seek, over bytes in memory.
+struct SeekableMemFile {
+  std::vector<uint8_t> bytes;
+  size_t pos = 0;
+  bool seekSet(uint32_t at) {
+    if (at > bytes.size()) return false;
+    pos = at;
+    return true;
+  }
+  int read(void* buf, size_t count) {
+    const size_t n = std::min(count, bytes.size() - pos);
+    std::memcpy(buf, bytes.data() + pos, n);
+    pos += n;
+    return static_cast<int>(n);
+  }
+};
+
+// The device's decrypt, bound to a key the test chooses.
+wallet::Error hostDecrypt(void* ctx, const uint8_t iv[wallet::kAssetIvLen], uint32_t offset, uint8_t* data,
+                          size_t len) {
+  wallet::host::ctrXor(static_cast<const uint8_t*>(ctx), iv, offset, data, len);
+  return wallet::Error::None;
+}
+
+// A key that goes away after `allowed` chunks: the wallet locking mid-check.
+struct LockingKey {
+  int allowed = 0;
+};
+
+wallet::Error lockingDecrypt(void* ctx, const uint8_t iv[wallet::kAssetIvLen], uint32_t offset, uint8_t* data,
+                             size_t len) {
+  auto* k = static_cast<LockingKey*>(ctx);
+  if (k->allowed-- <= 0) return wallet::Error::Locked;
+  wallet::host::ctrXor(kKey, iv, offset, data, len);
+  return wallet::Error::None;
+}
+
+// The whole check the page readers run on open, against `deviceKey`.
+wallet::Error verifyAsTheDeviceWould(const std::vector<uint8_t>& onCard, const uint8_t* deviceKey,
+                                     size_t scratchBytes = 4096) {
+  wallet::AssetHeader header;
+  if (!wallet::parseAssetHeader(onCard.data(), onCard.size(), header)) return wallet::Error::BadAsset;
+  const bool encrypted = (header.flags & wallet::kFlagEncrypted) != 0;
+  uint8_t iv[wallet::kAssetIvLen] = {0};
+  if (encrypted && !wallet::buildAssetIvForAsset(header, "b02fd1071ca5887f", iv)) return wallet::Error::BadAsset;
+  SeekableMemFile file{onCard};
+  std::vector<uint8_t> scratch(scratchBytes);
+  return wallet::checkPayloadAgainstHeader(file, header, encrypted, iv, scratch.data(), scratch.size(), hostDecrypt,
+                                           const_cast<uint8_t*>(deviceKey));
+}
+
+}  // namespace
+
+TEST(WalletCardRule, ThePhonesEwa1CopiedOverWifiIsRefusedNotDrawn) {
+  // The measured case, byte for byte in shape: a page image the phone
+  // encrypted, sitting on the card under the name the manifest gives it.
+  const wallet::PageImageSpec page = x3FitPage();
+  const std::vector<uint8_t> onCard = encryptLikeThePhone(buildX3PageImage(), page.assetId);
+  wallet::AssetHeader header;
+
+  // What the reader used to do: the header is well formed, the key is held,
+  // so the page opened...
+  ASSERT_EQ(wallet::checkPageImage(onCard.data(), onCard.size(), page, wallet::kPanelX3, header, /*haveKey=*/true),
+            wallet::AssetCheck::Ok);
+  // ...and decrypted under the device's key to something that is not the
+  // document. This is the noise on the X3's panel.
+  EXPECT_EQ(verifyAsTheDeviceWould(onCard, kKey), wallet::Error::AssetDecrypt);
+
+  // The card rule refuses it before a byte of payload is read, with an error
+  // the panel names -- and the same refusal locked or unlocked, because no key
+  // this device will ever hold opens it.
+  EXPECT_EQ(wallet::checkPageImage(onCard.data(), onCard.size(), page, wallet::kPanelX3, header, true,
+                                   wallet::AssetSource::Card),
+            wallet::AssetCheck::NotSealed);
+  EXPECT_EQ(wallet::checkPageImage(onCard.data(), onCard.size(), page, wallet::kPanelX3, header, false,
+                                   wallet::AssetSource::Card),
+            wallet::AssetCheck::NotSealed)
+      << "a locked rider told 'unlock first' would unlock and still not get the page";
+  EXPECT_FALSE(wallet::assetMayRestOnCard(header));
+}
+
+TEST(WalletCardRule, AClearEwa1OnTheCardIsRefusedToo) {
+  // Nobody encrypted it, so it would draw -- as if it were the rider's document.
+  // Every gate a reader uses, with and without a key.
+  const std::vector<uint8_t> tile = buildX4Tile();
+  const wallet::PageImageSpec page = x3FitPage();
+  const std::vector<uint8_t> pageImage = buildX3PageImage();
+  wallet::AssetHeader h;
+  for (const bool key : {false, true}) {
+    EXPECT_EQ(wallet::checkAssetForPanel(tile.data(), tile.size(), wallet::kPanelX4, h, key, wallet::AssetSource::Card),
+              wallet::AssetCheck::NotSealed);
+    EXPECT_EQ(wallet::checkCodeAsset(tile.data(), tile.size(), wallet::kPanelX4, h, key, wallet::AssetSource::Card),
+              wallet::AssetCheck::NotSealed);
+    EXPECT_EQ(wallet::checkPageImage(pageImage.data(), pageImage.size(), page, wallet::kPanelX3, h, key,
+                                     wallet::AssetSource::Card),
+              wallet::AssetCheck::NotSealed);
+  }
+  // The two grey gates take the same rule: grey is more rows of the same path.
+  const std::vector<uint8_t> grey = buildPlainAsset(fakePayload(64), wallet::AssetType::GreyPlanes, wallet::kBitDepth2,
+                                                    page.nativeWidth, page.nativeHeight, 1);
+  const std::vector<uint8_t> grey2bpp = buildPlainAsset(fakePayload(64), wallet::AssetType::PageImageGrey,
+                                                        wallet::kBitDepth2, page.nativeWidth, page.nativeHeight, 1);
+  for (const bool key : {false, true}) {
+    EXPECT_EQ(
+        wallet::checkGreyPlanes(grey.data(), grey.size(), page, wallet::kPanelX3, h, key, wallet::AssetSource::Card),
+        wallet::AssetCheck::NotSealed);
+    EXPECT_EQ(wallet::checkGreyImage(grey2bpp.data(), grey2bpp.size(), page, wallet::kPanelX3, h, key,
+                                     wallet::AssetSource::Card),
+              wallet::AssetCheck::NotSealed);
+  }
+  // The laptop's tree is EWA1 in the clear by design, and the host preview and
+  // the format tests read exactly that. The default is the generator's.
+  EXPECT_EQ(wallet::checkAssetForPanel(tile.data(), tile.size(), wallet::kPanelX4, h), wallet::AssetCheck::Ok);
+  EXPECT_EQ(wallet::checkPageImage(pageImage.data(), pageImage.size(), page, wallet::kPanelX3, h),
+            wallet::AssetCheck::Ok);
+}
+
+TEST(WalletCardRule, WhatTheSealerWritesIsWhatTheCardRuleAccepts) {
+  // The other half: the rule must not refuse what a board legitimately holds.
+  // Sealed by the BLE path's own ingest, checked by the readers' own gates.
+  const std::vector<uint8_t> tile = buildX4Tile();
+  const SealRun run = seal(tile, 180, crc32Of(tile));
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+  wallet::AssetHeader h;
+  EXPECT_EQ(wallet::checkAssetForPanel(run.sealed.data(), run.sealed.size(), wallet::kPanelX4, h, true,
+                                       wallet::AssetSource::Card),
+            wallet::AssetCheck::Ok);
+  EXPECT_TRUE(wallet::assetMayRestOnCard(h));
+  // Locked, it is the key that is missing, not the asset that is wrong.
+  EXPECT_EQ(wallet::checkAssetForPanel(run.sealed.data(), run.sealed.size(), wallet::kPanelX4, h, false,
+                                       wallet::AssetSource::Card),
+            wallet::AssetCheck::Encrypted);
+
+  // A sealed page image, through the page gate and the whole-payload check.
+  const wallet::PageImageSpec page = x3FitPage();
+  const std::vector<uint8_t> image = buildX3PageImage();
+  const SealRun pageRun = seal(image, 244, crc32Of(image), wallet::kPanelX3);
+  ASSERT_EQ(pageRun.status, wallet::IngestStatus::Complete);
+  EXPECT_EQ(wallet::checkPageImage(pageRun.sealed.data(), pageRun.sealed.size(), page, wallet::kPanelX3, h, true,
+                                   wallet::AssetSource::Card),
+            wallet::AssetCheck::Ok);
+  // Every scratch size the device might settle for, including one that does not
+  // divide the payload and the 512-byte floor.
+  for (const size_t scratch : {4096u, 512u, 1000u, 52272u, 70000u}) {
+    EXPECT_EQ(verifyAsTheDeviceWould(pageRun.sealed, kKey, scratch), wallet::Error::None) << scratch;
+  }
+}
+
+TEST(WalletCardRule, AnEwa2TheDeviceCannotOpenSaysSoInsteadOfDrawing) {
+  const std::vector<uint8_t> image = buildX3PageImage();
+  const SealRun run = seal(image, 244, crc32Of(image), wallet::kPanelX3);
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+
+  // Another device's key: a card moved between boards, or an EWA2 written onto
+  // the card off the device. Passes every header gate; fails here.
+  EXPECT_EQ(verifyAsTheDeviceWould(run.sealed, kPhoneKey), wallet::Error::AssetDecrypt);
+
+  // One flipped payload byte anywhere -- first chunk, last byte.
+  for (const size_t at : {size_t{wallet::kSealedAssetHeaderBytes}, run.sealed.size() - 1}) {
+    std::vector<uint8_t> damaged = run.sealed;
+    damaged[at] ^= 0x01;
+    EXPECT_EQ(verifyAsTheDeviceWould(damaged, kKey), wallet::Error::AssetDecrypt) << at;
+  }
+
+  // Cut short: the file ends before rawLen.
+  std::vector<uint8_t> cut(run.sealed.begin(), run.sealed.end() - 1);
+  EXPECT_EQ(verifyAsTheDeviceWould(cut, kKey), wallet::Error::ShortRead);
+
+  // The wallet locking part-way: Locked, never a verdict about the file.
+  wallet::AssetHeader header;
+  ASSERT_TRUE(wallet::parseAssetHeader(run.sealed.data(), run.sealed.size(), header));
+  uint8_t iv[wallet::kAssetIvLen];
+  ASSERT_TRUE(wallet::buildAssetIvForAsset(header, "b02fd1071ca5887f", iv));
+  SeekableMemFile file{run.sealed};
+  std::vector<uint8_t> scratch(4096, 0);
+  LockingKey key{3};
+  EXPECT_EQ(
+      wallet::checkPayloadAgainstHeader(file, header, true, iv, scratch.data(), scratch.size(), lockingDecrypt, &key),
+      wallet::Error::Locked);
+  // And the scratch, which held the document in the clear, is wiped either way.
+  EXPECT_TRUE(std::all_of(scratch.begin(), scratch.end(), [](uint8_t b) { return b == 0; }));
+
+  // No scratch at all is the device's out-of-memory answer, not a verdict.
+  EXPECT_EQ(
+      wallet::checkPayloadAgainstHeader(file, header, true, iv, nullptr, 0, hostDecrypt, const_cast<uint8_t*>(kKey)),
+      wallet::Error::NoMemory);
+}
+
+TEST(WalletWebGate, NoWalletPathIsWritableOverWifi) {
+  // Every name the sealed install writes, the directory, and its ancestors.
+  for (const char* path :
+       {"/explorink/wallet", "/explorink/wallet/", "/explorink/wallet/index.enc", "/explorink/wallet/index.bak",
+        "/explorink/wallet/l/0000000000000001.enc", "/explorink/wallet/m/0000000000000001.enc",
+        "/explorink/wallet/b0/b02fd1071ca5887f.dat", "/explorink/wallet/b0", "/explorink", "/explorink/", "/", "",
+        "explorink/wallet/index.enc"}) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+}
+
+TEST(WalletWebGate, EverySpellingFatResolvesToTheWalletIsRefused) {
+  // The spellings the BLE receiver learned one review at a time
+  // (MapTransferPath.h): case, FAT's trimming, dot components, and the 8.3
+  // alias `explorink` answers to because it is nine characters long.
+  for (const char* path : {
+           "/EXPLORINK/WALLET/INDEX.ENC",
+           "/ExplorInk/Wallet/b0/B02FD1071CA5887F.DAT",
+           "/ explorink/wallet/index.enc",
+           "/explorink/ wallet/index.enc",
+           "/explorink./wallet/index.enc",
+           "/explorink/wallet. /index.enc",
+           "/explorink/wallet /index.enc",
+           "/EXPLOR~1/wallet/index.enc",
+           "/EXPLOR~2/WALLET/INDEX.BAK",
+           "/EX1234~1/wallet",
+           "/explorink/WALLET~1/index.enc",
+           "/EXPLOR~1",
+           "/explorink/./wallet/index.enc",
+           "/x/../explorink/wallet/index.enc",
+           "/explorink/wallet/../wallet/index.enc",
+           "/a/.../b",
+           "/a/ /b",
+           "//explorink//wallet//index.enc",
+       }) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+}
+
+TEST(WalletWebGate, EverythingElseStaysWritable) {
+  // The rule is meant to be wider than the wallet, never wider than that: maps,
+  // routes, books and the rest of /explorink are what Wi-Fi is for.
+  for (const char* path :
+       {"/explorink/tiles/12/2264/1416.tib", "/explorink/routes/ride.gpx", "/explorink/walletx", "/explorink/wallets/a",
+        "/explorink/my wallet/a", "/books/a.epub", "/explorinkx/wallet/a", "/notes.txt", "/explorink/tiles/~tmp"}) {
+    EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+}
+
+namespace {
+void countYields(void* ctx) { ++*static_cast<int*>(ctx); }
+}  // namespace
+
+TEST(WalletCardRule, TheCheckHandsTheCpuBackBetweenChunks) {
+  // A 1:1 grey page runs for seconds; without a call between chunks the loop
+  // task starves the idle task the 5 s watchdog watches (review, 2026-12-02).
+  const std::vector<uint8_t> image = buildX3PageImage();
+  const SealRun run = seal(image, 244, crc32Of(image), wallet::kPanelX3);
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+  wallet::AssetHeader header;
+  ASSERT_TRUE(wallet::parseAssetHeader(run.sealed.data(), run.sealed.size(), header));
+  uint8_t iv[wallet::kAssetIvLen];
+  ASSERT_TRUE(wallet::buildAssetIvForAsset(header, "b02fd1071ca5887f", iv));
+  SeekableMemFile file{run.sealed};
+  std::vector<uint8_t> scratch(4096);
+  int yields = 0;
+  EXPECT_EQ(wallet::checkPayloadAgainstHeader(file, header, true, iv, scratch.data(), scratch.size(), hostDecrypt,
+                                              const_cast<uint8_t*>(kKey), countYields, &yields),
+            wallet::Error::None);
+  EXPECT_EQ(yields, static_cast<int>((header.rawLen + 4095) / 4096));
+}
+
+TEST(WalletWebGate, OnlyTheAliasesOfTheCardRootCountAsIt) {
+  // `explorink` is nine characters, so FAT gives it a short alias: EXPLOR~1,
+  // EXPLO~10 after collisions, or Windows' hash form EX1A2B~1. Those are the
+  // card root. Any other name with a `~` is somebody's file -- a card written on
+  // Windows has plenty -- and stays writable.
+  for (const char* path : {"/EXPLOR~1/wallet/index.enc", "/explo~12/wallet", "/EX1A2B~1/wallet/index.bak",
+                           "/ex9f~3/WALLET", "/EXPLOR~1", "/explorink/WALLE~1/x"}) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+  for (const char* path : {"/Book~1.epub", "/My~Docs/x~y.epub", "/notes~1.txt", "/EXPLOR~1.TXT", "/EXPLORE~X/wallet",
+                           "/MAPS~1/wallet/index.enc", "/EXPLOR~/wallet", "/~1/wallet", "/explorink/tiles~1/a"}) {
+    EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+}
+
+TEST(WalletWebGate, TheLegacyRootIsTheCardRootAfterTheNextBoot) {
+  // CardRootMigration renames /trailink to /explorink when the latter is absent,
+  // so a wallet planted under the old name is a wallet after a reboot.
+  for (const char* path : {"/trailink/wallet/index.enc", "/TRAILINK/Wallet/b0/0123456789abcdef.dat", "/trailink"}) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+  EXPECT_FALSE(wallet::webPathReachesWallet("/trailink/tiles/a.tib"));
+}
+
+TEST(WalletWebGate, AnEmbeddedNulIsRefused) {
+  // The gate reads length() bytes and Storage reads to the first NUL, so the two
+  // would answer about different strings.
+  const char path[] = "/explorink/wallet\0x";
+  EXPECT_TRUE(wallet::webPathReachesWallet(path, sizeof(path) - 1));
+  const char benign[] = "/books/a\0b";
+  EXPECT_TRUE(wallet::webPathReachesWallet(benign, sizeof(benign) - 1));
+}
+
+TEST(WalletWebGate, CreatingAMissingCardRootIsAllowed) {
+  // mkdir / MKCOL of /explorink on a fresh card harms nothing. Moving, renaming
+  // or deleting it would take the wallet along, so only creation is let through,
+  // and never for the wallet itself or the card root `/`.
+  using wallet::WebAncestor;
+  EXPECT_FALSE(wallet::webPathReachesWallet("/explorink", WebAncestor::MayCreate));
+  EXPECT_FALSE(wallet::webPathReachesWallet("/EXPLOR~1", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorink", WebAncestor::Refuse));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet/l", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/", WebAncestor::MayCreate));
+  // Not the legacy root: a second root next to an unmigrated /trailink makes the
+  // boot migration refuse, and the wallet under it is stranded.
+  EXPECT_TRUE(wallet::webPathReachesWallet("/trailink", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/TRAILINK", WebAncestor::MayCreate));
+  // Nor through a child: mkdir creates missing parents, so /trailink/x makes
+  // /trailink (review round 4). Writing a file there creates no parent.
+  EXPECT_TRUE(wallet::webPathReachesWallet("/trailink/x", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/trailink/x/y", WebAncestor::MayCreate));
+  EXPECT_FALSE(wallet::webPathReachesWallet("/trailink/x.gpx", WebAncestor::Refuse));
+  // A child of /explorink may be created, since making /explorink is harmless.
+  EXPECT_FALSE(wallet::webPathReachesWallet("/explorink/routes", WebAncestor::MayCreate));
+}
+
+TEST(WalletWebGate, SdFatsOwnCollisionAliasIsTheCardRootToo) {
+  // FatFile::makeUniqueSfn() (SdFat 2.3.1): three letters, `~`, four HEX digits
+  // from millis(). The device makes it when it creates /explorink on a card whose
+  // root already holds an EXPLOR~1 ("Explorations"). Review round 2 found the
+  // gate accepting only decimal after the `~` (2026-12-02).
+  for (const char* path : {"/EXP~1A2B/wallet/index.enc", "/exp~00ff/wallet", "/EXP~FFFF", "/EXP~1234/WALLET/l/x"}) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+  // Linux vfat with `nonumtail`: the first eight letters, no `~` at all.
+  EXPECT_TRUE(wallet::webPathReachesWallet("/EXPLORIN/wallet/index.enc"));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorin"));
+  // And still not every `~`: a hash-form head must be hex, a tail must be hex.
+  for (const char* path : {"/EXTRA~1/wallet", "/EXP~1G2B/wallet", "/EXPLORI/wallet", "/EXP~1A2B.TXT"}) {
+    EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
   }
 }

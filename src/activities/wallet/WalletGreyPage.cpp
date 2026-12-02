@@ -32,6 +32,8 @@ Error greyOutcomeToError(const GreyOutcome outcome) {
       return Error::None;
     case GreyOutcome::Missing:
       return Error::NoAsset;
+    case GreyOutcome::NotSealed:
+      return Error::AssetNotSealed;
     case GreyOutcome::WrongPanel:
       return Error::AssetWrongSize;
     case GreyOutcome::Locked:
@@ -83,8 +85,9 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
   // same rule as every other asset: grey is not a second crypto path, it is more
   // rows of the same one (docs/wallet-crypto.md).
   const bool haveKey = Session::instance().hasKey();
-  const AssetCheck check = form == GreyForm::Image ? checkGreyImage(raw, rawLen, page, live, header_, haveKey)
-                                                   : checkGreyPlanes(raw, rawLen, page, live, header_, haveKey);
+  const AssetCheck check = form == GreyForm::Image
+                               ? checkGreyImage(raw, rawLen, page, live, header_, haveKey, AssetSource::Card)
+                               : checkGreyPlanes(raw, rawLen, page, live, header_, haveKey, AssetSource::Card);
   if (check != AssetCheck::Ok) {
     LOG_ERR(kLogTag, "grey asset %s refused: type %u depth %u %ux%u rawLen %lu vs manifest %ux%u/%u B row, rawLen %lu",
             path, static_cast<unsigned>(header_.assetType), static_cast<unsigned>(header_.bitDepth),
@@ -96,6 +99,8 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
     switch (check) {
       case AssetCheck::Encrypted:
         return GreyOutcome::Locked;
+      case AssetCheck::NotSealed:
+        return GreyOutcome::NotSealed;
       case AssetCheck::WrongPanel:
         return GreyOutcome::WrongPanel;
       default:
@@ -108,6 +113,29 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
     LOG_ERR(kLogTag, "grey asset %s has no usable IV", page.assetId);
     file_.close();
     return GreyOutcome::BadAsset;
+  }
+  // The whole payload once, before any plane reaches the panel -- grey is more
+  // rows of the 1bpp path, and so is the reason it needs this (WalletStore.h,
+  // verifyPagePayload).
+  {
+    Error verifyError = Error::None;
+    if (!verifyPagePayload(file_, header_, encrypted_, iv_, verifyError)) {
+      file_.close();
+      secureWipe(iv_, sizeof(iv_));
+      encrypted_ = false;
+      switch (verifyError) {
+        case Error::Locked:
+          return GreyOutcome::Locked;
+        case Error::ShortRead:
+          return GreyOutcome::ShortRead;
+        case Error::NoMemory:
+          // No heap for the check: a capability answer, so the viewer falls back
+          // to the 1bpp page, which runs the same check on its own file.
+          return GreyOutcome::NoScratch;
+        default:
+          return GreyOutcome::DecryptFailed;
+      }
+    }
   }
   form_ = form;
   srcRowBytes_ = page.rowBytes;
