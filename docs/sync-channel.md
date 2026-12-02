@@ -798,6 +798,90 @@ The self-test runs right after a `CMD:`, which lifts the CPU out of power
 saving; the handshake runs on the NimBLE host task with BLE up. Not measured
 further.
 
+### The root's OK says what the card holds unsealed (T-2124)
+
+**The rule.** After a root installs, the device answers
+`OK <bytes> <crc32hex> unsealed <32 hex>` when its card holds a wallet file it
+will not draw and a document still names. Otherwise it answers the old
+`OK <bytes> <crc32hex>`, byte for byte. Code: `src/activities/wallet/WalletUnsealed.h`
+(format and reasons), `WalletStore.cpp` `cardUnsealedFilter` (the walk),
+`MapTransferReceiver.cpp` `reportUnsealed` (the reply).
+
+**Why the device has to say it.** The phone resends an asset only when its
+ledger for this board lacks it. Nothing on the wire ever took an asset back out
+of that ledger: `ERR missing <id>` covers list pages and chunks. A card that
+held the phone's own `EWA1` (Wi-Fi before T-2103), or a file from a card
+reader, stayed refused for good while the phone said "Sent.".
+
+**What counts.** An asset id a chunk in `m/` names, whose `.dat` is on the card
+and fails `cardAssetNeedsResend()`: not sealed by this device
+(`assetMayRestOnCard`, the card rule) or no readable header at all. After the
+install's sweep, `m/` holds what the live root and its backup reach, so these
+are files a document in the list uses.
+
+**The walk starts at the chunks, never at the directory.** Assets are never
+swept, so a card keeps the `EWA1` files of every deleted document. Measured on
+the X3, 2026-12-02, at `bce2a0f6` (which scanned the directory): 295 `.dat`,
+267 unsealed, 265 of them left by an earlier 50-document wallet. They set most
+bins, and the phone resent seven good assets instead of the two staged ones --
+in every session, because nothing removes an orphan. Walking the chunks, an
+orphan is never opened.
+
+**A named file that is absent sets no bin.** The deferred 1:1 level is named in
+every chunk and often never sent. A bin set for it would drop the good assets
+sharing it in every session.
+
+**Where "a document uses it" is not exact.** `m/` matches what the roots reach
+only after a sweep. A document deleted in this sync is still reached through
+`index.bak`, so its bad files set bins once; the next root install sweeps them.
+A sweep that keeps being skipped (no heap, a backup that does not read whole)
+leaves orphan chunks in `m/`, and the files they name set bins until a sweep
+runs. Both cost resends of good assets, never a wrong answer. A bad file the
+phone will not send is the phone's to settle (parent repo
+`docs/android-wallet.md`, 14.19, the mark).
+
+**No SD open inside the parser.** The ids one chunk names are collected into a
+heap table (256 raw ids, 2 kB) while it is parsed, and opened after. An open
+from inside the parser's callback would stack SdFat on the JSON parser on the
+NimBLE host task.
+
+**Why a filter and not a list of ids.** A sealed status line holds 63
+characters (`SyncChannel.h`, `kMaxStatusLineLen`). An asset id is 16. A list
+fits three ids, and the case this exists for is a whole wallet. 128 bins of the
+id's first byte (`& 0x7F`) fit any card in one line, ride the reply the root
+already gets, and need no new frame and no state between frames. "OK 8192
+ffffffff unsealed <32 hex>" is 58 characters (host test
+`WalletUnsealed.TheLongestRootOkFitsOneSealedLine`).
+
+**Why on the root and not a request of its own.** The phone sends the root at
+the start of every Bluetooth sync, before any asset. A separate request would
+cost a round trip and a frame type and would answer the same question at the
+same moment. The phone that most needs the answer is the one that believes
+everything is delivered, and the root is the only frame it sends then.
+
+**What it costs.** Every root install parses every chunk in `m/` once more
+(the install's own check parsed them already) and opens one header per named
+asset. The receiver logs each run:
+`unsealed walk: C chunks, N named, O opened, R to resend, walk ok, T ms`.
+Both loops hand the CPU back every 100 ms. Two things only a board answers:
+the time until the root's `OK` (the phone gives up after 30 s,
+`WalletBleTransport.VERDICT_TIMEOUT_MS`), and the host task's stack margin
+("host task stack free" on the same root's `done` line).
+
+| board, env | card | walk | root `begin` to `done` | host stack free | before the change |
+|---|---|---|---|---|---|
+| X3, `default` | 5 documents, 2 staged `EWA1`, 285 orphans | 1 chunk, 15 named, 10 opened, 2 to resend, 403 ms | 1,124 ms | 1,368 B | 1,568 B (`92260579`) |
+| X3, `default` | same, 10 staged `EWA1` | same shape, 10 to resend, 447 ms | 1,184 ms | 1,360 B | |
+| T5 S3 Pro B, `t5s3pro` | 2 documents, clean | 1 chunk, 6 named, 4 opened, 0 to resend, 303 ms | 1,883 ms | 1,832 B | 1,912 B (same board, `t2124-wallet-full`) |
+
+Measured 2026-12-02 at `9cc80239`, from the receiver's own log lines. Both
+margins stay above 1 KB; the C3 lost about 200 B. `bce2a0f6`'s directory scan
+over the X3's 295 files took 1,411 ms and is gone. `env:x4pro` built, not run
+on a board.
+
+**Host tests:** `WalletUnsealed.*` in `test/wallet/WalletIngestTest.cpp`.
+**Mutants:** `test/mutation/t2124-unsealed.json`, 15/15 killed.
+
 ### What is still open
 
 - **The phone.** T-174. Until then the laptop is the only sender, and the

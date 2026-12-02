@@ -562,16 +562,17 @@ correct reading. Before the key question, too: a locked rider told "unlock
 first" would unlock and still not get the page.
 
 **What it costs.** A board whose card still holds `EWA1` assets shows the
-refusal on those pages until they are sent again over BLE -- **and the phone
-does not send them again by itself** (measured on an X3 with the S10,
-2026-12-02): the app sends an asset only when that board's ledger lacks it,
-and a page confirmed over BLE before Wi-Fi overwrote it stays confirmed. A
-BLE sync then carries only the root. The repair belongs to the phone's ledger
-(T-2124), and the parent repo's T-2103 entry has the run. Manifest v2 is
-retired and every board re-syncs under T-2124, so nothing in the field is
-expected to depend on it. `countCardAssets()` counts only what the rule
-accepts, so the "your documents are still here" line does not count files no
-reader opens.
+refusal on those pages until they are sent again over BLE. Until T-2124's fix
+the phone never did that by itself (measured on an X3 with the S10,
+2026-12-02): it sends an asset only when that board's ledger lacks it, and a
+page confirmed over BLE before Wi-Fi overwrote it stayed confirmed, so a BLE
+sync carried only the root. Two things now repair it. The device says, in its
+answer to every root, which bins of asset ids it holds unsealed
+(`docs/sync-channel.md`, "The root's OK says what the card holds unsealed"),
+and the phone drops a confirmation that a later Wi-Fi upload overwrote (parent
+repo `docs/android-wallet.md`, 14.19). `countCardAssets()` counts only what the
+rule accepts, so the "your documents are still here" line does not count files
+no reader opens.
 
 **And Wi-Fi does not write the wallet at all.** The web server and WebDAV
 refuse every wallet path, every verb (`docs/webserver-endpoints.md`, "The

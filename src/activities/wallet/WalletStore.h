@@ -9,6 +9,7 @@
 #include "WalletError.h"
 #include "WalletManifestParser.h"
 #include "WalletManifestReader.h"
+#include "WalletUnsealed.h"
 
 class GfxRenderer;
 
@@ -80,6 +81,13 @@ bool forEachReachableAt(const char* rootFile, RefSink visit, Error& error, bool*
 // docs/wallet-sync.md. Recovery proper is a resync from the phone, which is the
 // authority (brief 43).
 void countCardAssets(uint16_t& assets, uint16_t& codes);
+
+// What the card holds that the phone has to send again, as the filter the
+// root's `OK` carries (WalletUnsealed.h has the format and why). Reads every
+// chunk in m/ and opens only the assets they name, so an orphan never counts.
+// True when a bin is set; `scan` keeps the filter and the counts for the
+// caller's log line. Read-only.
+bool cardUnsealedFilter(UnsealedScan& scan);
 
 // readAssetHeaderBytes() lives in WalletAsset.h, header-only, so the host test
 // reaches the same function every device reader calls.

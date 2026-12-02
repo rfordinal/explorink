@@ -24,7 +24,9 @@
 #include "WalletAssetIngest.h"
 #include "WalletCryptoHost.h"
 #include "WalletKeySlot.h"
+#include "WalletManifestParser.h"
 #include "WalletPayloadVerify.h"
+#include "WalletUnsealed.h"
 #include "WalletWebGate.h"
 
 namespace {
@@ -1365,4 +1367,166 @@ TEST(WalletWebGate, SdFatsOwnCollisionAliasIsTheCardRootToo) {
   for (const char* path : {"/EXTRA~1/wallet", "/EXP~1G2B/wallet", "/EXPLORI/wallet", "/EXP~1A2B.TXT"}) {
     EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
   }
+}
+
+// --- T-2124 (a): the device says what it holds unsealed --------------------
+//
+// The phone resends an asset only when this board's ledger lacks it, and
+// nothing ever took an asset back out of that ledger. So a card that holds a
+// file the device will not draw stayed refused for ever, with the phone saying
+// "Sent." (X3, 2026-12-02). The root's `OK` now carries a filter of what the
+// phone has to send again (WalletUnsealed.h).
+
+namespace {
+
+std::string tailOf(const wallet::UnsealedFilter& f) {
+  char out[64];
+  wallet::formatUnsealedTail(f, out, sizeof(out));
+  return out;
+}
+
+}  // namespace
+
+TEST(WalletUnsealed, EveryFileTheCardRuleRefusesIsAskedForAgain) {
+  // The measured case: the phone's own encrypted EWA1, copied over Wi-Fi.
+  const wallet::PageImageSpec page = x3FitPage();
+  const std::vector<uint8_t> phones = encryptLikeThePhone(buildX3PageImage(), page.assetId);
+  EXPECT_TRUE(wallet::cardAssetNeedsResend(phones.data(), phones.size()));
+  // A clear EWA1: a card in a reader, or walletgen's tree copied over.
+  const std::vector<uint8_t> clear = buildX4Tile();
+  EXPECT_TRUE(wallet::cardAssetNeedsResend(clear.data(), clear.size()));
+  // Not an asset at all: overwritten, or cut short before its header.
+  std::vector<uint8_t> junk(64, 0x5A);
+  EXPECT_TRUE(wallet::cardAssetNeedsResend(junk.data(), junk.size()));
+  EXPECT_TRUE(wallet::cardAssetNeedsResend(nullptr, 0)) << "a header that did not read";
+}
+
+TEST(WalletUnsealed, WhatTheSealerWroteIsNeverAskedForAgain) {
+  // The other half, and the one that costs if it is wrong: a sealed file
+  // flagged would be resent in every session for ever.
+  const std::vector<uint8_t> tile = buildX4Tile();
+  const SealRun run = seal(tile, 180, crc32Of(tile));
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+  EXPECT_FALSE(wallet::cardAssetNeedsResend(run.sealed.data(), run.sealed.size()));
+  // The same answer as the readers' own rule, from the same header.
+  wallet::AssetHeader h;
+  ASSERT_TRUE(wallet::parseAssetHeader(run.sealed.data(), run.sealed.size(), h));
+  EXPECT_TRUE(wallet::assetMayRestOnCard(h));
+}
+
+TEST(WalletUnsealed, TheBinIsTheFirstByteLowSevenBits) {
+  // The phone computes the same number from the same id
+  // (WalletSyncQueue.unsealedBin); a drift here resends the wrong assets.
+  EXPECT_EQ(wallet::unsealedBin("0c5901686dec30b8"), 0x0c);
+  EXPECT_EQ(wallet::unsealedBin("b02fd1071ca5887f"), 0x30);
+  EXPECT_EQ(wallet::unsealedBin("ffffffffffffffff"), 0x7f);
+  EXPECT_EQ(wallet::unsealedBin("80aaaaaaaaaaaaaa"), 0x00);
+  EXPECT_EQ(wallet::unsealedBin("B02FD1071CA5887F"), 0x30) << "case does not move a bin";
+  EXPECT_EQ(wallet::unsealedBin("b02fd1071ca5887"), -1);
+  EXPECT_EQ(wallet::unsealedBin("../../../etc/pwd"), -1);
+}
+
+TEST(WalletUnsealed, TheTailIsByteOrderedLowBitFirst) {
+  wallet::UnsealedFilter f;
+  EXPECT_EQ(tailOf(f), "") << "a clean card answers exactly the old OK";
+  f.set(0);
+  f.set(9);
+  f.set(127);
+  EXPECT_EQ(tailOf(f), " unsealed 01020000000000000000000000000080");
+  EXPECT_TRUE(f.test(9));
+  EXPECT_FALSE(f.test(8));
+  f.set(128);  // out of range: ignored, not wrapped
+  f.set(-1);
+  EXPECT_EQ(tailOf(f), " unsealed 01020000000000000000000000000080");
+}
+
+TEST(WalletUnsealed, TheLongestRootOkFitsOneSealedLine) {
+  // A sealed status line holds 63 characters (SyncChannel.h). The biggest root
+  // is 8 KB, so "OK 8192"; a CRC is 8 hex digits.
+  wallet::UnsealedFilter f;
+  for (int b = 0; b < 128; ++b) f.set(b);
+  char line[128];
+  std::snprintf(line, sizeof(line), "OK %lu %08lx%s", 99999ul, 0xffffffffUL, tailOf(f).c_str());
+  EXPECT_LE(std::strlen(line), 63u) << line;
+  // And a buffer too small writes nothing rather than half a filter the phone
+  // would read as a different set of bins.
+  char small[20];
+  EXPECT_EQ(wallet::formatUnsealedTail(f, small, sizeof(small)), 0u);
+  EXPECT_STREQ(small, "");
+}
+
+TEST(WalletUnsealed, ANamedFileThatIsNotSealedSetsItsBin) {
+  // The X3 of 2026-12-02 after the staging: the phone's EWA1 under a name the
+  // list uses.
+  const wallet::PageImageSpec page = x3FitPage();
+  const std::vector<uint8_t> phones = encryptLikeThePhone(buildX3PageImage(), page.assetId);
+  wallet::UnsealedFilter f;
+  EXPECT_TRUE(wallet::noteNamedAsset(f, "0c5901686dec30b8", true, phones.data(), phones.size()));
+  EXPECT_TRUE(f.test(0x0c));
+  // A header that did not read is a file to send again too.
+  EXPECT_TRUE(wallet::noteNamedAsset(f, "2f84da32951c2b33", true, nullptr, 0));
+  EXPECT_TRUE(f.test(0x2f));
+}
+
+TEST(WalletUnsealed, ANamedSealedFileSetsNoBin) {
+  const std::vector<uint8_t> tile = buildX4Tile();
+  const SealRun run = seal(tile, 180, crc32Of(tile));
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+  wallet::UnsealedFilter f;
+  EXPECT_FALSE(wallet::noteNamedAsset(f, "0c5901686dec30b8", true, run.sealed.data(), run.sealed.size()));
+  EXPECT_FALSE(f.any());
+}
+
+TEST(WalletUnsealed, ANamedFileThatIsAbsentSetsNoBin) {
+  // The deferred 1:1 level is named in every chunk and often never sent. A bin
+  // set for it would drop the good assets sharing that bin in every session,
+  // and nothing the phone does would ever clear it.
+  wallet::UnsealedFilter f;
+  EXPECT_FALSE(wallet::noteNamedAsset(f, "0c5901686dec30b8", false, nullptr, 0));
+  EXPECT_FALSE(f.any());
+}
+
+TEST(WalletUnsealed, AnIdThatIsNotOneSetsNoBin) {
+  const std::vector<uint8_t> clear = buildX4Tile();
+  wallet::UnsealedFilter f;
+  EXPECT_FALSE(wallet::noteNamedAsset(f, "../../etc/passwd", true, clear.data(), clear.size()));
+  EXPECT_FALSE(f.any());
+}
+
+TEST(WalletUnsealed, TheChunkWalkSeesEveryAssetIdAChunkHolds) {
+  // Tiles, both page images, grey planes, a code, at two levels and two pages
+  // -- and a level this firmware does not know, which it cannot draw either.
+  const char* chunk = R"({"pages":[
+    {"item":"0000000000000001","page":0,"levels":{
+      "fit":{"cols":1,"rows":1,"assets":[{"assetId":"1100000000000001","col":0,"row":0}],
+             "pageImage":{"assetId":"1200000000000001","nativeWidth":800},
+             "greyPlanes":{"assetId":"1300000000000001"}},
+      "detail":{"cols":2,"rows":2,"greyPageImage":{"assetId":"1400000000000001"},
+                "assets":[{"assetId":"1500000000000001"},{"assetId":"1500000000000002"}]},
+      "future":{"pageImage":{"assetId":"1600000000000001"}}},
+     "codes":[{"id":"c001","symbology":"qr","verified":true,"assetId":"1700000000000001"}]},
+    {"item":"0000000000000002","page":3,"levels":{
+      "fit":{"pageImage":{"assetId":"1800000000000001"}}},
+     "codes":[{"id":"x","assetId":"19000000000000012"},{"id":"y","assetId":"zz00000000000001"}]}]})";
+  struct Seen {
+    std::vector<std::string> ids;
+  } seen;
+  wallet::ManifestParser parser;
+  parser.beginChunkAssets(
+      wallet::AssetIdSink{&seen, [](void* ctx, const char* id) { static_cast<Seen*>(ctx)->ids.emplace_back(id); }});
+  // Fed in bites of 7, so an id is cut across feeds the way the card's 256 B
+  // bites cut it.
+  const size_t n = std::strlen(chunk);
+  for (size_t at = 0; at < n; at += 7) parser.feed(chunk + at, std::min<size_t>(7, n - at));
+  EXPECT_FALSE(parser.hasError());
+  const std::vector<std::string> want = {"1100000000000001", "1200000000000001", "1300000000000001",
+                                         "1400000000000001", "1500000000000001", "1500000000000002",
+                                         "1700000000000001", "1800000000000001"};
+  EXPECT_EQ(seen.ids, want) << "a 17-character id and a non-hex one are not ids";
+
+  // Any other mode leaves the sink alone, even with the same chunk.
+  seen.ids.clear();
+  parser.beginChunkPage("0000000000000001", 0, wallet::Level::Fit, 0, 0);
+  parser.feed(chunk, std::strlen(chunk));
+  EXPECT_TRUE(seen.ids.empty());
 }

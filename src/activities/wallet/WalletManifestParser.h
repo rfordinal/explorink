@@ -126,6 +126,15 @@ struct RefSink {
   void (*fn)(void* ctx, ManifestKind kind, const char* id, uint32_t count) = nullptr;
 };
 
+// Every asset id a chunk names, wanted or not: page images, grey planes, grey
+// page images, tiles and codes. For the device's report of what it holds
+// unsealed (WalletUnsealed.h), which counts a bad file only when a document
+// still uses it.
+struct AssetIdSink {
+  void* ctx = nullptr;
+  void (*fn)(void* ctx, const char* assetId) = nullptr;
+};
+
 class ManifestParser {
  public:
   ManifestParser();
@@ -149,6 +158,9 @@ class ManifestParser {
   // Chunk: code number `codeInRun` across item `itemId`'s pages
   // [firstPage, firstPage + pageCount), in page order.
   void beginChunkCode(const char* itemId, uint16_t firstPage, uint16_t pageCount, uint16_t codeInRun);
+  // Chunk: every asset id in the file, in file order, to `sink`. Nothing else is
+  // kept. Ids that are not 16 hex characters are not passed on.
+  void beginChunkAssets(AssetIdSink sink);
 
   void feed(const char* data, size_t len);
 
@@ -173,7 +185,7 @@ class ManifestParser {
   uint32_t pageRecordsSeen() const { return pageRecordsSeen_; }
 
  private:
-  enum class Mode : uint8_t { Root, ListItems, EntryPage, EntryCode, ChunkPage, ChunkCode };
+  enum class Mode : uint8_t { Root, ListItems, EntryPage, EntryCode, ChunkPage, ChunkCode, ChunkAssets };
 
   // Where in the document we are. One entry per open object/array, so the
   // meaning of a key never depends on guessing a depth number.
@@ -238,6 +250,7 @@ class ManifestParser {
   StreamingJsonParser parser;
   Mode mode = Mode::Root;
   RefSink sink_;
+  AssetIdSink assetSink_;
 
   Ctx stack[kMaxDepth] = {};
   uint8_t depth = 0;
