@@ -25,6 +25,36 @@ namespace {
 
 constexpr const char* kLogTag = "MAPXFER";
 
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+// After a root install: what on the card the phone has to send again, as the
+// tail of the root's `OK` (wallet/WalletUnsealed.h). Run here and not inside
+// the install, because a card that holds bad files has nothing wrong with its
+// list -- the root installs either way, and only the answer changes.
+//
+// Every root, every session: the phone sends the root at the start of each
+// Bluetooth sync, and the rider who most needs this answer -- one whose phone
+// believes everything is delivered -- has no other moment the device speaks.
+// The cost line below is what decides whether that stays affordable.
+//
+// The scan state is ~600 B, so it is on the heap: this is the NimBLE host task,
+// and its stack was measured to the last kilobyte under T-2124.
+void reportUnsealed(char* tail, const size_t cap) {
+  tail[0] = '\0';
+  auto scan = makeUniqueNoThrow<wallet::UnsealedScan>();
+  if (!scan) {
+    LOG_ERR(kLogTag, "OOM: unsealed scan skipped");
+    return;
+  }
+  const uint32_t started = millis();
+  wallet::UnsealedFilter filter;
+  if (wallet::cardUnsealedFilter(filter, *scan)) wallet::formatUnsealedTail(filter, tail, cap);
+  LOG_INF(kLogTag, "unsealed scan: %u files, %u to resend, %u named, walk %s, %lu ms",
+          static_cast<unsigned>(scan->filesSeen), static_cast<unsigned>(scan->needResend),
+          static_cast<unsigned>(scan->tracked), scan->walkIncomplete ? "incomplete" : "ok",
+          static_cast<unsigned long>(millis() - started));
+}
+#endif
+
 // Read-back buffer for the completion CRC check. One-shot heap allocation,
 // held only for the duration of computePartCrc32() (freed at scope exit,
 // before the OK/ERR status line goes out) -- not a member, so it costs
@@ -843,6 +873,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
       abandon(wallet::manifestIngestReason(fed));
       return;
     }
+    if (manifestKind_ == wallet::ManifestKind::Root) reportUnsealed(unsealedTail, sizeof(unsealedTail));
   } else if (walletIngest_) {
     // A wallet asset is encrypted into a scratch copy and written from there,
     // so this one path does copy -- the arriving bytes are NimBLE's buffer and
@@ -942,6 +973,9 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
 #endif
 
   uint32_t actualCrc = 0;
+  // The root's `OK` grows " unsealed <32 hex>" when the card holds files the
+  // phone has to send again (WalletUnsealed.h). Empty for everything else.
+  char unsealedTail[48] = {0};
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
   if (manifestIngest_) {
     // Same weaker guarantee as an asset, and for the same reason: the card
@@ -1109,9 +1143,11 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
     ++tileSeq_;
   }
 
-  char reply[48];
-  snprintf(reply, sizeof(reply), "OK %lu %08lx", static_cast<unsigned long>(bytes),
-           static_cast<unsigned long>(actualCrc));
+  // 64: a sealed status line holds 63 characters (SyncChannel.h,
+  // kMaxStatusLineLen), and "OK 8192 0123abcd unsealed <32 hex>" is 58.
+  char reply[64];
+  snprintf(reply, sizeof(reply), "OK %lu %08lx%s", static_cast<unsigned long>(bytes),
+           static_cast<unsigned long>(actualCrc), unsealedTail);
   sendStatus(reply);
   // The high-water mark is the measurement behind the decision to do SD I/O
   // on the NimBLE host task rather than hand chunks to a worker: if this ever

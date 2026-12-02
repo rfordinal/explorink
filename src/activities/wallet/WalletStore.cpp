@@ -421,6 +421,112 @@ void countCardAssets(uint16_t& assets, uint16_t& codes) {
           static_cast<unsigned>(codes));
 }
 
+namespace {
+
+// The two scans below run on the NimBLE host task, after a root install. Hand
+// the CPU back every ~100 ms, same reasoning as VerifyYield below: a card of a
+// few hundred files is seconds of SD work on a C3 and the 5 s watchdog watches
+// the idle task.
+void yieldEvery100ms(uint32_t& lastMs) {
+  const uint32_t now = millis();
+  if (now - lastMs < 100) return;
+  lastMs = now;
+  vTaskDelay(1);
+}
+
+// "<16 hex><suffix>" -> the 16 hex, or false.
+bool idFromName(const char* name, const char* suffix, char out[kAssetIdBufBytes]) {
+  const size_t len = std::strlen(name);
+  const size_t sufLen = std::strlen(suffix);
+  if (len != kAssetIdLen + sufLen || std::strcmp(name + kAssetIdLen, suffix) != 0) return false;
+  std::memcpy(out, name, kAssetIdLen);
+  out[kAssetIdLen] = '\0';
+  return isValidAssetId(out);
+}
+
+void noteNamedAsset(void* ctx, const char* assetId) { static_cast<UnsealedScan*>(ctx)->noteNamed(assetId); }
+
+// Every chunk file in m/ that names a tracked id marks it. m/ after an install's
+// sweep is what the live root and its backup reach (WalletManifestInstall.h).
+// Names are copied out first: a chunk is fed while nothing else is open.
+void markNamedByChunks(UnsealedScan& scan, uint32_t& lastYield) {
+  size_t count = 0;
+  {
+    HalFile dir;
+    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) {
+      scan.walkIncomplete = true;
+      return;
+    }
+    char name[40] = {0};
+    char id[kAssetIdBufBytes];
+    for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+      if (!entry.isDirectory() && entry.getName(name, sizeof(name)) && idFromName(name, ".enc", id)) ++count;
+    }
+  }
+  if (count == 0) return;
+  auto ids = makeUniqueNoThrow<char[]>(count * kAssetIdBufBytes);
+  auto parser = makeUniqueNoThrow<ManifestParser>();
+  if (!ids || !parser) {
+    // Without the walk every tracked file counts (UnsealedScan::walkIncomplete).
+    LOG_ERR(kLogTag, "OOM: unsealed walk over %u chunks", static_cast<unsigned>(count));
+    scan.walkIncomplete = true;
+    return;
+  }
+  size_t listed = 0;
+  {
+    HalFile dir;
+    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) {
+      scan.walkIncomplete = true;
+      return;
+    }
+    char name[40] = {0};
+    for (auto entry = dir.openNextFile(); entry && listed < count; entry = dir.openNextFile()) {
+      if (entry.isDirectory() || !entry.getName(name, sizeof(name))) continue;
+      if (idFromName(name, ".enc", ids.get() + listed * kAssetIdBufBytes)) ++listed;
+    }
+  }
+  for (size_t i = 0; i < listed; ++i) {
+    const char* id = ids.get() + i * kAssetIdBufBytes;
+    char path[64];
+    Error error = Error::None;
+    parser->beginChunkAssets(AssetIdSink{&scan, noteNamedAsset});
+    if (!buildManifestFilePath(ManifestKind::Chunk, id, path, sizeof(path)) ||
+        !feedSealedFile(path, ManifestKind::Chunk, id, *parser, error) || parser->hasError()) {
+      scan.walkIncomplete = true;
+    }
+    yieldEvery100ms(lastYield);
+  }
+}
+
+}  // namespace
+
+bool cardUnsealedFilter(UnsealedFilter& out, UnsealedScan& scan) {
+  out = UnsealedFilter{};
+  scan = UnsealedScan{};
+  uint32_t lastYield = millis();
+  HalFile root;
+  if (!Storage.openFileForRead(kLogTag, kWalletDir, root) || !root.isDirectory()) return false;
+  char nameBuf[40] = {0};
+  char id[kAssetIdBufBytes];
+  for (auto shard = root.openNextFile(); shard; shard = root.openNextFile()) {
+    if (!shard.isDirectory()) continue;
+    for (auto entry = shard.openNextFile(); entry; entry = shard.openNextFile()) {
+      if (entry.isDirectory() || !entry.getName(nameBuf, sizeof(nameBuf))) continue;
+      if (!idFromName(nameBuf, ".dat", id)) continue;
+      if (scan.filesSeen < 0xFFFF) ++scan.filesSeen;
+      uint8_t head[kAssetHeaderMaxBytes] = {0};
+      size_t headLen = 0;
+      if (!readAssetHeaderBytes(entry, head, headLen)) headLen = 0;
+      if (cardAssetNeedsResend(head, headLen)) scan.addNeedsResend(id);
+      yieldEvery100ms(lastYield);
+    }
+  }
+  if (scan.needResend == 0) return false;
+  markNamedByChunks(scan, lastYield);
+  out = scan.filter();
+  return out.any();
+}
+
 bool readCardWalletVersion(uint32_t& out) {
   out = 0;
   // Only the root's cleartext header: 26 bytes, no key. This is what lets a

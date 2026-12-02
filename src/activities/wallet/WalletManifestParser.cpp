@@ -55,6 +55,7 @@ void ManifestParser::reset(const Mode m) {
   parser.reset();
   mode = m;
   sink_ = RefSink{};
+  assetSink_ = AssetIdSink{};
   depth = 0;
   extraDepth = 0;
   overflowed = false;
@@ -148,6 +149,11 @@ void ManifestParser::beginChunkCode(const char* item, const uint16_t firstPage, 
   wantFirstPage = firstPage;
   wantPageCount = pageCount;
   wantCodeInRun = codeInRun;
+}
+
+void ManifestParser::beginChunkAssets(const AssetIdSink sink) {
+  reset(Mode::ChunkAssets);
+  assetSink_ = sink;
 }
 
 void ManifestParser::feed(const char* data, size_t len) { parser.feed(data, len); }
@@ -426,6 +432,16 @@ void ManifestParser::onBool(const bool value) {
 }
 
 void ManifestParser::onString(const char* value, size_t len) {
+  // Every place an asset id can sit, whatever the record: the report of
+  // unsealed files must see the ids no browse lookup ever asks for. Exact
+  // length first -- copyText cuts a longer string to a valid-looking 16.
+  if (mode == Mode::ChunkAssets && assetSink_.fn != nullptr && keyIs("assetId") && len == kAssetIdLen &&
+      (top() == Ctx::Asset || top() == Ctx::PageImage || top() == Ctx::Code)) {
+    char id[kAssetIdBufBytes];
+    std::memcpy(id, value, kAssetIdLen);
+    id[kAssetIdLen] = '\0';
+    if (isValidAssetId(id)) assetSink_.fn(assetSink_.ctx, id);
+  }
   switch (top()) {
     case Ctx::ListPair:
     case Ctx::Run:
