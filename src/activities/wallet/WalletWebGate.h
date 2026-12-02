@@ -43,10 +43,9 @@
 //   - `.` and `..`, which are real directory entries on FAT: a `..` the web
 //     layer did not resolve walks the tree.
 //   - **the 8.3 alias.** `explorink` is nine characters, so it also answers to a
-//     `~` short name: `EXPLOR~1` as SdFat and Windows make it, `EXPLO~10` after
-//     enough collisions, or Windows' hash form `EX1A2B~1`. A first component
-//     with a `~` is treated as `explorink` when the part before the `~` is a
-//     prefix of `EXPLORINK` or is `EX` plus hex digits -- not for any `~`:
+//     short name -- every form is listed at componentMayAlias() below. A first
+//     component is treated as `explorink` only when it fits one of them -- not
+//     for any `~`:
 //     the first version refused every root file with a `~` in its name, and a
 //     card written on Windows has plenty (review, 2026-12-02). `wallet` fits
 //     8.3 and gets no `~` alias, but `WALLE~1`-shaped names are refused too:
@@ -91,27 +90,42 @@ inline bool componentEqualFold(const char* part, size_t len, std::string_view na
   return true;
 }
 
-// Could this component be FAT's short alias of `longName`? The part before the
-// `~` is a prefix of the long name (EXPLOR~1, EXPLO~10) or, Windows' collision
-// form, its first two letters plus hex digits (EX1A2B~1). The part after the
-// `~` is digits. A short name is at most eight characters with no extension,
-// since none of the protected names has a dot.
+inline bool isHexChar(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+
+// Could this component be FAT's short alias of `longName`? Every form a writer
+// on the desk produces, from its source:
+//
+//   - `EXPLOR~1` .. `EXPLOR~4`, `EXPLO~10`: a prefix of the name, `~`, digits
+//     (SdFat makeSFN, Windows, macOS).
+//   - `EXP~1A2B`: **SdFat's own collision form** -- three letters, `~`, four
+//     HEX digits from millis() (`FatFile::makeUniqueSfn()`, SdFat 2.3.1
+//     FatFileLFN.cpp). The device makes this one itself when it creates
+//     `/explorink` on a card whose root already holds an `EXPLOR~1`, e.g. a
+//     folder called "Explorations". Round 1 of the review accepted decimal
+//     digits only after the `~`, which let ~85 % of these through; round 2
+//     caught it (2026-12-02).
+//   - `EX1A2B~1`: Windows' hash form -- two letters, four hex digits, `~N`.
+//   - `EXPLORIN`: Linux vfat mounted `nonumtail`, the first eight letters and
+//     no `~` at all.
+//
+// So: at most eight characters, and either the first eight letters of the name,
+// or a `~` whose head is a prefix of the name (or its first two letters plus
+// hex) and whose tail is hex digits. No dot: none of the protected names has an
+// extension, so neither has its alias.
 inline bool componentMayAlias(const char* part, size_t len, const char* longName) {
   if (len > 8) return false;
-  const char* tilde = static_cast<const char*>(std::memchr(part, '~', len));
-  if (tilde == nullptr || tilde == part) return false;
-  const size_t head = static_cast<size_t>(tilde - part);
-  for (const char* d = tilde + 1; d < part + len; ++d) {
-    if (*d < '0' || *d > '9') return false;
-  }
-  if (tilde + 1 == part + len) return false;
   const size_t nameLen = std::strlen(longName);
+  if (nameLen > 8 && len == 8 && componentEqualFold(part, 8, std::string_view(longName, 8))) return true;
+  const char* tilde = static_cast<const char*>(std::memchr(part, '~', len));
+  if (tilde == nullptr || tilde == part || tilde + 1 == part + len) return false;
+  for (const char* d = tilde + 1; d < part + len; ++d) {
+    if (!isHexChar(*d)) return false;
+  }
+  const size_t head = static_cast<size_t>(tilde - part);
   if (head <= nameLen && componentEqualFold(part, head, std::string_view(longName, head))) return true;
   if (head > 2 && componentEqualFold(part, 2, std::string_view(longName, 2))) {
-    for (size_t i = 2; i < head; ++i) {
-      const char c = part[i];
-      const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-      if (!hex) return false;
+    for (size_t k = 2; k < head; ++k) {
+      if (!isHexChar(part[k])) return false;
     }
     return true;
   }

@@ -537,7 +537,8 @@ path on the card, which is T-2103.
 device's sealer wrote it: `EWA2`. Every reader -- the whole-screen tile, the
 code, the 1bpp page image and both grey forms -- passes `AssetSource::Card` to
 its gate, and an `EWA1` header returns `AssetCheck::NotSealed`, which the panel
-shows as "Page not sealed here. Send it again" (`Error::AssetNotSealed`).
+shows as "Not sealed here. Send it again" (`Error::AssetNotSealed`; it said
+"Page not ..." until review round 1, but the code screen shows it too).
 `WalletAsset.h`, `AssetSource`, has the reasoning beside the code. The laptop's
 tree keeps `EWA1`: the host preview and the format tests pass the default,
 `AssetSource::GeneratorTree`.
@@ -888,9 +889,13 @@ section).
 
 So both page readers check the **whole payload once, on open**, before any
 window reaches the panel: `verifyPagePayload()` (`WalletStore.cpp`) reads it in
-4 KB chunks (512 B if the heap is fragmented), decrypts each with the key
+4 KB chunks (512 B if the heap is fragmented; with neither, `Error::NoMemory`,
+"Not enough memory. Try again"), decrypts each with the key
 borrowed per chunk, hashes the plaintext and compares the header's prefix. A
-mismatch is `Error::AssetDecrypt`, "This page did not decrypt". The loop is
+mismatch is `Error::AssetDecrypt`, "This page did not decrypt". It hands the
+CPU back every ~100 ms (`vTaskDelay(1)`): a 1:1 grey page is up to three
+585 KB planes, longer at 352 kB/s than the 5 s task watchdog allows a loop that
+never yields -- read off the code in review, not seen on a board. The loop is
 `checkPayloadAgainstHeader()` in `WalletPayloadVerify.h`, a template over the
 file type so the host suite drives the same code against OpenSSL
 (`WalletCardRule.*` in `test/wallet/WalletIngestTest.cpp`).

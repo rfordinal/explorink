@@ -255,7 +255,7 @@
   {
     "id": "gate-any-tilde-is-alias",
     "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "  if (tilde == nullptr || tilde == part) return false;",
+    "old": "  if (tilde == nullptr || tilde == part || tilde + 1 == part + len) return false;",
     "new": "  if (tilde == nullptr) return false;\n  return true;",
     "targets": [
       "WalletTest"
@@ -339,5 +339,38 @@
     ],
     "filter": "WalletCardRule*:WalletWebGate*",
     "why": "blames the framebuffer"
+  },
+  {
+    "id": "alias-decimal-tail-only",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "    if (!isHexChar(*d)) return false;",
+    "new": "    if (*d < '0' || *d > '9') return false;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "SdFat's EXP~1A2B walks past"
+  },
+  {
+    "id": "alias-no-nonumtail",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (nameLen > 8 && len == 8 &&",
+    "new": "  if (false &&",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "EXPLORIN walks past"
+  },
+  {
+    "id": "alias-hash-head-not-hex",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "      if (!isHexChar(part[k])) return false;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "EXTRA~1 refused as the card root"
   }
 ]

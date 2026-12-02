@@ -1263,9 +1263,9 @@ TEST(WalletWebGate, EverySpellingFatResolvesToTheWalletIsRefused) {
 TEST(WalletWebGate, EverythingElseStaysWritable) {
   // The rule is meant to be wider than the wallet, never wider than that: maps,
   // routes, books and the rest of /explorink are what Wi-Fi is for.
-  for (const char* path : {"/explorink/tiles/12/2264/1416.tib", "/explorink/routes/ride.gpx", "/explorink/walletx",
-                           "/explorink/wallets/a", "/explorink/my wallet/a", "/books/a.epub", "/explorinkx/wallet/a",
-                           "/explorin/wallet/index.enc", "/notes.txt", "/explorink/tiles/~tmp"}) {
+  for (const char* path :
+       {"/explorink/tiles/12/2264/1416.tib", "/explorink/routes/ride.gpx", "/explorink/walletx", "/explorink/wallets/a",
+        "/explorink/my wallet/a", "/books/a.epub", "/explorinkx/wallet/a", "/notes.txt", "/explorink/tiles/~tmp"}) {
     EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
   }
 }
@@ -1337,4 +1337,21 @@ TEST(WalletWebGate, CreatingAMissingCardRootIsAllowed) {
   EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet", WebAncestor::MayCreate));
   EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet/l", WebAncestor::MayCreate));
   EXPECT_TRUE(wallet::webPathReachesWallet("/", WebAncestor::MayCreate));
+}
+
+TEST(WalletWebGate, SdFatsOwnCollisionAliasIsTheCardRootToo) {
+  // FatFile::makeUniqueSfn() (SdFat 2.3.1): three letters, `~`, four HEX digits
+  // from millis(). The device makes it when it creates /explorink on a card whose
+  // root already holds an EXPLOR~1 ("Explorations"). Review round 2 found the
+  // gate accepting only decimal after the `~` (2026-12-02).
+  for (const char* path : {"/EXP~1A2B/wallet/index.enc", "/exp~00ff/wallet", "/EXP~FFFF", "/EXP~1234/WALLET/l/x"}) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+  // Linux vfat with `nonumtail`: the first eight letters, no `~` at all.
+  EXPECT_TRUE(wallet::webPathReachesWallet("/EXPLORIN/wallet/index.enc"));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorin"));
+  // And still not every `~`: a hash-form head must be hex, a tail must be hex.
+  for (const char* path : {"/EXTRA~1/wallet", "/EXP~1G2B/wallet", "/EXPLORI/wallet", "/EXP~1A2B.TXT"}) {
+    EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
 }

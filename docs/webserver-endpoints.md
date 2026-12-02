@@ -103,16 +103,27 @@ a rename or a move:
 - `/explorink/wallet` and everything under it -- `index.enc`, `index.bak`,
   `l/*`, `m/*` and the assets;
 - its parents, `/` and `/explorink`, because moving or deleting a parent acts on
-  the wallet without naming it;
+  the wallet without naming it. **Creating** a missing `/explorink` with
+  `/mkdir` or `MKCOL` is allowed: it harms nothing, and a fresh card otherwise
+  had no way to grow the tree over Wi-Fi;
+- the legacy root `/trailink` the same way, because `CardRootMigration` renames
+  it to `/explorink` at boot when `/explorink` is absent;
 - every spelling FAT resolves to those: any case, leading spaces, trailing dots
-  and spaces, `.` and `..` components anywhere, and a `~` in either of the first
-  two components, because `explorink` is nine characters and also answers to
-  an 8.3 alias such as `EXPLOR~1`.
+  and spaces, `.` and `..` components anywhere, an embedded NUL, and every short
+  alias `explorink` (nine characters) can carry: `EXPLOR~1`, `EXPLO~10`,
+  SdFat's own collision form `EXP~1A2B` (hex, `FatFile::makeUniqueSfn()`),
+  Windows' `EX1A2B~1`, and Linux `nonumtail`'s `EXPLORIN`.
 
-The rule is deliberately a little wider than the wallet -- `/notes~1.txt` at the
-root is refused too -- and never wider than that: `/explorink/tiles/...`,
+The alias rule is narrow on purpose. The first version refused any `~` in the
+first two components, which also refused `/Book~1.epub` at the root -- and a
+card written on Windows is full of such names. The second accepted only decimal
+digits after the `~`, which let SdFat's hex collision alias through. Both were
+found in review on 2026-12-02. What stays refused beyond the wallet is a handful
+of short root names such as `/EX~1`; `/explorink/tiles/...`,
 `/explorink/routes/...` and the rest are written as before
-(`WalletWebGate.EverythingElseStaysWritable`).
+(`WalletWebGate.EverythingElseStaysWritable`,
+`WalletWebGate.OnlyTheAliasesOfTheCardRootCountAsIt`,
+`WalletWebGate.SdFatsOwnCollisionAliasIsTheCardRootToo`).
 
 **Why refuse rather than seal.** The phone's Wi-Fi sync wrote its own `EWA1`
 assets through `/upload` past the device's sealer, and an X3 drew a whole wallet
