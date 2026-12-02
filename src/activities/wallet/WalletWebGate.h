@@ -187,7 +187,12 @@ inline bool webPathReachesWallet(const char* path, size_t len, const WebAncestor
   // rounds 3 and 4, 2026-12-02).
   if (rootMayBeLegacy && ancestor == WebAncestor::MayCreate) return true;
   // The card root itself: the wallet's parent. Moving, renaming or deleting it
-  // takes the wallet along; creating a missing `/explorink` is harmless.
+  // takes the wallet along; creating a missing `/explorink` is harmless. Even
+  // next to an unmigrated `/trailink` (review round 5): the migration runs at
+  // every boot before Wi-Fi can, and removes an EMPTY `/explorink` and retries
+  // the move (CardRootMigration.cpp, the Refuse case). A non-empty one is the
+  // residual T-2054 already carries -- PowerLog and friends create
+  // `/explorink/...` on their own, with no Wi-Fi involved.
   if (count == 1) return ancestor == WebAncestor::Refuse;
   return componentMayBe(comp[1], compLen[1], "wallet");
 }
