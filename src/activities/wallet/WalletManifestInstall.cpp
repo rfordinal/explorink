@@ -118,6 +118,7 @@ size_t scanDir(const char* dir, const bool isList, SweepEntry* out, const size_t
   size_t n = 0;
   char name[40] = {0};
   for (auto entry = root.openNextFile(); entry; entry = root.openNextFile()) {
+    yieldIfDue();  // a directory of a big old wallet's files (T-2127)
     if (entry.isDirectory() || !entry.getName(name, sizeof(name))) continue;
     if (std::strlen(name) != kManifestFileIdLen * 2 + 4 || std::strcmp(name + kManifestFileIdLen * 2, ".enc") != 0) {
       continue;
@@ -161,6 +162,7 @@ void removeParts(const char* dir) {
     }
     if (!found) return;
     if (!Storage.remove(path)) return;
+    yieldIfDue();
   }
 }
 
@@ -220,6 +222,7 @@ void sweep() {
       continue;
     }
     if (Storage.remove(path)) ++removed;
+    yieldIfDue();  // a FAT remove is tens of ms, and an old wallet leaves dozens (T-2127)
   }
   // No log line here: this runs on the NimBLE host task at its deepest, and a
   // formatted log line (a 256 B buffer plus newlib's printf) was the deepest thing

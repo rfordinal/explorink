@@ -32,6 +32,33 @@ Error missingFileError(const ManifestKind kind) {
   return kind == ManifestKind::Root ? Error::NoManifest : Error::ManifestPartMissing;
 }
 
+}  // namespace
+
+// One clock for every caller, not one per loop (T-2127). A root install runs
+// verifyTreeAt, then sweep() reads the live tree and the whole backup tree,
+// then the unsealed walk -- all inside the NimBLE host task's write callback,
+// and only the walk used to yield. On T5 S3 Pro A, 2026-12-02, the 5 s task
+// watchdog (it watches the idle task) reset the board right after a root went
+// in over a card whose backup was a 50-document wallet
+// (docs/crashes/2026-12-02-t5s3pro-a-v3-root-install in the parent repo). That
+// the unyielding install was the long part is read off the code, not measured. A clock per loop would also restart at every loop, so a long run of
+// short loops never yields at all.
+//
+// Not synchronised: two tasks racing on a uint32_t can only make a yield come
+// early or late, never skip the delay for good.
+namespace {
+uint32_t g_lastYieldMs = 0;
+}  // namespace
+
+void yieldIfDue() {
+  const uint32_t now = millis();
+  if (now - g_lastYieldMs < 100) return;
+  g_lastYieldMs = now;
+  vTaskDelay(1);
+}
+
+namespace {
+
 // Opens one sealed v3 file, authenticates it and feeds its plaintext to the
 // parser. The **one** reader of manifest files on this device: the browse path,
 // the install's pre-check and the sweep all come through here, so "readable"
@@ -50,6 +77,9 @@ Error missingFileError(const ManifestKind kind) {
 // (WalletCrypto.h, buildManifestAad).
 bool feedSealedFile(const char* path, const ManifestKind kind, const char* idHex, ManifestParser& parser,
                     Error& error) {
+  // Every tree walk reads its files through here: the install's verify, the
+  // sweep's live and backup trees, the unsealed walk (yieldIfDue, T-2127).
+  yieldIfDue();
   uint8_t rawId[kManifestFileIdLen] = {0};
   if (kind != ManifestKind::Root && !parseManifestFileId(idHex, rawId)) {
     error = Error::ManifestUnreadable;
@@ -423,17 +453,6 @@ void countCardAssets(uint16_t& assets, uint16_t& codes) {
 
 namespace {
 
-// The walk below runs on the NimBLE host task, after a root install. Hand the
-// CPU back every ~100 ms, same reasoning as VerifyYield below: a wallet of a
-// few hundred assets is a second or more of SD work on a C3, and the 5 s
-// watchdog watches the idle task.
-void yieldEvery100ms(uint32_t& lastMs) {
-  const uint32_t now = millis();
-  if (now - lastMs < 100) return;
-  lastMs = now;
-  vTaskDelay(1);
-}
-
 // "<16 hex><suffix>" -> the 16 hex, or false.
 bool idFromName(const char* name, const char* suffix, char out[kAssetIdBufBytes]) {
   const size_t len = std::strlen(name);
@@ -496,7 +515,6 @@ void checkNamedAsset(UnsealedScan& scan, const uint8_t raw[kAssetIdLen / 2]) {
 
 bool cardUnsealedFilter(UnsealedScan& scan) {
   scan = UnsealedScan{};
-  uint32_t lastYield = millis();
 
   // The chunk names first, copied out: a chunk is fed with no directory
   // iterator open behind it.
@@ -545,9 +563,9 @@ bool cardUnsealedFilter(UnsealedScan& scan) {
     }
     for (size_t n = 0; n < named.count; ++n) {
       checkNamedAsset(scan, named.ids[n]);
-      yieldEvery100ms(lastYield);
+      yieldIfDue();
     }
-    yieldEvery100ms(lastYield);
+    yieldIfDue();
   }
   return scan.filter.any();
 }

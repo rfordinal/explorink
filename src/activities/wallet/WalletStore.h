@@ -66,6 +66,12 @@ bool verifyTreeAt(const char* rootFile, char missingId[kFileIdBufBytes], Error& 
 // already on the card) as the file `idHex` of `kind`: tag, name and parse.
 bool verifySealedFileAt(const char* path, ManifestKind kind, const char* idHex, Error& error);
 
+// Hands the CPU back (vTaskDelay(1)) once 100 ms have passed since it last did,
+// on one clock shared by every caller. The root install and the unsealed walk
+// run inside the NimBLE host task's write callback, and the 5 s task watchdog
+// watches the idle task, which only runs when that task blocks (T-2127).
+void yieldIfDue();
+
 // Calls `visit` for every list page and chunk the root at `rootFile` reaches.
 // False on any failure, with `error` saying which -- the sweep runs only on a
 // complete picture (docs/tasks/T-2124.md, "Install and sweep").
