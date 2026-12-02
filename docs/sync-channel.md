@@ -866,8 +866,18 @@ asset. The receiver logs each run:
 Both loops hand the CPU back every 100 ms. Two things only a board answers:
 the time until the root's `OK` (the phone gives up after 30 s,
 `WalletBleTransport.VERDICT_TIMEOUT_MS`), and the host task's stack margin
-("host task stack free" on the same root's `done` line). `bce2a0f6`'s directory scan over 295
-files took 1,411 ms on the X3; the chunk walk is unmeasured on a board.
+("host task stack free" on the same root's `done` line).
+
+| board, env | card | walk | root `begin` to `done` | host stack free | before the change |
+|---|---|---|---|---|---|
+| X3, `default` | 5 documents, 2 staged `EWA1`, 285 orphans | 1 chunk, 15 named, 10 opened, 2 to resend, 403 ms | 1,124 ms | 1,368 B | 1,568 B (`92260579`) |
+| X3, `default` | same, 10 staged `EWA1` | same shape, 10 to resend, 447 ms | 1,184 ms | 1,360 B | |
+| T5 S3 Pro B, `t5s3pro` | 2 documents, clean | 1 chunk, 6 named, 4 opened, 0 to resend, 303 ms | 1,883 ms | 1,832 B | 1,912 B (same board, `t2124-wallet-full`) |
+
+Measured 2026-12-02 at `9cc80239`, from the receiver's own log lines. Both
+margins stay above 1 KB; the C3 lost about 200 B. `bce2a0f6`'s directory scan
+over the X3's 295 files took 1,411 ms and is gone. `env:x4pro` built, not run
+on a board.
 
 **Host tests:** `WalletUnsealed.*` in `test/wallet/WalletIngestTest.cpp`.
 **Mutants:** `test/mutation/t2124-unsealed.json`, 15/15 killed.
