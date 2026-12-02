@@ -2805,17 +2805,17 @@ uint16_t cellMah() {
 }
 
 struct Result {
-  bool blockOk = false;       // the CEDV block read back with a good checksum
+  bool blockOk = false;  // the CEDV block read back with a good checksum
   bool echoOk = false;
   bool sumOk = false;
-  uint8_t sec = 0;            // security level as the gauge was found
+  uint8_t sec = 0;              // security level as the gauge was found
   bool unsealedToRead = false;  // the seal was broken to get at the block
   uint16_t dcNow = 0;
   uint16_t fccNow = 0;
-  unsigned writes = 0;        // how many of the two words disagree
-  bool wrote = false;         // a write was attempted
-  bool ok = false;            // the whole sequence completed
-  const char* stage = "";     // where it stopped, when !ok
+  unsigned writes = 0;     // how many of the two words disagree
+  bool wrote = false;      // a write was attempted
+  bool ok = false;         // the whole sequence completed
+  const char* stage = "";  // where it stopped, when !ok
   uint16_t dcAfter = 0;
   uint16_t fccAfter = 0;
   bool afterReadable = false;  // dcAfter/fccAfter mean nothing when this is false
@@ -3056,8 +3056,7 @@ void tick() {
       // the second line below is for.
       if (dcAtDone != want) {
         LOG_ERR("GAUGE", "Design capacity is %u mAh, not the %u this board's cell needs (fcc=%u)",
-                static_cast<unsigned>(dcAtDone), static_cast<unsigned>(want),
-                static_cast<unsigned>(fccAtDone));
+                static_cast<unsigned>(dcAtDone), static_cast<unsigned>(want), static_cast<unsigned>(fccAtDone));
       }
       LOG_INF("GAUGE", "Design capacity load settled in %lu ms: dc=%u fcc=%u mAh (cell is %u)", doneMs - startedMs,
               static_cast<unsigned>(dcAtDone), static_cast<unsigned>(fccAtDone), static_cast<unsigned>(want));
@@ -4969,20 +4968,20 @@ void loop() {
         // One line, so a host-driven check reads state instead of inferring it from a
         // screenshot. Every field is cheap: two Storage::exists calls and NVS reads.
         const wallet::Session& session = wallet::Session::instance();
-        const char* manifestKind =
-            wallet::treeIsEncrypted() ? "enc" : (Storage.exists(wallet::kManifestPath) ? "json" : "none");
-        // The item count needs the manifest, so it is only knowable for a cleartext
-        // tree or an unlocked encrypted one. -1 means "not knowable right now" rather
-        // than "zero", which are different answers.
+        // "enc" is a v3 wallet (index.enc or its backup); "old" a pre-v3 card no
+        // reader opens any more (T-2124).
+        const char* manifestKind = wallet::treeIsEncrypted() ? "enc" : (wallet::cardHoldsOldWallet() ? "old" : "none");
+        // The item count needs the root and a key. -1 means "not knowable right
+        // now" rather than "zero", which are different answers.
         int items = -1;
-        if (!(wallet::treeIsEncrypted() && !session.hasKey()) && manifestKind[0] != 'n') {
+        if (wallet::treeIsEncrypted() && session.hasKey()) {
           uint16_t stored = 0;
-          uint32_t seen = 0;
+          uint32_t total = 0;
           wallet::DeclaredPanel declared;
           wallet::Error error = wallet::Error::None;
           auto rows = makeUniqueNoThrow<wallet::ItemEntry[]>(4);
-          if (rows && wallet::Store::listItems(rows.get(), 4, renderer, stored, seen, declared, error)) {
-            items = static_cast<int>(seen);
+          if (rows && wallet::Store::listItems(0, rows.get(), 4, renderer, stored, total, declared, error)) {
+            items = static_cast<int>(total);
           }
         }
         // Readable with no key: the phone needs it to compute pending work while

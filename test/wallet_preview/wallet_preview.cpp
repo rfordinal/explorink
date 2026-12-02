@@ -71,7 +71,10 @@
 #include "WalletCryptoHost.h"
 #include "WalletGreySynth.h"
 #include "WalletManifestParser.h"
+#include "WalletManifestReader.h"
 #include "WalletSidecar.h"
+#include "WalletTreeSource.h"
+#include "WalletV3Split.h"
 
 namespace {
 
@@ -219,55 +222,21 @@ bool readWholeFile(const std::string& path, std::vector<uint8_t>& out) {
 // With a key, `manifest.enc` wins and the tag is verified over the whole file
 // before one byte reaches the parser -- the same order the device enforces, and the
 // reason there is no streaming path for an encrypted manifest.
-bool feedManifest(const std::string& tree, wallet::ManifestParser& parser, const uint8_t* key) {
-  if (key != nullptr) {
-    std::vector<uint8_t> blob;
-    const std::string encPath = tree + "/manifest.enc";
-    if (!readWholeFile(encPath, blob)) {
-      std::fprintf(stderr, "no encrypted manifest at %s\n", encPath.c_str());
-      return false;
-    }
-    wallet::ManifestEnvelope envelope;
-    if (!wallet::parseManifestEnvelope(blob.data(), blob.size(), envelope)) {
-      std::fprintf(stderr, "%s is not an EWM1 envelope, or its lengths disagree\n", encPath.c_str());
-      return false;
-    }
-    std::vector<uint8_t> plain(envelope.ciphertextLen);
-    if (!wallet::host::gcmDecrypt(key, envelope.nonce, wallet::kGcmNonceLen, blob.data() + envelope.tagOffset,
-                                  wallet::kGcmTagLen, blob.data() + envelope.ciphertextOffset, envelope.ciphertextLen,
-                                  plain.data())) {
-      std::fprintf(stderr, "manifest does not authenticate: wrong key, or the file was altered\n");
-      return false;
-    }
-    std::printf("manifest.enc: %zu bytes, tag VERIFIED, %u bytes of JSON\n", blob.size(), envelope.plaintextLen);
-    for (size_t at = 0; at < plain.size(); at += 256) {
-      const size_t take = std::min<size_t>(256, plain.size() - at);
-      parser.feed(reinterpret_cast<const char*>(plain.data() + at), take);
-    }
-    if (parser.hasError()) {
-      std::fprintf(stderr, "decrypted manifest did not parse\n");
-      return false;
-    }
-    return true;
-  }
+// The tree as the manifest v3 reader sees it: a cleartext tree (index.json, l/,
+// m/) or, with --key, a sealed one -- every file authenticated and hashed to its
+// name the way the device does it (test/wallet/WalletTreeSource.h).
+wallet::host::TreeSource g_tree;
 
-  const std::string path = tree + "/manifest.json";
-  FILE* fh = std::fopen(path.c_str(), "rb");
-  if (fh == nullptr) {
-    std::fprintf(stderr, "no manifest at %s\n", path.c_str());
+bool printRoot(const wallet::ManifestSource& source, wallet::ManifestParser& parser, wallet::DeclaredPanel& declared) {
+  wallet::RootScan root;
+  wallet::Error error = wallet::Error::None;
+  if (!wallet::readRoot(source, parser, 0, 0, root, error)) {
+    std::fprintf(stderr, "the wallet root did not open (error %u)\n", static_cast<unsigned>(error));
     return false;
   }
-  char buf[256];
-  for (;;) {
-    const size_t got = std::fread(buf, 1, sizeof(buf), fh);
-    if (got == 0) break;
-    parser.feed(buf, got);
-  }
-  std::fclose(fh);
-  if (parser.hasError()) {
-    std::fprintf(stderr, "manifest did not parse\n");
-    return false;
-  }
+  declared = root.panel;
+  std::printf("manifest    : formatVersion %u, walletVersion %u, %u document(s)\n", root.formatVersion,
+              root.walletVersion, root.totalItems);
   return true;
 }
 
@@ -586,17 +555,17 @@ int writeSynthGreyTree(const std::string& dir, const wallet::PanelGeometry& pane
 
   const std::string manifest =
       wallet::host::greyManifestJson(page, kOneBppId, kPlanesId, kImageId, panel.width, panel.height, panel.rowBytes);
-  const std::string manifestPath = dir + "/manifest.json";
-  FILE* fh = std::fopen(manifestPath.c_str(), "wb");
-  if (fh == nullptr) {
-    std::fprintf(stderr, "cannot write %s\n", manifestPath.c_str());
+  // Written as the cleartext v3 tree a phone sends (index.json, l/, m/), which
+  // is what this tool and the device's reader open.
+  const wallet::host::V3Tree v3 = wallet::host::splitLegacy(manifest);
+  if (!v3.ok || !wallet::host::writeTreeToDir(v3, dir)) {
+    std::fprintf(stderr, "cannot write the v3 manifest under %s\n", dir.c_str());
     return 1;
   }
-  const bool ok = std::fwrite(manifest.data(), 1, manifest.size(), fh) == manifest.size();
-  std::fclose(fh);
-  if (!ok) return 1;
-  std::printf("wrote        : %s -- page %ux%u, %u B/plane row, %u B/2bpp row\n", manifestPath.c_str(), width, height,
-              page.planeRowBytes, page.greyRowBytes);
+  std::printf(
+      "wrote        : %s/index.json + %zu list page(s) + %zu chunk(s) -- page %ux%u, %u B/plane row, "
+      "%u B/2bpp row\n",
+      dir.c_str(), v3.lists.size(), v3.chunks.size(), width, height, page.planeRowBytes, page.greyRowBytes);
   return 0;
 }
 
@@ -705,12 +674,20 @@ int main(int argc, char** argv) {
   wallet::DeclaredPanel declared;
   wallet::PageImageSpec pageImage;
   wallet::CodeEntry code;
+  g_tree.dir = tree;
+  g_tree.key = haveKey ? key : nullptr;
+  const wallet::ManifestSource source = wallet::host::treeSource(g_tree);
   if (codeIndex >= 0) {
     wallet::ManifestParser parser;
-    parser.beginCodeLookup(item, codeIndex);
-    if (!feedManifest(tree, parser, haveKey ? key : nullptr)) return 1;
-    const wallet::CodeLookup& found = parser.codes();
-    std::printf("manifest    : formatVersion %u, walletVersion %u\n", parser.formatVersion(), parser.walletVersion());
+    if (!printRoot(source, parser, declared)) return 1;
+    wallet::CodeLookup found;
+    wallet::Error error = wallet::Error::None;
+    if (!wallet::lookupCode(source, parser, static_cast<uint32_t>(item), static_cast<uint16_t>(codeIndex), found,
+                            error)) {
+      std::fprintf(stderr, "item %d code %d did not resolve (error %u)\n", item, codeIndex,
+                   static_cast<unsigned>(error));
+      return 1;
+    }
     if (!found.itemFound) {
       std::fprintf(stderr, "item %d is not in the manifest\n", item);
       return 1;
@@ -729,11 +706,14 @@ int main(int argc, char** argv) {
     assetId = code.assetId;
   } else if (assetId.empty()) {
     wallet::ManifestParser parser;
-    parser.beginLookup(item, page, level, static_cast<uint8_t>(col), static_cast<uint8_t>(row));
-    if (!feedManifest(tree, parser, haveKey ? key : nullptr)) return 1;
-    declared = parser.panel();
-    const wallet::PageLookup& found = parser.lookup();
-    std::printf("manifest    : formatVersion %u, walletVersion %u\n", parser.formatVersion(), parser.walletVersion());
+    if (!printRoot(source, parser, declared)) return 1;
+    wallet::PageLookup found;
+    wallet::Error error = wallet::Error::None;
+    if (!wallet::lookupPage(source, parser, static_cast<uint32_t>(item), static_cast<uint16_t>(page), level,
+                            static_cast<uint8_t>(col), static_cast<uint8_t>(row), found, nullptr, error)) {
+      std::fprintf(stderr, "item %d page %d did not resolve (error %u)\n", item, page, static_cast<unsigned>(error));
+      return 1;
+    }
     if (declared.present) {
       std::printf("declares    : panel %s %ux%u, %u B/row, %u B/asset -- %s\n", declared.name, declared.width,
                   declared.height, declared.rowBytes, declared.assetBytes,

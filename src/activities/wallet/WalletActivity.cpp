@@ -40,30 +40,63 @@ void WalletActivity::reloadList() {
   // document count changes. As a plain index it would land on a document after
   // a sync, and the next Select would open it instead of the row the rider was
   // on (review, 2026-11-28).
-  const int oldStored = static_cast<int>(stored_);
-  const int trailing = selected_ >= oldStored ? selected_ - oldStored : -1;
-  stored_ = 0;
-  seen_ = 0;
-  error_ = wallet::Error::None;
-  if (!wallet::Store::listItems(entries_.get(), kMaxItems, renderer, stored_, seen_, declared_, error_)) {
-    LOG_INF(kLogTag, "no list: error %u", static_cast<unsigned>(error_));
-  }
-  if (trailing >= 0) selected_ = static_cast<int>(stored_) + trailing;
+  const int oldDocs = docCount();
+  const int trailing = selected_ >= oldDocs ? selected_ - oldDocs : -1;
+  loadWindow(windowStart_);
+  if (trailing >= 0) selected_ = docCount() + trailing;
   if (selected_ >= rowCount()) selected_ = rowCount() - 1;
+  ensureWindow();
+}
+
+void WalletActivity::loadWindow(const uint32_t first) {
+  stored_ = 0;
+  total_ = 0;
+  error_ = wallet::Error::None;
+  windowStart_ = first;
+  if (!entries_) {
+    error_ = wallet::Error::ManifestTooBig;
+    return;
+  }
+  if (!wallet::Store::listItems(first, entries_.get(), kMaxItems, renderer, stored_, total_, declared_, error_)) {
+    LOG_INF(kLogTag, "no list: error %u", static_cast<unsigned>(error_));
+    stored_ = 0;
+  }
+  // A window past the end -- the wallet shrank under it after a sync -- reads
+  // again from the top rather than showing no rows over a non-empty wallet.
+  if (stored_ == 0 && total_ > 0 && first > 0 && error_ == wallet::Error::None) loadWindow(0);
+}
+
+const wallet::ItemEntry* WalletActivity::entryAt(const int index) const {
+  if (!entries_ || index < static_cast<int>(windowStart_)) return nullptr;
+  const uint32_t at = static_cast<uint32_t>(index) - windowStart_;
+  return at < stored_ ? &entries_[at] : nullptr;
+}
+
+void WalletActivity::ensureWindow() {
+  const int docs = docCount();
+  if (docs == 0) return;
+  // Every document row the panel will draw, and the selection, must be held.
+  int lo = firstVisibleRow();
+  int hi = lo + visibleRowCount();
+  if (selected_ < lo) lo = selected_;
+  if (selected_ + 1 > hi) hi = selected_ + 1;
+  if (hi > docs) hi = docs;
+  if (lo >= hi) return;
+  if (entryAt(lo) != nullptr && entryAt(hi - 1) != nullptr) return;
+  // Centre the window on the cursor, so a step in either direction has room.
+  int start = selected_ - static_cast<int>(kMaxItems) / 2;
+  if (start > docs - static_cast<int>(kMaxItems)) start = docs - static_cast<int>(kMaxItems);
+  if (start < 0) start = 0;
+  LOG_INF(kLogTag, "list window moves to row %d of %d", start, docs);
+  loadWindow(static_cast<uint32_t>(start));
 }
 
 void WalletActivity::onEnter() {
   Activity::onEnter();
 
   entries_ = makeUniqueNoThrow<wallet::ItemEntry[]>(kMaxItems);
-  if (!entries_) {
-    LOG_ERR(kLogTag, "OOM: %u item rows", static_cast<unsigned>(kMaxItems));
-    stored_ = 0;
-    seen_ = 0;
-    error_ = wallet::Error::ManifestUnreadable;
-  } else if (!wallet::Store::listItems(entries_.get(), kMaxItems, renderer, stored_, seen_, declared_, error_)) {
-    LOG_INF(kLogTag, "no list: error %u", static_cast<unsigned>(error_));
-  }
+  if (!entries_) LOG_ERR(kLogTag, "OOM: %u item rows", static_cast<unsigned>(kMaxItems));
+  loadWindow(0);
   selected_ = 0;
   {
     syncchannel::PairedPhones table;
@@ -79,10 +112,11 @@ void WalletActivity::onEnter() {
       link_.reset();
     } else {
       seenCompleted_ = link_->transferStatus().completed;
+      seenListRefusal_ = link_->transferStatus().listRefusalSeq;
     }
   }
-  LOG_INF(kLogTag, "heap with the browse list up (%s manifest): %lu free, %lu largest block",
-          wallet::treeIsEncrypted() ? "encrypted" : "cleartext", static_cast<unsigned long>(ESP.getFreeHeap()),
+  LOG_INF(kLogTag, "heap with the browse list up (%lu documents): %lu free, %lu largest block",
+          static_cast<unsigned long>(total_), static_cast<unsigned long>(ESP.getFreeHeap()),
           static_cast<unsigned long>(ESP.getMaxAllocHeap()));
   // The manifest is read; now, and only now, is it known whether a
   // CMD:GOTO_WALLET index exists. Pushing a child activity from onEnter() is the
@@ -118,8 +152,20 @@ void WalletActivity::loop() {
   if (link_) {
     link_->service();
     const MapTransferReceiver::Status t = link_->transferStatus();
+    if (t.listRefusalSeq != seenListRefusal_) {
+      seenListRefusal_ = t.listRefusalSeq;
+      // `missing <id>` is the phone's to heal: it resends the named files in its
+      // next pass and the root after them. Saying so on the panel would flash a
+      // failure over a sync that is about to succeed.
+      if (std::strncmp(t.listRefusal, "missing", 7) != 0) {
+        std::memcpy(listRefusal_, t.listRefusal, sizeof(listRefusal_));
+        LOG_ERR(kLogTag, "the wallet list was refused: %s", listRefusal_);
+        renderScreen(HalDisplay::FAST_REFRESH);
+      }
+    }
     if (!t.active && t.completed != seenCompleted_) {
       seenCompleted_ = t.completed;
+      listRefusal_[0] = '\0';
       LOG_INF(kLogTag, "a document landed; reading the list again");
       reloadList();
       shownAccept_ = link_->acceptOpen();
@@ -155,7 +201,10 @@ void WalletActivity::loop() {
       moved = true;
     }
   }
-  if (moved) renderScreen(HalDisplay::FAST_REFRESH);
+  if (moved) {
+    ensureWindow();
+    renderScreen(HalDisplay::FAST_REFRESH);
+  }
 
   // A tap on a row is that row's Select. On the T5 S3 Pro the side boxes are the
   // only Up/Down and they are 30 px wide; the rows themselves are the target a
@@ -173,6 +222,7 @@ void WalletActivity::loop() {
         // No repaint of the selection first: the screen it opens, or the toggle,
         // paints anyway, and a second refresh would be a flicker for nothing.
         selected_ = row;
+        ensureWindow();
         openSelected();
         return;
       }
@@ -238,11 +288,11 @@ void WalletActivity::openSelected() {
     toggleAccept();
     return;
   }
-  if (stored_ == 0) return;
-  if (selected_ < 0 || selected_ >= static_cast<int>(stored_)) return;
+  const wallet::ItemEntry* row = entryAt(selected_);
+  if (row == nullptr) return;
 
   const int itemIndex = selected_;
-  const uint16_t pageCount = entries_[itemIndex].pageCount;
+  const uint16_t pageCount = row->pageCount;
   LOG_INF(kLogTag, "open item %d (%u pages)", itemIndex, static_cast<unsigned>(pageCount));
   // Pushed, not replaced: BACK out of the viewer returns to this list without
   // reading the manifest again. The result handler repaints, because this screen
@@ -251,19 +301,18 @@ void WalletActivity::openSelected() {
   // A document is being read: nothing may rewrite the list under it.
   if (link_) link_->setCovered(true);
   shownAccept_ = false;
-  startActivityForResult(
-      std::make_unique<WalletViewActivity>(renderer, mappedInput, itemIndex, entries_[itemIndex].title, pageCount),
-      [this](const ActivityResult&) {
-        if (link_) link_->setCovered(false);
-        renderScreen(HalDisplay::HALF_REFRESH);
-      });
+  startActivityForResult(std::make_unique<WalletViewActivity>(renderer, mappedInput, itemIndex, row->title, pageCount),
+                         [this](const ActivityResult&) {
+                           if (link_) link_->setCovered(false);
+                           renderScreen(HalDisplay::HALF_REFRESH);
+                         });
 }
 
 void WalletActivity::openCodeStep(const int delta) {
-  if (stored_ == 0) return;
-  if (selected_ < 0 || selected_ >= static_cast<int>(stored_)) return;
+  const wallet::ItemEntry* row = entryAt(selected_);
+  if (row == nullptr) return;
 
-  const uint16_t codes = entries_[selected_].codeCount;
+  const uint16_t codes = row->codeCount;
   if (codes == 0) {
     // Nothing to open, and nothing to say: a document with no code is the normal
     // case, and spending a 1.7 s HALF refresh on a message about a button that did
@@ -279,15 +328,16 @@ void WalletActivity::openCodeStep(const int delta) {
 
 bool WalletActivity::openCodeAt(const int codeIndex, const uint16_t codeCount) {
   if (codeIndex < 0 || codeIndex >= static_cast<int>(codeCount)) return false;
+  const wallet::ItemEntry* row = entryAt(selected_);
+  if (row == nullptr) return false;
   LOG_INF(kLogTag, "open item %d code %d of %u", selected_, codeIndex, static_cast<unsigned>(codeCount));
   if (link_) link_->setCovered(true);
   shownAccept_ = false;
-  startActivityForResult(
-      std::make_unique<WalletCodeActivity>(renderer, mappedInput, selected_, entries_[selected_].title, codeIndex),
-      [this](const ActivityResult&) {
-        if (link_) link_->setCovered(false);
-        renderScreen(HalDisplay::HALF_REFRESH);
-      });
+  startActivityForResult(std::make_unique<WalletCodeActivity>(renderer, mappedInput, selected_, row->title, codeIndex),
+                         [this](const ActivityResult&) {
+                           if (link_) link_->setCovered(false);
+                           renderScreen(HalDisplay::HALF_REFRESH);
+                         });
   return true;
 }
 
@@ -300,14 +350,15 @@ bool WalletActivity::applyGotoTarget() {
   openCode_ = -1;
   if (wantItem < 0) return false;
 
-  if (wantItem >= static_cast<int>(stored_)) {
+  if (wantItem >= docCount()) {
     // Refused, not clamped. A host script that asks for document 9 of a two-document
     // wallet must not be handed document 0 and believe it got what it asked for.
-    LOG_ERR(kLogTag, "GOTO_WALLET: no item %d (wallet has %u)", wantItem, static_cast<unsigned>(stored_));
+    LOG_ERR(kLogTag, "GOTO_WALLET: no item %d (wallet has %d)", wantItem, docCount());
     snprintf(gotoError_, sizeof(gotoError_), tr(STR_WALLET_NO_ITEM), wantItem);
     return false;
   }
   selected_ = wantItem;
+  ensureWindow();
 
   if (wantCode < 0) {
     // Document only. openSelected() paints the viewer over this screen.
@@ -315,7 +366,8 @@ bool WalletActivity::applyGotoTarget() {
     openSelected();
     return true;
   }
-  const uint16_t codes = entries_[wantItem].codeCount;
+  const wallet::ItemEntry* row = entryAt(wantItem);
+  const uint16_t codes = row != nullptr ? row->codeCount : 0;
   if (!openCodeAt(wantCode, codes)) {
     LOG_ERR(kLogTag, "GOTO_WALLET: item %d has %u codes, none at %d", wantItem, static_cast<unsigned>(codes), wantCode);
     snprintf(gotoError_, sizeof(gotoError_), tr(STR_WALLET_NO_CODE), wantItem, wantCode);
@@ -339,6 +391,18 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     // A CMD:GOTO_WALLET index that is not in this wallet. On the panel as well as
     // in the log, because a host-driven loop verifies by screenshot.
     snprintf(status, sizeof(status), "%s", gotoError_);
+  } else if (listRefusal_[0] != '\0') {
+    // A sync ended with the list on the card unchanged: the new document is not
+    // in it. Said here because the rider is looking at the panel, and the phone's
+    // line is on a phone in a pocket (T-2124, step 5; same defect class as
+    // T-2119). "Full" for the two refusals that mean this board cannot take a
+    // list this size, the device's own reason for anything else.
+    const bool full = std::strcmp(listRefusal_, "manifest too big") == 0 || std::strcmp(listRefusal_, "oom") == 0;
+    if (full) {
+      snprintf(status, sizeof(status), "%s", tr(STR_WALLET_LIST_FULL));
+    } else {
+      snprintf(status, sizeof(status), tr(STR_WALLET_LIST_REFUSED), listRefusal_);
+    }
   } else if (error_ == wallet::Error::PanelMismatch) {
     // Name both panels. "Wrong screen" without saying which is a dead end for
     // whoever has to fix the card.
@@ -376,11 +440,6 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     } else {
       snprintf(status, sizeof(status), "%s", wallet::errorText(error_));
     }
-  } else if (seen_ > stored_) {
-    // A truncated list must say so out loud. Silently hiding a document the
-    // rider synced is the kind of quiet lie this codebase refuses elsewhere too
-    // (RouteSelectActivity.cpp).
-    snprintf(status, sizeof(status), tr(STR_WALLET_LIST_TRUNCATED), static_cast<int>(stored_), static_cast<int>(seen_));
   } else if (wallet::readingBackupManifest()) {
     // The card has no `manifest.enc`, only the backup -- a sync that was cut
     // between the two renames of its swap. The documents listed are real and
@@ -391,8 +450,8 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
     //
     // **Below the truncation branch on purpose**: a backup list that is also
     // truncated has to say the documents were dropped, which is the more
-    // urgent of the two. Putting this first hid that line entirely -- found in
-    // review, 2026-11-27, against this screen's own rule about quiet lies.
+    // urgent of the two. Since manifest v3 the list is never truncated -- the
+    // screen pages through all of it (T-2124).
     snprintf(status, sizeof(status), "%s", tr(STR_WALLET_OLD_LIST));
   } else {
     // Nothing to say: the rows are the count. "1 documents" was the only thing this
@@ -422,8 +481,8 @@ void WalletActivity::renderScreen(const HalDisplay::RefreshMode mode) {
   // the other stays empty rather than suggesting a second code.
   const char* prevLabel = "";
   const char* nextLabel = "";
-  if (selected_ >= 0 && selected_ < static_cast<int>(stored_)) {
-    const uint16_t codes = entries_[selected_].codeCount;
+  if (const wallet::ItemEntry* row = entryAt(selected_)) {
+    const uint16_t codes = row->codeCount;
     if (codes >= 2) {
       prevLabel = tr(STR_WALLET_CODE_PREV);
       nextLabel = tr(STR_WALLET_CODE_NEXT);
@@ -507,7 +566,7 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
   const int titleHeight = renderer.getLineHeight(UI_12_FONT_ID);
   // The phone rows are settings, not papers: a rule above the first one says so.
   // Not on the first visible row: there the gap above is the status line's.
-  if (index == static_cast<int>(stored_) && stored_ > 0 && index != firstVisibleRow()) {
+  if (index == docCount() && docCount() > 0 && index != firstVisibleRow()) {
     renderer.drawLine(lx, y - kRowGap / 2, lx + lw - 1, y - kRowGap / 2, true);
   }
   const bool highlighted = index == selected_;
@@ -518,11 +577,11 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
   }
   const bool ink = !highlighted;
 
-  if (index == static_cast<int>(stored_)) {
+  if (index == docCount()) {
     drawReceiveRow(y, ink);
     return;
   }
-  if (index == static_cast<int>(stored_) + 1) {
+  if (index == docCount() + 1) {
     char paired[48];
     snprintf(paired, sizeof(paired), tr(STR_SYNC_PAIRED_COUNT), static_cast<int>(pairedPhones_));
     renderer.drawText(UI_10_FONT_ID, lx + metrics.contentSidePadding / 2, y, tr(STR_SYNC_PAIR_ROW), ink,
@@ -531,7 +590,11 @@ void WalletActivity::drawRow(const int index, const int y, const int rowHeight) 
     return;
   }
 
-  const wallet::ItemEntry& entry = entries_[index];
+  const wallet::ItemEntry* held = entryAt(index);
+  // ensureWindow() runs before every paint, so this is only a guard: a row the
+  // window does not hold is drawn blank rather than read out of bounds.
+  if (held == nullptr) return;
+  const wallet::ItemEntry& entry = *held;
   // Only what tells documents apart: a page count above one, and codes. "1 page"
   // under every photo was noise.
   char detail[96] = {0};

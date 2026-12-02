@@ -566,13 +566,39 @@ inline bool parseWalletAssetRelPath(const char* rel, char* outId, size_t outLen)
   return asciiEqualFold(at + kAssetIdLen, ".dat", 4);
 }
 
-// `wallet/manifest.json`, case-insensitively.
-inline bool parseWalletManifestRelPath(const char* rel) {
-  if (rel == nullptr) return false;
-  const char* kName = "wallet/manifest.json";
-  const size_t len = std::strlen(kName);
-  if (std::strlen(rel) != len) return false;
-  return asciiEqualFold(rel, kName, len);
+// The three manifest v3 names a phone sends (parent repo docs/wallet-format.md,
+// section 11): `wallet/index.json` (the root), `wallet/l/<16 hex>.json` (a list
+// page) and `wallet/m/<16 hex>.json` (a chunk), case-insensitively. Fills `kind`
+// and, for a list page or chunk, `outId` with the lower-case id -- lower case
+// because the id is a hash and the card name is derived from it, never taken
+// from the request, the same rule the asset path follows.
+inline bool parseWalletManifestRelPath(const char* rel, ManifestKind& kind, char* outId, size_t outLen) {
+  if (rel == nullptr || outId == nullptr || outLen < kManifestFileIdLen * 2 + 1) return false;
+  outId[0] = '\0';
+  const char* kRoot = "wallet/index.json";
+  const size_t rootLen = std::strlen(kRoot);
+  const size_t len = std::strlen(rel);
+  if (len == rootLen && asciiEqualFold(rel, kRoot, rootLen)) {
+    kind = ManifestKind::Root;
+    return true;
+  }
+  // wallet/ + l|m + / + 16 hex + .json
+  const size_t want = 7 + 1 + 1 + kManifestFileIdLen * 2 + 5;
+  if (len != want || !asciiEqualFold(rel, "wallet/", 7)) return false;
+  const char dir = static_cast<char>(rel[7] | 0x20);
+  if ((dir != 'l' && dir != 'm') || rel[8] != '/') return false;
+  const char* at = rel + 9;
+  for (size_t i = 0; i < kManifestFileIdLen * 2; ++i) {
+    if (!isHexDigit(at[i])) return false;
+    outId[i] = hexFold(at[i]);
+  }
+  outId[kManifestFileIdLen * 2] = '\0';
+  if (!asciiEqualFold(at + kManifestFileIdLen * 2, ".json", 5)) {
+    outId[0] = '\0';
+    return false;
+  }
+  kind = dir == 'l' ? ManifestKind::List : ManifestKind::Chunk;
+  return true;
 }
 
 // Anything at all under `wallet/`, or the directory itself. What this claims

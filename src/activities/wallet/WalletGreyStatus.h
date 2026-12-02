@@ -44,7 +44,8 @@ enum class GreyOutcome : uint8_t {
   OutOfRange,     // the window does not fit the page
   Locked,         // encrypted and no key held
   ShortRead,      // a plane row ended early
-  DecryptFailed,  // CTR refused
+  DecryptFailed,  // CTR refused, or the payload did not hash to its header
+  NotSealed,      // EWA1 on the card: not sealed by this device (T-2103)
 };
 
 inline const char* greyOutcomeName(const GreyOutcome outcome) {
@@ -61,6 +62,8 @@ inline const char* greyOutcomeName(const GreyOutcome outcome) {
       return "no_scratch";
     case GreyOutcome::Missing:
       return "missing";
+    case GreyOutcome::NotSealed:
+      return "not_sealed";
     case GreyOutcome::BadAsset:
       return "bad_asset";
     case GreyOutcome::WrongPanel:

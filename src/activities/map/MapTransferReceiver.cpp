@@ -25,6 +25,35 @@ namespace {
 
 constexpr const char* kLogTag = "MAPXFER";
 
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+// After a root install: what on the card the phone has to send again, as the
+// tail of the root's `OK` (wallet/WalletUnsealed.h). Run here and not inside
+// the install, because a card that holds bad files has nothing wrong with its
+// list -- the root installs either way, and only the answer changes.
+//
+// Every root, every session: the phone sends the root at the start of each
+// Bluetooth sync, and the rider who most needs this answer -- one whose phone
+// believes everything is delivered -- has no other moment the device speaks.
+// The cost line below is what decides whether that stays affordable.
+//
+// The scan state is small but on the heap all the same: this is the NimBLE
+// host task, and its stack was measured to the last kilobyte under T-2124.
+void reportUnsealed(char* tail, const size_t cap) {
+  tail[0] = '\0';
+  auto scan = makeUniqueNoThrow<wallet::UnsealedScan>();
+  if (!scan) {
+    LOG_ERR(kLogTag, "OOM: unsealed scan skipped");
+    return;
+  }
+  const uint32_t started = millis();
+  if (wallet::cardUnsealedFilter(*scan)) wallet::formatUnsealedTail(scan->filter, tail, cap);
+  LOG_INF(kLogTag, "unsealed walk: %u chunks, %lu named, %lu opened, %lu to resend, walk %s, %lu ms",
+          static_cast<unsigned>(scan->chunks), static_cast<unsigned long>(scan->named),
+          static_cast<unsigned long>(scan->opened), static_cast<unsigned long>(scan->needResend),
+          scan->walkIncomplete ? "incomplete" : "ok", static_cast<unsigned long>(millis() - started));
+}
+#endif
+
 // Read-back buffer for the completion CRC check. One-shot heap allocation,
 // held only for the duration of computePartCrc32() (freed at scope exit,
 // before the OK/ERR status line goes out) -- not a member, so it costs
@@ -138,10 +167,12 @@ void walletRandom(void*, uint8_t* out, size_t len) { wallet::randomBytes(out, le
 // wiped key. Unlike walletCipher() there is no generation check, on purpose: the
 // list is sealed once, whole, so a key that changed while it arrived seals all of
 // it under the new key, which is the key the device then reads it with.
-bool walletSealManifest(void*, const uint8_t* nonce, uint8_t* data, size_t len, uint8_t* tag) {
+bool walletSealManifest(void*, const uint8_t* nonce, const uint8_t* aad, size_t aadLen, uint8_t* data, size_t len,
+                        uint8_t* tag) {
   const wallet::KeyCopy key(wallet::Session::instance());
   if (!key) return false;
-  return wallet::gcmEncryptInPlace(key.bytes(), nonce, wallet::kGcmNonceLen, data, len, tag, wallet::kGcmTagLen);
+  return wallet::gcmEncryptInPlace(key.bytes(), nonce, wallet::kGcmNonceLen, aad, aadLen, data, len, tag,
+                                   wallet::kGcmTagLen);
 }
 
 // "Is this a wallet manifest, and which version does it say it is?" -- asked
@@ -151,21 +182,38 @@ bool walletSealManifest(void*, const uint8_t* nonce, uint8_t* data, size_t len, 
 //
 // Heap, not stack: ManifestParser carries StreamingJsonParser's 512-byte token
 // buffer and this runs on the NimBLE host task's 4 KB stack.
-bool walletInspectManifest(void*, const char* json, size_t len, uint32_t& walletVersion, bool& outOfMemory) {
+bool walletInspectManifest(void*, const wallet::ManifestKind kind, const char* json, size_t len,
+                           uint32_t& walletVersion, bool& outOfMemory) {
   outOfMemory = false;
+  walletVersion = 0;
   auto parser = makeUniqueNoThrow<wallet::ManifestParser>();
   if (!parser) {
     LOG_ERR(kLogTag, "OOM: manifest parser");
     outOfMemory = true;
     return false;
   }
-  // List mode with nowhere to store: the whole document is walked, the header
-  // fields come out filled, not one entry is copied.
-  parser->beginList(nullptr, 0);
+  // Walks with nothing wanted: the whole file is parsed the way its reader will
+  // parse it, and no answer is kept.
+  if (kind == wallet::ManifestKind::Root) {
+    parser->beginRoot(0, 0);
+  } else if (kind == wallet::ManifestKind::List) {
+    parser->beginListItems(nullptr, 0, 0);
+  } else {
+    parser->beginChunkPage("", 0, wallet::Level::Fit, 0, 0);
+  }
   parser->feed(json, len);
   if (parser->hasError()) return false;
-  if (parser->formatVersion() != wallet::kSupportedFormatVersion) return false;
-  walletVersion = parser->walletVersion();
+  if (kind == wallet::ManifestKind::Root) {
+    if (parser->root().formatVersion != wallet::kSupportedFormatVersion) return false;
+    walletVersion = parser->root().walletVersion;
+  }
+  // A list page names at least one document: walletgen and the phone never
+  // write an empty one (an empty wallet's root names no list page at all).
+  if (kind == wallet::ManifestKind::List && parser->itemsSeen() == 0) return false;
+  // A chunk holds at least one page record. Without this any JSON object passed
+  // as a chunk -- a list page sent under an `m/` name included -- and was sealed;
+  // only the hash-to-name check stood in its way (T-2124 test port review).
+  if (kind == wallet::ManifestKind::Chunk && parser->pageRecordsSeen() == 0) return false;
   return true;
 }
 #endif
@@ -181,7 +229,7 @@ bool walletInspectManifest(void*, const char* json, size_t len, uint32_t& wallet
 // an X3 has no room for both; the activity task reaches abandon() on a Back
 // press and wants the document titles gone. Whoever calls this first gets the
 // memory and the other gets nothing, so the buffer is wiped once and freed
-// once. The wipe is up to 32 KB, so it happens after the critical section, on
+// once. The wipe is up to 8 KB, so it happens after the critical section, on
 // memory that by then nobody else can reach.
 // Clears both sealer pointers under the lock the activity task reads them
 // through, and lets the objects die outside it.
@@ -486,9 +534,16 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
   maptransfer::BeginTarget target = maptransfer::BeginTarget::Plain;
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
   char assetId[wallet::kAssetIdBufBytes] = {0};
+  wallet::ManifestKind manifestKind = wallet::ManifestKind::Root;
+  char manifestId[wallet::kFileIdBufBytes] = {0};
   if (wallet::parseWalletAssetRelPath(rel, assetId, sizeof(assetId))) {
     target = maptransfer::BeginTarget::WalletAsset;
-  } else if (wallet::parseWalletManifestRelPath(rel)) {
+  } else if (wallet::parseWalletManifestRelPath(rel, manifestKind, manifestId, sizeof(manifestId))) {
+    // One target for all three manifest v3 files -- root, list page, chunk -- so
+    // every one of them is behind the sealed-only, unlocked and size gates by
+    // construction. A target per kind would have to be added to each gate by
+    // hand, and one forgotten is accepted from an unpaired phone (T-2124 review
+    // by Fable, M5).
     target = maptransfer::BeginTarget::WalletManifest;
   } else if (wallet::relPathTouchesWalletDir(rel)) {
     target = maptransfer::BeginTarget::WalletForeign;
@@ -554,10 +609,15 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
     }
     pathBuilt = true;
   } else if (target == maptransfer::BeginTarget::WalletManifest) {
-    // The manifest is never written at the name it arrives under: it is sealed
-    // in RAM and installed at three absolute constants. `finalPath_` is set
-    // only so the rest of this function and the log have something to name.
-    snprintf(finalPath_, sizeof(finalPath_), "%s", wallet::kManifestPath);
+    // A manifest file is never written at the name it arrives under: it is
+    // sealed in RAM and installed at a name derived from its kind and parsed id.
+    // `finalPath_` is set so the rest of this function and the log name it.
+    if (manifestKind == wallet::ManifestKind::Root) {
+      snprintf(finalPath_, sizeof(finalPath_), "%s", wallet::kWalletIndexPath);
+    } else if (!wallet::buildManifestFilePath(manifestKind, manifestId, finalPath_, sizeof(finalPath_))) {
+      refuse("bad path");
+      return;
+    }
     pathBuilt = true;
   }
 #endif
@@ -582,13 +642,11 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
   //
   // **Keyed on `target`, and so is the construction below it**, because a gate
   // and the thing it guards must answer the same question. They agree by
-  // construction: `WalletManifest` set `finalPath_` to `wallet::kManifestPath`
-  // and `WalletAsset` had `buildAssetPath()` write it, so
-  // `pathIsWalletManifest()` and `pathIsWalletAsset()` -- which the sealers used
-  // to be selected by -- are true of exactly those two and of nothing else a
-  // `Plain` request can spell (`relPathTouchesWalletDir()` already took
-  // everything under `/explorink/wallet` away from `Plain`, and the tile root is
-  // `/explorink`).
+  // construction: `WalletManifest` derives `finalPath_` from the parsed kind
+  // and id (`index.enc`, `l/<id>.enc`, `m/<id>.enc`) and `WalletAsset` has
+  // `buildAssetPath()` write it, and nothing a `Plain` request can spell lands
+  // there (`relPathTouchesWalletDir()` already took everything under
+  // `/explorink/wallet` away from `Plain`, and the tile root is `/explorink`).
   const maptransfer::WalletGateDecision walletGate = maptransfer::decideWalletGates({
       target,
       wallet::Session::instance().hasKey(),
@@ -609,6 +667,7 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
       LOG_ERR(kLogTag, "manifest is %lu bytes, this device can seal at most %u", static_cast<unsigned long>(total),
               static_cast<unsigned>(wallet::kMaxManifestPlaintextBytes));
     }
+    if (target == maptransfer::BeginTarget::WalletManifest) noteListRefusal(walletGate.reason);
     refuse(walletGate.reason);
     return;
   }
@@ -632,13 +691,18 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
     cb.inspect = walletInspectManifest;
     cb.random = walletRandom;
     cb.seal = walletSealManifest;
-    const wallet::ManifestIngestStatus started =
-        ingest->begin(total, crc, std::move(buffer), wallet::sealedManifestLen(total), cb);
+    uint8_t rawId[wallet::kManifestFileIdLen] = {0};
+    const bool hasId = manifestKind != wallet::ManifestKind::Root && wallet::parseManifestFileId(manifestId, rawId);
+    const wallet::ManifestIngestStatus started = ingest->begin(manifestKind, hasId ? rawId : nullptr, total, crc,
+                                                               std::move(buffer), wallet::sealedManifestLen(total), cb);
     if (started != wallet::ManifestIngestStatus::Ok) {
+      noteListRefusal(wallet::manifestIngestReason(started));
       refuse(wallet::manifestIngestReason(started));
       return;
     }
     manifestIngest_ = std::move(ingest);
+    manifestKind_ = manifestKind;
+    std::memcpy(manifestId_, manifestId, sizeof(manifestId_));
     // Everything below is shared with every other transfer. The two places this
     // one differs -- no `.part` file is opened, and the rename at the end is
     // replaced by the install -- are both written as a test of this pointer,
@@ -804,6 +868,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
     if (!active_) return;
     if (fed != wallet::ManifestIngestStatus::Ok && fed != wallet::ManifestIngestStatus::Complete) {
       LOG_ERR(kLogTag, "manifest refused: %s", wallet::manifestIngestReason(fed));
+      noteListRefusal(wallet::manifestIngestReason(fed));
       abandon(wallet::manifestIngestReason(fed));
       return;
     }
@@ -906,6 +971,9 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
 #endif
 
   uint32_t actualCrc = 0;
+  // The root's `OK` grows " unsealed <32 hex>" when the card holds files the
+  // phone has to send again (WalletUnsealed.h). Empty for everything else.
+  char unsealedTail[48] = {0};
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
   if (manifestIngest_) {
     // Same weaker guarantee as an asset, and for the same reason: the card
@@ -917,7 +985,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
             static_cast<unsigned long>(manifestIngest_->walletVersion()), static_cast<unsigned>(sealedLen));
 
     // **The buffer is taken before a byte of it is written, not after.**
-    // `writeSealedManifestPart()` blocks on the card for up to 32 writes, and
+    // `installSealedManifestFile()` blocks on the card for up to eight writes, and
     // handing it a raw pointer that still belonged to the sealer meant the
     // activity task could reach abandon(), win the handover, wipe and free
     // that memory, and leave this task reading a freed block and writing it to
@@ -933,18 +1001,30 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
       // say: abandon() owns the verdict.
       return;
     }
-    wallet::ManifestInstallStatus installed = wallet::writeSealedManifestPart(sealed.get(), sealedLen);
-    // The 32 KB goes back here, before the verification allocates a buffer of
-    // its own to read the same file off the card -- which is the allocation an
-    // X3 with BLE up could not make while this one was still alive.
+    // The sealed bytes are copied into the card file and then wiped, before the
+    // verification allocates buffers of its own to read the card back -- an X3
+    // with BLE up cannot hold both.
+    char missing[wallet::kFileIdBufBytes] = {0};
+    const wallet::ManifestInstallStatus installed = wallet::installSealedManifestFile(
+        manifestKind_, manifestKind_ == wallet::ManifestKind::Root ? nullptr : manifestId_, sealed.get(), sealedLen,
+        missing);
     wallet::secureWipe(sealed.get(), bufferLen);
     sealed.reset();
-    if (installed == wallet::ManifestInstallStatus::Ok) installed = wallet::finishManifestInstall();
     if (!active_) return;
     if (installed != wallet::ManifestInstallStatus::Ok) {
-      abandon(wallet::manifestInstallReason(installed));
+      if (installed == wallet::ManifestInstallStatus::Missing && missing[0] != '\0') {
+        // The phone drops this board's confirmations of every list page and
+        // chunk and sends them again (docs/tasks/T-2124.md, "Phone sync").
+        snprintf(missingReason_, sizeof(missingReason_), "missing %s", missing);
+        noteListRefusal(missingReason_);
+        abandon(missingReason_);
+      } else {
+        noteListRefusal(wallet::manifestInstallReason(installed));
+        abandon(wallet::manifestInstallReason(installed));
+      }
       return;
     }
+    if (manifestKind_ == wallet::ManifestKind::Root) reportUnsealed(unsealedTail, sizeof(unsealedTail));
   } else if (walletIngest_) {
     // **The reply means something weaker for a wallet asset, on purpose.** The
     // card holds ciphertext, so reading it back would answer a question nobody
@@ -988,7 +1068,9 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
   // file this device deliberately does not keep.
   bool needsRename = true;
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
-  needsRename = !wallet::pathIsWalletManifest(finalPath_);
+  // A manifest file was installed above, under its own name, by its own
+  // verified steps; there is no `.part` of this transfer to move.
+  needsRename = !manifestIngest_;
 #endif
   if (needsRename) {
     // Aside, into place, then delete the aside -- never delete first: a rename
@@ -1036,7 +1118,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
   // (review, 2026-11-27 -- and on an S3 the two tasks are genuinely parallel).
   //
   // What that costs is one AssetIngest (a 512 B scratch and a SHA-256 state)
-  // held until the next transfer starts. The manifest sealer's own 32 KB is
+  // held until the next transfer starts. The manifest sealer's own buffer is
   // already gone by here, handed over above.
   if (walletIngest_) walletIngest_->reset();
   if (manifestIngest_) manifestIngest_->reset();
@@ -1060,9 +1142,11 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
     ++tileSeq_;
   }
 
-  char reply[48];
-  snprintf(reply, sizeof(reply), "OK %lu %08lx", static_cast<unsigned long>(bytes),
-           static_cast<unsigned long>(actualCrc));
+  // 64: a sealed status line holds 63 characters (SyncChannel.h,
+  // kMaxStatusLineLen), and "OK 8192 0123abcd unsealed <32 hex>" is 58.
+  char reply[64];
+  snprintf(reply, sizeof(reply), "OK %lu %08lx%s", static_cast<unsigned long>(bytes),
+           static_cast<unsigned long>(actualCrc), unsealedTail);
   sendStatus(reply);
   // The high-water mark is the measurement behind the decision to do SD I/O
   // on the NimBLE host task rather than hand chunks to a worker: if this ever
@@ -1105,7 +1189,7 @@ void MapTransferReceiver::abandon(const char* reason) {
   // host task may be giving the same buffer back right now (the install hands
   // it over mid-way). takeManifestBuffer() settles that under the lock: one of
   // the two tasks gets the memory and wipes it, the other gets nothing.
-  // The big buffer first and outside the lock: it is up to 32 KB and the
+  // The big buffer first and outside the lock: it is up to 8 KB and the
   // handover is what keeps the two tasks off each other's memory.
   dropManifestBuffer();
   // **Then the wipes themselves under the lock**, because the host task frees
@@ -1252,10 +1336,18 @@ void MapTransferReceiver::publish() {
   next.activeTileValid = activeTileValid_;
   next.activeTile = activeTile_;
   next.verifying = verifying_;
+  next.listRefusalSeq = listRefusalSeq_;
+  std::memcpy(next.listRefusal, listRefusal_, sizeof(next.listRefusal));
 
   portENTER_CRITICAL(&g_mux);
   snapshot_ = next;
   portEXIT_CRITICAL(&g_mux);
+}
+
+void MapTransferReceiver::noteListRefusal(const char* reason) {
+  if (reason == nullptr) return;
+  snprintf(listRefusal_, sizeof(listRefusal_), "%s", reason);
+  ++listRefusalSeq_;
 }
 
 MapTransferReceiver::Status MapTransferReceiver::status() const {

@@ -274,7 +274,8 @@ struct WalletGateFacts {
   uint32_t declaredTotal = 0;
   // ...what this device can seal in one shot (wallet::kMaxManifestPlaintextBytes).
   // A fact, not an include: this header stays free of the wallet.
-  uint32_t manifestCapBytes = 0;  // The begin frame arrived inside a sync-channel session: a phone the rider
+  uint32_t manifestCapBytes = 0;
+  // The begin frame arrived inside a sync-channel session: a phone the rider
   // paired, a fresh Noise session, the frame opened under its key
   // (SyncChannel.h, T-2098). **False is the default and the refusal**: a wallet
   // document from anything else -- a stranger in radio range, a plain BLE write,

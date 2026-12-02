@@ -6,11 +6,15 @@
 
 #include "WalletAsset.h"
 #include "WalletCrypto.h"
+#include "WalletError.h"
 #include "WalletManifestParser.h"
+#include "WalletManifestReader.h"
+#include "WalletUnsealed.h"
 
 class GfxRenderer;
 
-// The card side of the wallet: the manifest, and one asset into the framebuffer.
+// The card side of the wallet: the manifest v3 files, and one asset into the
+// framebuffer.
 //
 // Read-only by construction. There is no write, rename, delete or truncate path
 // anywhere in this file or in the two activities above it, and there must never
@@ -19,47 +23,9 @@ class GfxRenderer;
 // (../../../docs/wallet-viewer.md).
 namespace wallet {
 
-inline constexpr const char* kManifestPath = "/explorink/wallet/manifest.json";
-// The encrypted tree's manifest, and its one backup. A tree is either fully
-// encrypted or fully cleartext, never mixed, and which one it is, is stated by
-// which of these two files exists (parent repo docs/wallet-format.md, section 3).
-//
-// **The backup has a reader since T-2096**, and it is the reason the swap can
-// promise "the old list or the new one, never a half": a FAT rename is not
-// atomic, so an install is two of them, and `manifest.bak` is what a power cut
-// between them leaves behind (WalletStore.cpp, encryptedManifestPath()).
-inline constexpr const char* kManifestBakPath = "/explorink/wallet/manifest.bak";
-// Where a sealed manifest is built before it is swapped in. Never read by the
-// browse path: an interrupted write leaves a `.part` that is truncated or
-// unsealed, and the next install truncates it again.
-inline constexpr const char* kManifestPartPath = "/explorink/wallet/manifest.enc.part";
-// Bumped when the on-card layout changes shape. A manifest from the future is
-// refused with a message, never half-read.
-inline constexpr uint32_t kSupportedFormatVersion = 1;
-
-enum class Error : uint8_t {
-  None = 0,
-  NoManifest,          // nothing at kManifestPath
-  ManifestUnreadable,  // opened, but the JSON did not parse
-  ManifestVersion,     // formatVersion this firmware does not know
-  PanelMismatch,       // built for another panel, and the manifest says so
-  NoItems,             // parsed fine, carries nothing
-  NoAsset,             // the manifest names an assetId with no file behind it
-  BadAsset,            // wrong magic, wrong bit depth, header short
-  AssetEncrypted,      // flags bit 0 set -- a later phase's job
-  AssetWrongSize,      // rawLen is not this panel's framebuffer
-  ShortRead,           // the payload ended early
-  NoFrameBuffer,       // the framebuffer is lent out
-  NotInManifest,       // no such item / page / tile
-  Locked,              // the tree is encrypted and no key is held: unlock first
-  ManifestTooBig,      // an encrypted manifest above the RAM cap, or no heap for it
-  ManifestAuth,        // the GCM tag did not verify: wrong key, or an altered file
-  AssetDecrypt,        // the payload did not decrypt to its plaintext
-  NoCodes,             // the item carries no machine-readable codes
-  CodeNotACode,        // the manifest called it a code, the header disagrees
-  CodeHashMismatch,    // the payload does not hash to what the manifest promised
-  CodeUnmarked,        // unverified, and the marker had nowhere to go
-};
+// The wallet's files on the card (manifest v3, T-2124): the root and its backup
+// are WalletCrypto.h's kWalletIndexPath / kWalletIndexBakPath, the list pages
+// and chunks live under kWalletListDir / kWalletChunkDir.
 
 // Translated one-line reason, for the empty state and the missing-asset screen.
 // PanelMismatch is deliberately absent here: it needs two geometries in the
@@ -70,30 +36,40 @@ const char* errorText(Error error);
 // constant (WalletAsset.h, PanelGeometry).
 PanelGeometry livePanel(const GfxRenderer& renderer);
 
-// True when the card carries an encrypted tree -- `manifest.enc` or, when an
-// install was cut in half, `manifest.bak`. Asked before anything else, because
-// an encrypted tree needs the key first and a cleartext one must keep working
-// exactly as it did (a card in the field may be either).
+// True when the card carries a wallet -- `index.enc` or, when an install was
+// cut in half, `index.bak`. A card only ever holds the sealed form (T-2124,
+// decision 6); the name is kept because "is there a wallet behind the key" is
+// what its callers ask.
 bool treeIsEncrypted();
 
-// True when the list last read came from `manifest.bak` instead of
-// `manifest.enc` -- an install that was cut between its two renames. The browse
+// True when the card holds a pre-v3 wallet (`manifest.enc`, `manifest.bak` or
+// `manifest.json`). Nothing reads those any more; the screen says "send it again
+// from the phone" instead of "empty", because the documents are not lost -- the
+// phone holds them.
+bool cardHoldsOldWallet();
+
+// True when the list last read came from `index.bak` instead of `index.enc` --
+// an install that was cut between its two renames. The browse
 // screen says so on the panel: a rider shown a list that is one sync old has to
 // be told, and the next completed sync clears it by itself.
 bool readingBackupManifest();
 
-// Opens a sealed manifest file and answers whether this device can actually
-// read it: envelope, GCM tag, JSON, formatVersion. **Deliberately not the item
-// count**: a manifest naming no documents is what a rider who deleted their
-// last one syncs, and refusing it would leave the device showing a list the
-// phone no longer has.
-//
-// **The proof an install needs before it swaps.** The file is at most 32 KB and
-// the key is in hand, so the cheap check that the card now holds a readable list
-// is available -- and nothing else gives it. Read-only, like everything else in
-// this file: the writing and the renaming live in WalletManifestInstall
-// (T-2096).
-bool verifyEncryptedManifestFile(const char* path, Error& error);
+// Opens the root at `rootFile` and every list page and chunk it reaches, through
+// the same reader the browse path uses. True only when every one authenticates,
+// hashes to its name and parses. **The proof an install needs before it swaps**
+// (docs/tasks/T-2124.md, "Install and sweep"): the phone's ledger is not the
+// card, so the device checks the card itself. `missingId` names the first file
+// that failed, for `ERR missing <id>`. Read-only, like everything in this file.
+bool verifyTreeAt(const char* rootFile, char missingId[kFileIdBufBytes], Error& error);
+
+// Opens one sealed list page or chunk at `path` (an install's `.part`, or a name
+// already on the card) as the file `idHex` of `kind`: tag, name and parse.
+bool verifySealedFileAt(const char* path, ManifestKind kind, const char* idHex, Error& error);
+
+// Calls `visit` for every list page and chunk the root at `rootFile` reaches.
+// False on any failure, with `error` saying which -- the sweep runs only on a
+// complete picture (docs/tasks/T-2124.md, "Install and sweep").
+bool forEachReachableAt(const char* rootFile, RefSink visit, Error& error, bool* rootFailed = nullptr);
 
 // Walks /explorink/wallet's shard directories and counts the assets whose 32-byte
 // header parses, plus how many of those are machine codes. No key needed and no
@@ -105,6 +81,13 @@ bool verifyEncryptedManifestFile(const char* path, Error& error);
 // docs/wallet-sync.md. Recovery proper is a resync from the phone, which is the
 // authority (brief 43).
 void countCardAssets(uint16_t& assets, uint16_t& codes);
+
+// What the card holds that the phone has to send again, as the filter the
+// root's `OK` carries (WalletUnsealed.h has the format and why). Reads every
+// chunk in m/ and opens only the assets they name, so an orphan never counts.
+// True when a bin is set; `scan` keeps the filter and the counts for the
+// caller's log line. Read-only.
+bool cardUnsealedFilter(UnsealedScan& scan);
 
 // readAssetHeaderBytes() lives in WalletAsset.h, header-only, so the host test
 // reaches the same function every device reader calls.
@@ -130,17 +113,48 @@ bool readPlaneWindow(HalFile& file, bool encrypted, const uint8_t iv[kAssetIvLen
                      uint32_t planeBase, uint32_t srcRowBytes, uint32_t xByte, uint32_t y, uint32_t rows, uint8_t* dest,
                      uint32_t destRowBytes, Error& error);
 
+// Reads a page image's whole payload once, decrypts it a chunk at a time and
+// checks that the plaintext hashes to the header's sha256 prefix. Called by both
+// page readers on open, before any window reaches the panel.
+//
+// **Why a windowed reader needs a whole-file check after all (T-2103).** The
+// readers used to skip it on the reasoning that a wrong key could not reach a
+// page: the manifest naming the asset would not have authenticated. That holds
+// for the manifest and not for the asset file behind it. On 2026-12-01 an X3
+// listed a 50-document wallet whose index was fine, and every page was the
+// phone's EWA1 copied over Wi-Fi -- decrypted under the device's key, every check
+// passed, and the panel drew noise with no error. The EWA1 gate
+// (AssetSource::Card) closes that case; this closes the class: an EWA2 the
+// device cannot open -- one sealed under another key, bytes altered or damaged
+// on the card -- says "did not decrypt" instead of drawing static, which to a
+// rider is a broken panel. Whole-screen tiles and codes already had the
+// equivalent check in readWholeScreen().
+//
+// **What it does not catch: a whole sealed file under the wrong name.** An EWA2's
+// IV is its own nonce and the check compares the file with its own header, so
+// asset A copied over B's `.dat`, or an older sealed B put back, opens cleanly
+// and draws A. Only someone with the card in a reader can do that now that Wi-Fi
+// is gated. Binding the asset id or the manifest's hash into the check is
+// T-2126 (review round 3, 2026-12-02).
+//
+// Leaves the file position undefined; every window read seeks. Hands the CPU
+// back every ~100 ms, so a multi-second grey page cannot trip the task watchdog.
+// Error::NoMemory when not even 512 bytes of scratch are free.
+bool verifyPagePayload(HalFile& file, const AssetHeader& header, bool encrypted, const uint8_t iv[kAssetIvLen],
+                       Error& error);
+
 struct Store {
-  // Fills `out` with up to `max` items in manifest order. `seen` counts every
-  // item the manifest holds, so a truncated list can say so.
+  // Fills `out` with up to `max` rows starting at display row `first`. `total`
+  // counts every document in the wallet, so the browse screen can page through
+  // all of them -- v3 has no ceiling on the count (T-2124).
   //
   // The manifest's declared panel is checked against the live one **first**, and
   // a mismatch refuses the whole wallet with Error::PanelMismatch -- one asset
   // set per wallet, so if the set is for another device none of it can be drawn.
   // `declared` is filled in whenever the manifest parsed, so the screen can name
   // both panels in the message.
-  static bool listItems(ItemEntry* out, uint16_t max, const GfxRenderer& renderer, uint16_t& stored, uint32_t& seen,
-                        DeclaredPanel& declared, Error& error);
+  static bool listItems(uint32_t first, ItemEntry* out, uint16_t max, const GfxRenderer& renderer, uint16_t& stored,
+                        uint32_t& total, DeclaredPanel& declared, Error& error);
 
   // One item's codes: how many it has across all its pages, and the one at
   // `codeIndex`. Re-run per screen, same reasoning as lookupPage().

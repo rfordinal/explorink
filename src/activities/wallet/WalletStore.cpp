@@ -6,95 +6,117 @@
 #include <Logging.h>
 #include <Memory.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "WalletCryptoDevice.h"
+#include "WalletPayloadVerify.h"
+#include "WalletSha256.h"
 
 namespace wallet {
 
 namespace {
 
 constexpr const char* kLogTag = "WALLET";
+// verifyPagePayload()'s scratch: the size it asks for, and the floor it settles
+// for on a fragmented heap before refusing.
+constexpr size_t kVerifyChunkBytes = 4096;
+constexpr size_t kVerifyChunkMinBytes = 512;
 // The manifest is read in small bites so nothing on this path scales with its
 // size. 256 bytes is the same bite HalStorage::readFileToStream() defaults to.
 constexpr size_t kFeedChunk = 256;
 
-// Reads the encrypted manifest at `path`, verifies its tag and feeds the
-// plaintext to the parser.
+// A list page or chunk the card should hold and does not reads as this, not as
+// "no wallet": the root said it would be there (WalletManifestReader.h).
+Error missingFileError(const ManifestKind kind) {
+  return kind == ManifestKind::Root ? Error::NoManifest : Error::ManifestPartMissing;
+}
+
+// Opens one sealed v3 file, authenticates it and feeds its plaintext to the
+// parser. The **one** reader of manifest files on this device: the browse path,
+// the install's pre-check and the sweep all come through here, so "readable"
+// means one thing (T-2096 made that rule, T-2124 kept it).
 //
-// The path is a parameter rather than the constant it used to be, because a
-// sealed manifest is now verified **before** it is swapped into place: the
-// device opens its own `.part` with this exact code (T-2096,
-// WalletManifestInstall.h). A second reader written for that job would be a
-// second opinion about what "readable" means, which is the one thing the
-// verification must not be.
+// **The whole file is in RAM before a byte of it is parsed.** GCM authenticates
+// only once it has seen everything, and parsing unauthenticated JSON is the
+// mistake this design exists to avoid, so there is no streaming path here and
+// there must not be one. The size is capped at 8 KB rather than trusted, and the
+// buffer is one allocation used twice: ciphertext in, plaintext out in place
+// (mbedtls refuses only a partial overlap, gcm.c).
 //
-// **The whole file has to be in RAM before one byte of it is parsed.** GCM only
-// authenticates once it has seen everything, and parsing unauthenticated JSON is
-// the mistake this design exists to avoid -- so there is no streaming path here and
-// there must not be one. The size is capped rather than trusted, and the buffer is
-// one allocation used twice: the ciphertext goes in, the plaintext comes out in
-// place (mbedtls allows output == input, gcm.c's guard refuses only a partial
-// overlap).
-bool feedEncryptedManifestAt(const char* path, ManifestParser& parser, Error& error) {
+// **The AAD is built from what the caller asked for**: the kind from which
+// directory it named, the id from the file name. A file renamed to another's
+// name, or a list page copied into m/, fails the tag
+// (WalletCrypto.h, buildManifestAad).
+bool feedSealedFile(const char* path, const ManifestKind kind, const char* idHex, ManifestParser& parser,
+                    Error& error) {
+  uint8_t rawId[kManifestFileIdLen] = {0};
+  if (kind != ManifestKind::Root && !parseManifestFileId(idHex, rawId)) {
+    error = Error::ManifestUnreadable;
+    return false;
+  }
+  if (!Storage.exists(path)) {
+    error = missingFileError(kind);
+    return false;
+  }
   HalFile file;
   if (!Storage.openFileForRead(kLogTag, path, file)) {
-    error = Error::NoManifest;
+    error = missingFileError(kind);
     return false;
   }
   const size_t fileSize = static_cast<size_t>(file.size());
-  if (fileSize > kMaxEncryptedManifestBytes) {
-    LOG_ERR(kLogTag, "encrypted manifest is %u bytes, cap is %u", static_cast<unsigned>(fileSize),
-            static_cast<unsigned>(kMaxEncryptedManifestBytes));
-    file.close();
+  if (fileSize > kMaxSealedManifestFileBytes) {
+    LOG_ERR(kLogTag, "%s is %u bytes, cap is %u", path, static_cast<unsigned>(fileSize),
+            static_cast<unsigned>(kMaxSealedManifestFileBytes));
     error = Error::ManifestTooBig;
     return false;
   }
-  if (fileSize < kManifestEnvelopeLenV1 + kGcmTagLen) {
-    file.close();
+  if (fileSize < kManifestEnvelopeLen + kGcmTagLen) {
     error = Error::ManifestAuth;
     return false;
   }
-
-  // A hint only, so a locked wallet costs no 32 KB allocation and no read. The
-  // key itself is borrowed below, after the read, right before the decrypt.
+  // A hint only, so a locked wallet costs no allocation and no read. The key
+  // itself is borrowed below, after the read, right before the decrypt.
   if (!Session::instance().hasKey()) {
-    file.close();
     error = Error::Locked;
     return false;
   }
 
   auto buffer = makeUniqueNoThrow<uint8_t[]>(fileSize);
   if (!buffer) {
-    // The cap is what turns this from an OOM into a message, but the allocation can
-    // still fail below the cap when BLE holds the big blocks.
-    LOG_ERR(kLogTag, "OOM: %u bytes for the encrypted manifest", static_cast<unsigned>(fileSize));
-    file.close();
+    // The cap is what turns this from an OOM into a message, but the allocation
+    // can still fail below the cap when BLE holds the big blocks.
+    LOG_ERR(kLogTag, "OOM: %u bytes for %s", static_cast<unsigned>(fileSize), path);
     error = Error::ManifestTooBig;
     return false;
   }
   const int got = file.read(buffer.get(), fileSize);
   file.close();
   if (got != static_cast<int>(fileSize)) {
-    LOG_ERR(kLogTag, "short read %d of %u from the encrypted manifest", got, static_cast<unsigned>(fileSize));
-    error = Error::ManifestAuth;
+    LOG_ERR(kLogTag, "short read %d of %u from %s", got, static_cast<unsigned>(fileSize), path);
+    // Unreadable, not ManifestAuth: the card did not hand the bytes over, which
+    // says nothing about whether they are genuine -- and the sweep forgets a
+    // backup only on an auth failure (sweepMayDropBackup). The install still
+    // treats it as this file's fault, so the phone resends and the file is
+    // replaced (manifestFileAtFault). Not ShortRead: that is an asset's message
+    // on the panel ("page file is damaged").
+    error = Error::ManifestUnreadable;
     return false;
   }
 
   ManifestEnvelope envelope;
-  if (!parseManifestEnvelope(buffer.get(), fileSize, envelope)) {
-    LOG_ERR(kLogTag, "not an EWM1 manifest, or its lengths disagree");
+  if (!parseManifestEnvelope(buffer.get(), fileSize, kind, envelope)) {
+    LOG_ERR(kLogTag, "%s is not a v3 file of kind %u, or its lengths disagree", path, static_cast<unsigned>(kind));
     error = Error::ManifestAuth;
     return false;
   }
+  uint8_t aad[kManifestAadLen];
+  buildManifestAad(buffer.get(), kind == ManifestKind::Root ? nullptr : rawId, aad);
   uint8_t* cipher = buffer.get() + envelope.ciphertextOffset;
-  // **Borrowed here, after the SD read, and for the decrypt alone** (plus the
-  // primitive's own failure log, which goes to serial and RAM, not the card). On a
-  // C3 a panic copies 1 KB of the faulting task's stack into
-  // /crash_report.txt on the card (lib/hal/HalSystem.cpp,
-  // __wrap_panic_print_backtrace and checkPanic), and a destructor does not run
-  // on a panic. A copy held across a card read is a copy a card fault can write
-  // to the card in the clear (security review, 2026-11-28).
+  // **Borrowed here, after the SD read, and for the decrypt alone.** On a C3 a
+  // panic copies 1 KB of the faulting task's stack to the card in the clear
+  // (lib/hal/HalSystem.cpp, checkPanic), and a destructor does not run on a
+  // panic (security review, 2026-11-28).
   GcmResult decrypted = GcmResult::Failed;
   {
     const KeyCopy key(Session::instance());
@@ -102,149 +124,132 @@ bool feedEncryptedManifestAt(const char* path, ManifestParser& parser, Error& er
       error = Error::Locked;
       return false;
     }
-    decrypted = gcmDecryptInPlace(key.bytes(), envelope.nonce, kGcmNonceLen, buffer.get() + envelope.tagOffset,
-                                  kGcmTagLen, cipher, envelope.ciphertextLen);
+    decrypted = gcmDecryptInPlace(key.bytes(), envelope.nonce, kGcmNonceLen, aad, sizeof(aad),
+                                  buffer.get() + envelope.tagOffset, kGcmTagLen, cipher, envelope.ciphertextLen);
   }
   if (decrypted != GcmResult::Ok) {
     // **Two different messages, because these are two different facts.** A tag
-    // mismatch is wrong key or an altered file, and GCM cannot tell those apart.
-    // Anything else is the primitive refusing -- on this chip almost always the
-    // AES DMA driver out of memory, which is the same "too big for this device"
-    // the cap above reports and must not read as "somebody changed your wallet"
-    // (WalletCryptoDevice.h, GcmResult). Nothing has been parsed either way.
-    //
-    // Wiped here as on the success path: a primitive that failed part-way may
-    // have left some of the list decrypted in the buffer, and that buffer is about
-    // to be freed (T-2104 security review, 2026-11-28).
+    // mismatch is wrong key, wrong name or an altered file. Anything else is the
+    // primitive refusing -- on this chip almost always the AES DMA driver out of
+    // memory, which must not read as "somebody changed your wallet"
+    // (WalletCryptoDevice.h, GcmResult). Wiped either way: a primitive that
+    // failed part-way may have left plaintext behind.
     secureWipe(buffer.get(), fileSize);
     error = decrypted == GcmResult::AuthFailed ? Error::ManifestAuth : Error::ManifestTooBig;
     return false;
   }
 
-  // Only now, with the tag verified, does the JSON exist as far as this code is
-  // concerned. Fed in the same 256-byte bites as the cleartext path so the parser
-  // sees no difference at all.
+  // A list page or chunk must hash to its own name. The tag proved the device
+  // sealed these bytes under this name; this proves the name is what the root
+  // and the list pages mean by it, so an old chunk can never stand in for a new
+  // one (parent repo docs/wallet-format.md, section 11).
+  if (kind != ManifestKind::Root) {
+    // Heap, not stack: this runs on the NimBLE host task during a root's install,
+    // whose 5 KB stack this walk once overflowed (WalletManifestReader.cpp, the
+    // IdWindow note).
+    auto hash = makeUniqueNoThrow<Sha256>();
+    if (!hash) {
+      secureWipe(buffer.get(), fileSize);
+      error = Error::ManifestTooBig;
+      return false;
+    }
+    hash->update(cipher, envelope.ciphertextLen);
+    uint8_t digest[kSha256Bytes];
+    hash->finish(digest);
+    const bool same = std::memcmp(digest, rawId, kManifestFileIdLen) == 0;
+    secureWipe(digest, sizeof(digest));
+    if (!same) {
+      LOG_ERR(kLogTag, "%s does not hash to its name", path);
+      secureWipe(buffer.get(), fileSize);
+      error = Error::ManifestAuth;
+      return false;
+    }
+  }
+
+  // Only now, with the tag and the name verified, does the JSON exist as far as
+  // this code is concerned. Fed in small bites so the parser sees no difference
+  // between files.
   for (size_t at = 0; at < envelope.ciphertextLen && !parser.hasError(); at += kFeedChunk) {
     const size_t take = (at + kFeedChunk <= envelope.ciphertextLen) ? kFeedChunk : envelope.ciphertextLen - at;
     parser.feed(reinterpret_cast<const char*>(cipher + at), take);
   }
-  // The plaintext held every title in the wallet; it does not get to sit in a freed
-  // heap block afterwards.
+  // The plaintext held titles; it does not get to sit in a freed heap block.
   secureWipe(buffer.get(), fileSize);
+  error = Error::None;
   return true;
 }
 
-// True while the list on screen came from `manifest.bak` rather than from
-// `manifest.enc`. File-scope state rather than an out-parameter threaded through
-// four call sites: exactly one thing sets it (the chooser below, on every read)
-// and exactly one thing asks (the browse screen's status line).
+// True while the list on screen came from `index.bak` rather than `index.enc`.
+// Exactly one thing sets it (the browse read) and one thing asks (the browse
+// screen's status line).
 bool g_usingBackup = false;
 
-// Which file the encrypted list is actually read from.
+// Which root the card's wallet is read from.
 //
-// **`manifest.bak` is the half-swap survivor, and that is now its whole job.**
-// It was written by the generator and the phone and read by nobody from the day
-// the viewer was built. A rename cannot be atomic on FAT, so an install is two
-// renames (WalletManifestInstall.cpp) and a power cut between them leaves a card
-// with no `manifest.enc` at all. Reading the backup is what turns that from "the
-// wallet is empty" into "here is the list you had", which is the whole promise
-// of the swap: either the old manifest or the new one, never a half.
-//
-// It is a fallback and never a preference: `manifest.enc` wins whenever it
-// exists, so a completed install retires the backup on the spot.
-const char* encryptedManifestPath(bool* usingBackup) {
+// **`index.bak` is the half-swap survivor, and that is its whole job.** A rename
+// cannot be atomic on FAT, so an install is two renames and a power cut between
+// them leaves no `index.enc`. Reading the backup turns that from "the wallet is
+// empty" into "here is the list you had". It is a fallback and never a
+// preference: `index.enc` wins whenever it exists. The backup's list pages and
+// chunks are kept by the sweep for exactly this (T-2124, "Install and sweep").
+const char* rootPath(bool* usingBackup) {
   if (usingBackup != nullptr) *usingBackup = false;
-  if (Storage.exists(kManifestEncPath)) return kManifestEncPath;
-  if (Storage.exists(kManifestBakPath)) {
-    // Loud, because the rider is about to be shown a list that may be a sync
-    // behind and the panel says so in four words at most.
-    LOG_ERR(kLogTag, "manifest.enc is missing; reading manifest.bak -- an install was interrupted");
+  if (Storage.exists(kWalletIndexPath)) return kWalletIndexPath;
+  if (Storage.exists(kWalletIndexBakPath)) {
+    LOG_ERR(kLogTag, "index.enc is missing; reading index.bak -- an install was interrupted");
     if (usingBackup != nullptr) *usingBackup = true;
-    return kManifestBakPath;
+    return kWalletIndexBakPath;
   }
   return nullptr;
 }
 
-// Runs a prepared parser over the manifest file. The parser is heap-allocated by
-// the caller (it carries StreamingJsonParser's 512-byte token buffer, which has
-// no business on the main task's stack).
-bool feedManifest(ManifestParser& parser, Error& error) {
-  // **Cleared by every read, not only by the one that can set it.** It used to
-  // be written only inside the encrypted branch below, so a card that stopped
-  // being encrypted -- or any later read of a cleartext tree -- kept the last
-  // answer and the browse screen said "Previous list, last sync unfinished"
-  // about a perfectly good wallet. Found in review, 2026-11-27.
-  g_usingBackup = false;
-  if (treeIsEncrypted()) {
-    // **Into a local, and published only once the read succeeded.** The flag
-    // means "the list you are looking at came from the backup", so setting it
-    // before the read made every later failure claim that too: a corrupt or
-    // unreadable `manifest.bak` put "Previous list, last sync unfinished" on
-    // the panel instead of the real error, and swallowed the "N documents are
-    // still on the card" line brief 32 exists for. A rider was told a sync was
-    // pending when the list was in fact unreadable. Found in review,
-    // 2026-11-27.
-    bool fromBackup = false;
-    const char* path = encryptedManifestPath(&fromBackup);
-    if (path == nullptr) {
-      error = Error::NoManifest;
-      return false;
-    }
-    if (!feedEncryptedManifestAt(path, parser, error)) return false;
-    // Fall through to the same version and error checks the cleartext path runs:
-    // an encrypted manifest is still a manifest.
-    if (parser.hasError()) {
-      error = Error::ManifestUnreadable;
-      return false;
-    }
-    if (parser.formatVersion() == 0) {
-      error = Error::ManifestUnreadable;
-      return false;
-    }
-    if (parser.formatVersion() != kSupportedFormatVersion) {
-      error = Error::ManifestVersion;
-      return false;
-    }
-    // Last, past every failure: a decrypt that worked and a parse that did not
-    // is still not a list the rider can be shown as "one sync old".
-    g_usingBackup = fromBackup;
-    error = Error::None;
-    return true;
-  }
-  if (!Storage.exists(kManifestPath)) {
-    error = Error::NoManifest;
-    return false;
-  }
-  HalFile file;
-  if (!Storage.openFileForRead(kLogTag, kManifestPath, file)) {
-    error = Error::NoManifest;
-    return false;
-  }
-  char chunk[kFeedChunk];
-  for (;;) {
-    const int got = file.read(chunk, sizeof(chunk));
-    if (got <= 0) break;
-    parser.feed(chunk, static_cast<size_t>(got));
-    if (parser.hasError()) break;
-  }
-  file.close();
+// The card as a ManifestSource. `root` pins which root file is read -- the live
+// one by default, or an install's `.part` being proved before it is swapped in.
+struct CardSourceCtx {
+  const char* root = nullptr;
+  bool fromBackup = false;
+};
 
-  if (parser.hasError()) {
+bool cardFeed(void* ctx, const ManifestKind kind, const char* id, ManifestParser& parser, Error& error) {
+  auto* card = static_cast<CardSourceCtx*>(ctx);
+  if (kind == ManifestKind::Root) {
+    const char* path = card->root;
+    if (path == nullptr) path = rootPath(&card->fromBackup);
+    if (path == nullptr) {
+      error = cardHoldsOldWallet() ? Error::OldFormat : Error::NoManifest;
+      return false;
+    }
+    return feedSealedFile(path, kind, nullptr, parser, error);
+  }
+  char path[64];
+  if (!buildManifestFilePath(kind, id, path, sizeof(path))) {
     error = Error::ManifestUnreadable;
     return false;
   }
-  if (parser.formatVersion() == 0) {
-    // Parsed as JSON but carries no formatVersion, so it is not a wallet
-    // manifest. Refused rather than shown as an empty wallet.
-    error = Error::ManifestUnreadable;
-    return false;
-  }
-  if (parser.formatVersion() != kSupportedFormatVersion) {
-    error = Error::ManifestVersion;
-    return false;
-  }
-  error = Error::None;
-  return true;
+  return feedSealedFile(path, kind, id, parser, error);
+}
+
+// Which chunk holds the page the viewer has open, so a tile step opens one file
+// instead of three. Keyed on the root's 26-byte header: its nonce is drawn fresh
+// by the device on every seal, so an identical header is the identical root and
+// any install, backup fallback or swap changes it. The header is read in the
+// clear (26 bytes, no key); the chunk itself is still authenticated against the
+// id this cache remembers.
+struct PageCache {
+  bool valid = false;
+  uint8_t rootHeader[kManifestEnvelopeLen] = {0};
+  uint32_t item = 0;
+  uint16_t page = 0;
+  EntryLookup entry;
+};
+PageCache g_pageCache;
+
+bool readRootHeader(uint8_t out[kManifestEnvelopeLen]) {
+  const char* path = rootPath(nullptr);
+  if (path == nullptr) return false;
+  HalFile file;
+  if (!Storage.openFileForRead(kLogTag, path, file)) return false;
+  return file.read(out, kManifestEnvelopeLen) == static_cast<int>(kManifestEnvelopeLen);
 }
 
 }  // namespace
@@ -257,6 +262,10 @@ const char* errorText(const Error error) {
       return tr(STR_WALLET_NO_MANIFEST);
     case Error::ManifestUnreadable:
       return tr(STR_WALLET_BAD_MANIFEST);
+    case Error::OldFormat:
+      return tr(STR_WALLET_OLD_FORMAT);
+    case Error::ManifestPartMissing:
+      return tr(STR_WALLET_PART_MISSING);
     case Error::ManifestVersion:
       return tr(STR_WALLET_VERSION);
     case Error::NoItems:
@@ -284,6 +293,13 @@ const char* errorText(const Error error) {
       return tr(STR_WALLET_BAD_KEY);
     case Error::AssetDecrypt:
       return tr(STR_WALLET_ASSET_DECRYPT);
+    case Error::AssetNotSealed:
+      // Under forty characters, the limit the list status line paid five
+      // screenshots for (WalletActivity.cpp, the broken-files line). No
+      // "page" in it: the code screen shows the same line for a code.
+      return tr(STR_WALLET_ASSET_NOT_SEALED);
+    case Error::NoMemory:
+      return tr(STR_WALLET_NO_MEMORY);
     case Error::NoCodes:
       return tr(STR_WALLET_CODE_NONE);
     case Error::CodeNotACode:
@@ -297,47 +313,81 @@ const char* errorText(const Error error) {
 }
 
 bool treeIsEncrypted() {
-  // The backup counts. Without it a card whose install was cut between the two
-  // renames reads as a CLEARTEXT tree -- the device would look for
-  // `manifest.json`, find none and say the wallet is empty, while a perfectly
-  // readable list sits next to it (see encryptedManifestPath()).
-  return Storage.exists(kManifestEncPath) || Storage.exists(kManifestBakPath);
+  // The backup counts: a card whose install was cut between the two renames
+  // still holds a wallet (rootPath()).
+  return Storage.exists(kWalletIndexPath) || Storage.exists(kWalletIndexBakPath);
+}
+
+bool cardHoldsOldWallet() {
+  // Every pre-v3 name, sealed or not. No reader opens them any more (T-2124,
+  // decision 1); this exists so the panel says "send it again" instead of
+  // "empty" about a card that holds documents in the old format.
+  return Storage.exists("/explorink/wallet/manifest.enc") || Storage.exists("/explorink/wallet/manifest.bak") ||
+         Storage.exists("/explorink/wallet/manifest.json");
 }
 
 bool readingBackupManifest() { return g_usingBackup; }
 
-bool verifyEncryptedManifestFile(const char* path, Error& error) {
+static ManifestSource cardSource(CardSourceCtx& ctx) {
+  ManifestSource src;
+  src.ctx = &ctx;
+  src.feed = cardFeed;
+  return src;
+}
+
+bool verifyTreeAt(const char* rootFile, char missingId[kFileIdBufBytes], Error& error) {
   error = Error::None;
+  missingId[0] = '\0';
   auto parser = makeUniqueNoThrow<ManifestParser>();
   if (!parser) {
-    // **ManifestTooBig, not ManifestUnreadable.** This is a heap failure on
-    // this board, and the install maps it to `ERR oom` -- a phone told
-    // "unreadable" re-sends the same bytes for ever. The 32 KB buffer's own
-    // OOM inside feedEncryptedManifestAt() was already mapped that way; this
-    // allocation, one frame above it, was not. Review, 2026-11-27.
+    // ManifestTooBig, not ManifestUnreadable: a heap failure on this board maps to
+    // `ERR oom`, and a phone told "unreadable" re-sends the same bytes for ever.
     LOG_ERR(kLogTag, "OOM: manifest parser");
     error = Error::ManifestTooBig;
     return false;
   }
-  // List mode with nowhere to store: the parse runs in full, `formatVersion()`
-  // and `itemsSeen()` come out filled, and not one ItemEntry is copied. The
-  // question here is "can this file be opened", not "what is in it".
-  parser->beginList(nullptr, 0);
-  if (!feedEncryptedManifestAt(path, *parser, error)) return false;
-  if (parser->hasError() || parser->formatVersion() == 0) {
+  CardSourceCtx ctx;
+  ctx.root = rootFile;
+  // A root naming no documents is accepted: it is what a rider who deleted their
+  // last document syncs, and refusing it would leave the device showing a list
+  // the phone no longer has.
+  return verifyTree(cardSource(ctx), *parser, missingId, error);
+}
+
+bool verifySealedFileAt(const char* path, const ManifestKind kind, const char* idHex, Error& error) {
+  error = Error::None;
+  auto parser = makeUniqueNoThrow<ManifestParser>();
+  if (!parser) {
+    LOG_ERR(kLogTag, "OOM: manifest parser");
+    error = Error::ManifestTooBig;
+    return false;
+  }
+  // A walk with nothing wanted: the file is authenticated, hashed and parsed
+  // whole, and no answer is kept.
+  if (kind == ManifestKind::List) {
+    parser->beginListItems(nullptr, 0, 0);
+  } else {
+    parser->beginChunkPage("", 0, Level::Fit, 0, 0);
+  }
+  if (!feedSealedFile(path, kind, idHex, *parser, error)) return false;
+  if (parser->hasError()) {
     error = Error::ManifestUnreadable;
     return false;
   }
-  if (parser->formatVersion() != kSupportedFormatVersion) {
-    error = Error::ManifestVersion;
+  return true;
+}
+
+bool forEachReachableAt(const char* rootFile, const RefSink visit, Error& error, bool* rootFailed) {
+  error = Error::None;
+  auto parser = makeUniqueNoThrow<ManifestParser>();
+  if (!parser) {
+    LOG_ERR(kLogTag, "OOM: manifest parser");
+    error = Error::ManifestTooBig;
     return false;
   }
-  // **A manifest naming no documents is accepted.** It is what a rider who
-  // deleted their last document syncs, and refusing it would leave the device
-  // showing a list of things the phone no longer has -- a quiet lie, which is
-  // worse than an empty wallet that says "no documents". `formatVersion` is the
-  // check that answers "is this a manifest"; emptiness is a legitimate answer.
-  return true;
+  CardSourceCtx ctx;
+  ctx.root = rootFile;
+  return forEachReachable(cardSource(ctx), *parser, visit, error, rootFailed);
 }
 
 void countCardAssets(uint16_t& assets, uint16_t& codes) {
@@ -359,6 +409,10 @@ void countCardAssets(uint16_t& assets, uint16_t& codes) {
       if (!readAssetHeaderBytes(entry, head, headLen)) continue;
       AssetHeader header;
       if (!parseAssetHeader(head, headLen, header)) continue;
+      // "Your documents are still on the card" is the claim this count backs.
+      // An EWA1 file is not one of them: no reader on this device draws it
+      // (WalletAsset.h, assetMayRestOnCard).
+      if (!assetMayRestOnCard(header)) continue;
       if (assets < 0xFFFF) ++assets;
       if (header.assetType == AssetType::MachineCode && codes < 0xFFFF) ++codes;
     }
@@ -367,28 +421,147 @@ void countCardAssets(uint16_t& assets, uint16_t& codes) {
           static_cast<unsigned>(codes));
 }
 
+namespace {
+
+// The walk below runs on the NimBLE host task, after a root install. Hand the
+// CPU back every ~100 ms, same reasoning as VerifyYield below: a wallet of a
+// few hundred assets is a second or more of SD work on a C3, and the 5 s
+// watchdog watches the idle task.
+void yieldEvery100ms(uint32_t& lastMs) {
+  const uint32_t now = millis();
+  if (now - lastMs < 100) return;
+  lastMs = now;
+  vTaskDelay(1);
+}
+
+// "<16 hex><suffix>" -> the 16 hex, or false.
+bool idFromName(const char* name, const char* suffix, char out[kAssetIdBufBytes]) {
+  const size_t len = std::strlen(name);
+  const size_t sufLen = std::strlen(suffix);
+  if (len != kAssetIdLen + sufLen || std::strcmp(name + kAssetIdLen, suffix) != 0) return false;
+  std::memcpy(out, name, kAssetIdLen);
+  out[kAssetIdLen] = '\0';
+  return isValidAssetId(out);
+}
+
+// The ids one chunk names, collected while it is parsed and checked after:
+// opening a file from inside the parser's callback would stack an SD open on
+// top of the JSON parser on the NimBLE host task, whose margin is ~1.5 kB on a
+// C3 (T-2124 stack review). Raw 8-byte ids; 256 is more than an 8 KB chunk can
+// name (an asset entry is over 30 bytes of JSON).
+constexpr size_t kNamedPerChunk = 256;
+
+struct NamedIds {
+  uint8_t (*ids)[kAssetIdLen / 2] = nullptr;
+  size_t count = 0;
+  bool overflowed = false;
+};
+
+void collectNamedAsset(void* ctx, const char* assetId) {
+  auto* named = static_cast<NamedIds*>(ctx);
+  if (named->count >= kNamedPerChunk) {
+    named->overflowed = true;
+    return;
+  }
+  uint8_t* raw = named->ids[named->count];
+  for (size_t i = 0; i < kAssetIdLen / 2; ++i) {
+    raw[i] = static_cast<uint8_t>((hexNibble(assetId[2 * i]) << 4) | hexNibble(assetId[2 * i + 1]));
+  }
+  ++named->count;
+}
+
+void checkNamedAsset(UnsealedScan& scan, const uint8_t raw[kAssetIdLen / 2]) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  char assetId[kAssetIdBufBytes];
+  for (size_t i = 0; i < kAssetIdLen / 2; ++i) {
+    assetId[2 * i] = kHex[raw[i] >> 4];
+    assetId[2 * i + 1] = kHex[raw[i] & 0x0F];
+  }
+  assetId[kAssetIdLen] = '\0';
+  ++scan.named;
+  char path[64];
+  if (!buildAssetPath(assetId, path, sizeof(path))) return;
+  HalFile file;
+  const bool present = Storage.exists(path) && Storage.openFileForRead(kLogTag, path, file);
+  uint8_t head[kAssetHeaderMaxBytes] = {0};
+  size_t headLen = 0;
+  if (present) {
+    ++scan.opened;
+    if (!readAssetHeaderBytes(file, head, headLen)) headLen = 0;
+  }
+  if (noteNamedAsset(scan.filter, assetId, present, head, headLen)) ++scan.needResend;
+}
+
+}  // namespace
+
+bool cardUnsealedFilter(UnsealedScan& scan) {
+  scan = UnsealedScan{};
+  uint32_t lastYield = millis();
+
+  // The chunk names first, copied out: a chunk is fed with no directory
+  // iterator open behind it.
+  size_t count = 0;
+  {
+    HalFile dir;
+    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) return false;
+    char name[40] = {0};
+    char id[kAssetIdBufBytes];
+    for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+      if (!entry.isDirectory() && entry.getName(name, sizeof(name)) && idFromName(name, ".enc", id)) ++count;
+    }
+  }
+  if (count == 0) return false;
+  auto chunkIds = makeUniqueNoThrow<char[]>(count * kAssetIdBufBytes);
+  auto namedIds = makeUniqueNoThrow<uint8_t[]>(kNamedPerChunk * (kAssetIdLen / 2));
+  auto parser = makeUniqueNoThrow<ManifestParser>();
+  if (!chunkIds || !namedIds || !parser) {
+    LOG_ERR(kLogTag, "OOM: unsealed walk over %u chunks", static_cast<unsigned>(count));
+    scan.walkIncomplete = true;
+    return false;
+  }
+  size_t listed = 0;
+  {
+    HalFile dir;
+    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) return false;
+    char name[40] = {0};
+    for (auto entry = dir.openNextFile(); entry && listed < count; entry = dir.openNextFile()) {
+      if (entry.isDirectory() || !entry.getName(name, sizeof(name))) continue;
+      if (idFromName(name, ".enc", chunkIds.get() + listed * kAssetIdBufBytes)) ++listed;
+    }
+  }
+  NamedIds named;
+  named.ids = reinterpret_cast<uint8_t (*)[kAssetIdLen / 2]>(namedIds.get());
+  for (size_t i = 0; i < listed; ++i) {
+    const char* id = chunkIds.get() + i * kAssetIdBufBytes;
+    char path[64];
+    Error error = Error::None;
+    named.count = 0;
+    named.overflowed = false;
+    parser->beginChunkAssets(AssetIdSink{&named, collectNamedAsset});
+    ++scan.chunks;
+    if (!buildManifestFilePath(ManifestKind::Chunk, id, path, sizeof(path)) ||
+        !feedSealedFile(path, ManifestKind::Chunk, id, *parser, error) || parser->hasError() || named.overflowed) {
+      scan.walkIncomplete = true;
+    }
+    for (size_t n = 0; n < named.count; ++n) {
+      checkNamedAsset(scan, named.ids[n]);
+      yieldEvery100ms(lastYield);
+    }
+    yieldEvery100ms(lastYield);
+  }
+  return scan.filter.any();
+}
+
 bool readCardWalletVersion(uint32_t& out) {
   out = 0;
-  // The same chooser the read path uses, so a card whose install was cut in
-  // half still answers. Measured on an X3, 2026-11-27: with only the backup on
-  // the card this read `manifest.enc` by name, found nothing, and reported "no
-  // version" -- which costs the phone a full resend for a card that could have
-  // told it exactly where it was.
-  // nullptr: this is not the read that decides what the browse screen says.
-  // Only the one in feedManifest() moves that flag, so a background version
-  // query can never silently clear a "previous list" the rider is looking at.
-  const char* path = encryptedManifestPath(nullptr);
-  if (path == nullptr) return false;
-  HalFile file;
-  if (!Storage.openFileForRead(kLogTag, path, file)) return false;
-  // Only the envelope, and only its cleartext part: 26 bytes off the front, no
-  // key involved. This is what lets a locked device answer "which version do I
-  // hold" so the phone can compute pending work without a PIN (brief 23-26, 54).
+  // Only the root's cleartext header: 26 bytes, no key. This is what lets a
+  // locked device answer "which version do I hold" so the phone can compute
+  // pending work without a PIN (brief 23-26, 54). The same chooser as the read
+  // path, so a card whose install was cut in half still answers.
   uint8_t head[kManifestEnvelopeLen] = {0};
-  const int got = file.read(head, sizeof(head));
-  if (got != static_cast<int>(sizeof(head))) return false;
+  if (!readRootHeader(head)) return false;
   if (std::memcmp(head, kManifestMagic, sizeof(kManifestMagic)) != 0) return false;
-  if (head[4] != kManifestEncVersion) return false;  // v1 carries no version
+  if (head[4] != static_cast<uint8_t>(ManifestKind::Root)) return false;
   out = readLe32(head + 22);
   return true;
 }
@@ -402,23 +575,26 @@ PanelGeometry livePanel(const GfxRenderer& renderer) {
   return live;
 }
 
-bool Store::listItems(ItemEntry* out, const uint16_t max, const GfxRenderer& renderer, uint16_t& stored, uint32_t& seen,
-                      DeclaredPanel& declared, Error& error) {
+bool Store::listItems(const uint32_t first, ItemEntry* out, const uint16_t max, const GfxRenderer& renderer,
+                      uint16_t& stored, uint32_t& total, DeclaredPanel& declared, Error& error) {
   stored = 0;
-  seen = 0;
+  total = 0;
   declared = DeclaredPanel{};
   error = Error::None;
+  g_usingBackup = false;
 
   auto parser = makeUniqueNoThrow<ManifestParser>();
-  if (!parser) {
+  // RootScan carries up to 24 list references: heap, not the main task's stack.
+  auto root = makeUniqueNoThrow<RootScan>();
+  if (!parser || !root) {
     LOG_ERR(kLogTag, "OOM: manifest parser");
-    error = Error::ManifestUnreadable;
+    error = Error::ManifestTooBig;
     return false;
   }
-  parser->beginList(out, max);
-  if (!feedManifest(*parser, error)) return false;
+  CardSourceCtx ctx;
+  if (!wallet::listItems(cardSource(ctx), *parser, first, out, max, stored, total, *root, error)) return false;
 
-  declared = parser->panel();
+  declared = root->panel;
   // Before anything else: one asset set per wallet, so a set built for another
   // panel cannot be shown at all and must not be half-opened.
   if (!panelMatches(declared, livePanel(renderer))) {
@@ -429,15 +605,14 @@ bool Store::listItems(ItemEntry* out, const uint16_t max, const GfxRenderer& ren
     error = Error::PanelMismatch;
     return false;
   }
-
-  stored = parser->itemsStored();
-  seen = parser->itemsSeen();
-  LOG_INF(kLogTag, "manifest v%lu: %lu items (%u listed)", static_cast<unsigned long>(parser->walletVersion()),
-          static_cast<unsigned long>(seen), static_cast<unsigned>(stored));
-  if (stored == 0) {
+  LOG_INF(kLogTag, "wallet v%lu: %lu items (%u listed from row %lu)", static_cast<unsigned long>(root->walletVersion),
+          static_cast<unsigned long>(total), static_cast<unsigned>(stored), static_cast<unsigned long>(first));
+  if (total == 0) {
     error = Error::NoItems;
     return false;
   }
+  // Last, past every failure: a list that did not read is not "one sync old".
+  g_usingBackup = ctx.fromBackup;
   return true;
 }
 
@@ -445,23 +620,59 @@ bool Store::lookupPage(const int itemIndex, const int pageIndex, const Level lev
                        const uint8_t row, PageLookup& out, Error& error) {
   out = PageLookup{};
   error = Error::None;
+  if (itemIndex < 0 || pageIndex < 0) {
+    error = Error::NotInManifest;
+    return false;
+  }
 
   auto parser = makeUniqueNoThrow<ManifestParser>();
   if (!parser) {
     LOG_ERR(kLogTag, "OOM: manifest parser");
-    error = Error::ManifestUnreadable;
+    error = Error::ManifestTooBig;
     return false;
   }
-  parser->beginLookup(itemIndex, pageIndex, level, col, row);
-  if (!feedManifest(*parser, error)) return false;
+  CardSourceCtx ctx;
+  const ManifestSource source = cardSource(ctx);
 
-  out = parser->lookup();
+  uint8_t head[kManifestEnvelopeLen] = {0};
+  const bool haveHead = readRootHeader(head);
+  const bool hit = haveHead && g_pageCache.valid && g_pageCache.item == static_cast<uint32_t>(itemIndex) &&
+                   g_pageCache.page == static_cast<uint16_t>(pageIndex) &&
+                   std::memcmp(g_pageCache.rootHeader, head, sizeof(head)) == 0;
+  if (hit) {
+    const EntryLookup& entry = g_pageCache.entry;
+    out.itemFound = true;
+    out.wantsGrey = entry.grey;
+    out.pageCount = entry.pageCount;
+    std::memcpy(out.title, entry.title, sizeof(out.title));
+    if (!lookupPageInChunk(source, *parser, entry, static_cast<uint16_t>(pageIndex), level, col, row, out, error)) {
+      // A chunk the cache points at that is gone or changed: forget it, so the
+      // next step walks from the root again and answers truthfully.
+      g_pageCache.valid = false;
+      return false;
+    }
+  } else {
+    g_pageCache.valid = false;
+    EntryLookup entry;
+    if (!wallet::lookupPage(source, *parser, static_cast<uint32_t>(itemIndex), static_cast<uint16_t>(pageIndex), level,
+                            col, row, out, &entry, error)) {
+      return false;
+    }
+    if (haveHead && out.pageFound) {
+      g_pageCache.valid = true;
+      std::memcpy(g_pageCache.rootHeader, head, sizeof(head));
+      g_pageCache.item = static_cast<uint32_t>(itemIndex);
+      g_pageCache.page = static_cast<uint16_t>(pageIndex);
+      g_pageCache.entry = entry;
+    }
+  }
+
   if (!out.itemFound || !out.pageFound) {
     error = Error::NotInManifest;
     return false;
   }
   // Either source will do. A design-B level carries a page image and may carry no
-  // tiles at all; a card generated before design B carries only tiles.
+  // tiles at all; a pre-design-B tree carries only tiles -- both must open.
   if (!out.assetFound && !out.pageImage.present) {
     LOG_ERR(kLogTag, "no %s source for item %d page %d (tile %u,%u)", levelName(level), itemIndex, pageIndex,
             static_cast<unsigned>(col), static_cast<unsigned>(row));
@@ -474,19 +685,20 @@ bool Store::lookupPage(const int itemIndex, const int pageIndex, const Level lev
 bool Store::lookupCode(const int itemIndex, const int codeIndex, CodeLookup& out, Error& error) {
   out = CodeLookup{};
   error = Error::None;
+  if (itemIndex < 0 || codeIndex < 0) {
+    error = Error::NotInManifest;
+    return false;
+  }
 
   auto parser = makeUniqueNoThrow<ManifestParser>();
   if (!parser) {
     LOG_ERR(kLogTag, "OOM: manifest parser");
-    error = Error::ManifestUnreadable;
+    error = Error::ManifestTooBig;
     return false;
   }
-  parser->beginCodeLookup(itemIndex, codeIndex);
-  if (!feedManifest(*parser, error)) return false;
-
-  out = parser->codes();
-  if (!out.itemFound) {
-    error = Error::NotInManifest;
+  CardSourceCtx ctx;
+  if (!wallet::lookupCode(cardSource(ctx), *parser, static_cast<uint32_t>(itemIndex), static_cast<uint16_t>(codeIndex),
+                          out, error)) {
     return false;
   }
   if (out.codeCount == 0) {
@@ -546,6 +758,68 @@ bool readPlaneWindow(HalFile& file, const bool encrypted, const uint8_t iv[kAsse
   return true;
 }
 
+namespace {
+
+// verifyPagePayload()'s decrypt: the key borrowed per chunk, after its read, as
+// readPlaneWindow() does per row -- a key copy held across a card read is one a
+// C3 panic can write to the card.
+Error decryptChunkWithSessionKey(void* /*ctx*/, const uint8_t iv[kAssetIvLen], const uint32_t offset, uint8_t* data,
+                                 const size_t len) {
+  const KeyCopy key(Session::instance());
+  if (!key) return Error::Locked;
+  return ctrDecryptInPlace(key.bytes(), iv, offset, data, len) ? Error::None : Error::AssetDecrypt;
+}
+
+// Hands the CPU back every ~100 ms of checking (WalletPayloadVerify.h,
+// PayloadYieldFn, has why). Time-based rather than per chunk: a tick per 4 KB
+// would add a measurable fraction to every open, and 100 ms is far inside the
+// 5 s watchdog.
+struct VerifyYield {
+  uint32_t lastMs = 0;
+};
+
+void yieldDuringVerify(void* ctx) {
+  auto* y = static_cast<VerifyYield*>(ctx);
+  const uint32_t now = millis();
+  if (now - y->lastMs < 100) return;
+  y->lastMs = now;
+  vTaskDelay(1);
+}
+
+}  // namespace
+
+bool verifyPagePayload(HalFile& file, const AssetHeader& header, const bool encrypted, const uint8_t iv[kAssetIvLen],
+                       Error& error) {
+  const uint32_t startUs = micros();
+  // 4 KB: a C3 with a grey page open was measured at 28.5 KB free (WalletGreyPage.cpp,
+  // the band comment), and this is freed before the first window is read. The
+  // fallback keeps a fragmented heap from turning a readable page into a refusal.
+  size_t chunk = kVerifyChunkBytes;
+  auto buf = makeUniqueNoThrow<uint8_t[]>(chunk);
+  if (!buf) {
+    chunk = kVerifyChunkMinBytes;
+    buf = makeUniqueNoThrow<uint8_t[]>(chunk);
+  }
+  if (!buf) {
+    LOG_ERR(kLogTag, "OOM: no %u bytes to verify a page image", static_cast<unsigned>(chunk));
+    error = Error::NoMemory;
+    return false;
+  }
+  VerifyYield yield{millis()};
+  error = checkPayloadAgainstHeader(file, header, encrypted, iv, buf.get(), chunk, decryptChunkWithSessionKey, nullptr,
+                                    yieldDuringVerify, &yield);
+  // One line per open, so what this check costs is a number in every capture and
+  // not an estimate (docs/wallet-crypto.md, "A page is checked whole before it is
+  // drawn").
+  LOG_INF(kLogTag, "WALLETVERIFY bytes=%lu chunk=%u us=%lu %s", static_cast<unsigned long>(header.rawLen),
+          static_cast<unsigned>(chunk), static_cast<unsigned long>(micros() - startUs),
+          error == Error::None ? "ok" : (error == Error::AssetDecrypt ? "MISMATCH" : "error"));
+  if (error == Error::AssetDecrypt) {
+    LOG_ERR(kLogTag, "page payload does not hash to its header: wrong key, or altered off this device");
+  }
+  return error == Error::None;
+}
+
 bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Error& error) {
   error = Error::None;
   if (!page.present || !isValidAssetId(page.assetId)) {
@@ -581,9 +855,14 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
 
   const PanelGeometry live = livePanel(renderer);
   const bool haveKey = Session::instance().hasKey();
-  switch (checkPageImage(raw, rawLen, page, live, header_, haveKey)) {
+  switch (checkPageImage(raw, rawLen, page, live, header_, haveKey, AssetSource::Card)) {
     case AssetCheck::Ok:
       break;
+    case AssetCheck::NotSealed:
+      LOG_ERR(kLogTag, "page image %s is EWA1 on the card: not sealed by this device, refused", path);
+      file_.close();
+      error = Error::AssetNotSealed;
+      return false;
     case AssetCheck::Encrypted:
       file_.close();
       error = Error::AssetEncrypted;
@@ -612,7 +891,15 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
   if (encrypted_ && !buildAssetIvForAsset(header_, page.assetId, iv_)) {
     LOG_ERR(kLogTag, "page image %s has no usable IV", page.assetId);
     file_.close();
+    secureWipe(iv_, sizeof(iv_));
+    encrypted_ = false;
     error = Error::BadAsset;
+    return false;
+  }
+  if (!verifyPagePayload(file_, header_, encrypted_, iv_, error)) {
+    file_.close();
+    secureWipe(iv_, sizeof(iv_));
+    encrypted_ = false;
     return false;
   }
   spec_ = page;
@@ -673,8 +960,10 @@ bool PageReader::readWindow(const uint32_t x, const uint32_t y, GfxRenderer& ren
   // readPlaneWindow()'s, shared with the grey reader.
   //
   // No plaintext hash check here: a window is a fraction of the payload, so there is
-  // nothing to check it against. A wrong key cannot get this far anyway -- the
-  // manifest that named this asset would not have authenticated.
+  // nothing to check it against. open() checked the whole payload once instead
+  // (verifyPagePayload). It used to say a wrong key could not get this far because
+  // the manifest would not have authenticated -- true of the manifest, false of the
+  // file behind it, and an X3 drew a wallet of noise on that reasoning (T-2103).
   return readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), /*planeBase=*/0,
                          spec_.rowBytes, xByte, y, rows, renderer.getFrameBuffer(), rowBytes, error);
 }
@@ -726,11 +1015,17 @@ bool readWholeScreen(const char* assetId, const Gate gate, GfxRenderer& renderer
   // A key in hand is what lets an encrypted asset through the gate at all; without
   // one it is refused rather than drawn as noise.
   const bool haveKey = Session::instance().hasKey();
-  const AssetCheck check = gate == Gate::Code ? checkCodeAsset(raw, rawLen, live, header, haveKey)
-                                              : checkAssetForPanel(raw, rawLen, live, header, haveKey);
+  const AssetCheck check = gate == Gate::Code
+                               ? checkCodeAsset(raw, rawLen, live, header, haveKey, AssetSource::Card)
+                               : checkAssetForPanel(raw, rawLen, live, header, haveKey, AssetSource::Card);
   switch (check) {
     case AssetCheck::Ok:
       break;
+    case AssetCheck::NotSealed:
+      LOG_ERR(kLogTag, "%s is EWA1 on the card: not sealed by this device, refused", path);
+      file.close();
+      error = Error::AssetNotSealed;
+      return false;
     case AssetCheck::NotACode:
       // The manifest's codes array pointed at a document tile. Drawing page three
       // of an insurance policy where a boarding pass belongs is worse than

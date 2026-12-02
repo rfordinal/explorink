@@ -665,7 +665,41 @@ enum class AssetCheck : uint8_t {
   WrongPanel,         // rawLen / width / height is not this panel's, or the window does not fit
   PageImageMismatch,  // a page image (1bpp or grey) whose header disagrees with the manifest
   NotACode,           // the manifest called it a code, the header says otherwise
+  NotSealed,          // read off the card, but not EWA2: no sealer of this device wrote it (T-2103)
 };
+
+// Where the bytes being checked came from. It decides one thing: whether an
+// EWA1 asset is acceptable at all.
+//
+// **On the card, only an asset this device sealed may be drawn** (T-2103,
+// 2026-12-02). Every path that legitimately puts an asset on a card runs it
+// through `AssetIngest`, which writes EWA2. An EWA1 there was therefore written
+// past the sealer -- by `POST /upload`, WebDAV, a card reader, or a firmware
+// older than T-2114 -- and there is nothing it can be decrypted with:
+//
+//   - **encrypted EWA1** is under a key this device does not hold (the phone's)
+//     or under a keystream the T-2114 attack showed a sender can steer. Measured
+//     2026-12-01 on an X3: the phone's own asset, copied over Wi-Fi, decrypted
+//     under the device's key and drew a full page of noise with every check
+//     passing (a page image is read a window at a time and its hash was never
+//     checked).
+//   - **clear EWA1** is a document nobody encrypted, which the panel would draw
+//     as if it were the rider's -- the forged-bitmap case WalletAssetIngest.h
+//     already closes for BLE.
+//
+// So the card rule is not "EWA1 for compatibility": it is "EWA2 or a refusal
+// the rider can read". Nothing in the field depends on EWA1 being readable --
+// manifest v2 is retired and every board re-syncs under T-2124.
+//
+// **GeneratorTree is the laptop's tree, not the card.** `tools/walletgen.py`
+// writes EWA1 in the clear, and the host preview (test/wallet_preview) and the
+// format tests read exactly that. They keep the default. A device reader passes
+// `Card`, and only the device readers do.
+enum class AssetSource : uint8_t { GeneratorTree, Card };
+
+// The card rule above, as one predicate, so the readers, the header scan that
+// counts what a card holds and the tests ask the same question.
+inline bool assetMayRestOnCard(const AssetHeader& header) { return header.sealedByDevice(); }
 
 // Shared head of both gates: the things that are wrong regardless of what shape
 // the asset is meant to be.
@@ -676,8 +710,11 @@ enum class AssetCheck : uint8_t {
 // (WalletStore.cpp, `readWholeScreen`). The default is false so every caller that
 // has no key -- the host preview, the tests -- keeps the P1 behaviour.
 inline AssetCheck checkAssetCommon(const uint8_t* bytes, size_t len, AssetHeader& out, bool allowEncrypted = false,
-                                   uint8_t wantBitDepth = kBitDepth1) {
+                                   uint8_t wantBitDepth = kBitDepth1, AssetSource source = AssetSource::GeneratorTree) {
   if (!parseAssetHeader(bytes, len, out)) return AssetCheck::Malformed;
+  // Before the key question, not after it: a locked rider shown "unlock first"
+  // would unlock and still not get the page. Unlocking cannot fix this one.
+  if (source == AssetSource::Card && !assetMayRestOnCard(out)) return AssetCheck::NotSealed;
   if (!allowEncrypted && (out.flags & kFlagEncrypted) != 0) return AssetCheck::Encrypted;
   // Exact, never "at least": a 1bpp reader handed 2bpp bytes would draw the page
   // at half width, and a grey reader handed 1bpp bytes would read the second and
@@ -690,8 +727,9 @@ inline AssetCheck checkAssetCommon(const uint8_t* bytes, size_t len, AssetHeader
 // window fitting inside it. Deliberately NOT against the panel's width and
 // height -- see PageImageSpec.
 inline AssetCheck checkPageImage(const uint8_t* bytes, size_t len, const PageImageSpec& page, const PanelGeometry& live,
-                                 AssetHeader& out, bool allowEncrypted = false) {
-  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted);
+                                 AssetHeader& out, bool allowEncrypted = false,
+                                 AssetSource source = AssetSource::GeneratorTree) {
+  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth1, source);
   if (common != AssetCheck::Ok) return common;
   if (out.assetType != AssetType::PageImage) return AssetCheck::PageImageMismatch;
   // The file must agree with what the manifest promised about it.
@@ -746,8 +784,9 @@ inline AssetCheck checkGreyGeometry(const AssetHeader& header, const PageImageSp
 
 // The baked planes the device draws.
 inline AssetCheck checkGreyPlanes(const uint8_t* bytes, size_t len, const PageImageSpec& page,
-                                  const PanelGeometry& live, AssetHeader& out, bool allowEncrypted = false) {
-  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2);
+                                  const PanelGeometry& live, AssetHeader& out, bool allowEncrypted = false,
+                                  AssetSource source = AssetSource::GeneratorTree) {
+  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2, source);
   if (common != AssetCheck::Ok) return common;
   if (out.assetType != AssetType::GreyPlanes) return AssetCheck::PageImageMismatch;
   return checkGreyGeometry(out, page, live, greyPlaneBytes(page) * kGreyPlaneCount, 8u);
@@ -756,8 +795,9 @@ inline AssetCheck checkGreyPlanes(const uint8_t* bytes, size_t len, const PageIm
 // The 2bpp form, which the viewer draws at DETAIL and 1:1 (T-196). Gated here
 // rather than in the host tool so both forms are refused by the same file.
 inline AssetCheck checkGreyImage(const uint8_t* bytes, size_t len, const PageImageSpec& page, const PanelGeometry& live,
-                                 AssetHeader& out, bool allowEncrypted = false) {
-  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2);
+                                 AssetHeader& out, bool allowEncrypted = false,
+                                 AssetSource source = AssetSource::GeneratorTree) {
+  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2, source);
   if (common != AssetCheck::Ok) return common;
   if (out.assetType != AssetType::PageImageGrey) return AssetCheck::PageImageMismatch;
   // The format says a multiple of 8, same as the 1bpp page image (wallet-format.md
@@ -771,8 +811,8 @@ inline AssetCheck checkGreyImage(const uint8_t* bytes, size_t len, const PageIma
 
 // A tile asset: exactly one panel frame, checked against the panel.
 inline AssetCheck checkAssetForPanel(const uint8_t* bytes, size_t len, const PanelGeometry& live, AssetHeader& out,
-                                     bool allowEncrypted = false) {
-  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted);
+                                     bool allowEncrypted = false, AssetSource source = AssetSource::GeneratorTree) {
+  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth1, source);
   if (common != AssetCheck::Ok) return common;
   if (live.bufferBytes == 0 || out.rawLen != live.bufferBytes) return AssetCheck::WrongPanel;
   if (out.width != live.width || out.height != live.height) return AssetCheck::WrongPanel;
@@ -784,8 +824,8 @@ inline AssetCheck checkAssetForPanel(const uint8_t* bytes, size_t len, const Pan
 // bug, and drawing page three of an insurance policy where a boarding pass
 // should be is worse than drawing nothing.
 inline AssetCheck checkCodeAsset(const uint8_t* bytes, size_t len, const PanelGeometry& live, AssetHeader& out,
-                                 bool allowEncrypted = false) {
-  const AssetCheck panelCheck = checkAssetForPanel(bytes, len, live, out, allowEncrypted);
+                                 bool allowEncrypted = false, AssetSource source = AssetSource::GeneratorTree) {
+  const AssetCheck panelCheck = checkAssetForPanel(bytes, len, live, out, allowEncrypted, source);
   if (panelCheck != AssetCheck::Ok) return panelCheck;
   if (out.assetType != AssetType::MachineCode) return AssetCheck::NotACode;
   return AssetCheck::Ok;

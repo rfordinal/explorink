@@ -57,12 +57,14 @@ inline void ctrXor(const uint8_t key[kWalletKeyLen], const uint8_t iv[kAssetIvLe
 // AES-256-GCM decrypt with the tag verified. False means the tag failed, and the
 // output must be treated as nothing.
 inline bool gcmDecrypt(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, size_t nonceLen, const uint8_t* tag,
-                       size_t tagLen, const uint8_t* in, size_t inLen, uint8_t* out) {
+                       size_t tagLen, const uint8_t* in, size_t inLen, uint8_t* out, const uint8_t* aad = nullptr,
+                       size_t aadLen = 0) {
   EVP_CIPHER_CTX* evp = EVP_CIPHER_CTX_new();
   int len = 0;
   bool ok = EVP_DecryptInit_ex(evp, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
             EVP_CIPHER_CTX_ctrl(evp, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(nonceLen), nullptr) == 1 &&
             EVP_DecryptInit_ex(evp, nullptr, nullptr, key, nonce) == 1 &&
+            (aadLen == 0 || EVP_DecryptUpdate(evp, nullptr, &len, aad, static_cast<int>(aadLen)) == 1) &&
             EVP_DecryptUpdate(evp, out, &len, in, static_cast<int>(inLen)) == 1 &&
             EVP_CIPHER_CTX_ctrl(evp, EVP_CTRL_GCM_SET_TAG, static_cast<int>(tagLen), const_cast<uint8_t*>(tag)) == 1;
   int finalLen = 0;
@@ -72,12 +74,14 @@ inline bool gcmDecrypt(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, s
 }
 
 inline bool gcmEncrypt(const uint8_t key[kWalletKeyLen], const uint8_t* nonce, size_t nonceLen, const uint8_t* in,
-                       size_t inLen, uint8_t* out, uint8_t* tag, size_t tagLen) {
+                       size_t inLen, uint8_t* out, uint8_t* tag, size_t tagLen, const uint8_t* aad = nullptr,
+                       size_t aadLen = 0) {
   EVP_CIPHER_CTX* evp = EVP_CIPHER_CTX_new();
   int len = 0;
   bool ok = EVP_EncryptInit_ex(evp, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
             EVP_CIPHER_CTX_ctrl(evp, EVP_CTRL_GCM_SET_IVLEN, static_cast<int>(nonceLen), nullptr) == 1 &&
             EVP_EncryptInit_ex(evp, nullptr, nullptr, key, nonce) == 1 &&
+            (aadLen == 0 || EVP_EncryptUpdate(evp, nullptr, &len, aad, static_cast<int>(aadLen)) == 1) &&
             EVP_EncryptUpdate(evp, out, &len, in, static_cast<int>(inLen)) == 1;
   int finalLen = 0;
   if (ok) ok = EVP_EncryptFinal_ex(evp, out + len, &finalLen) == 1;

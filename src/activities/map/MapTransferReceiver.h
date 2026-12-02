@@ -246,6 +246,12 @@ class MapTransferReceiver {
     // so this is a theoretical race, and its cost is one stale entry that the
     // next fetch asks for again -- not corruption.
     uint32_t tileSeq = 0;
+    // The last refusal of a wallet LIST file (manifest v3 root, list page or
+    // chunk) and a counter bumped with it, so the wallet screen can say on the
+    // panel that a sync ended with its list unchanged (T-2124, step 5). Without
+    // it the phone said "1 part(s) did not arrive" and the panel said nothing.
+    uint32_t listRefusalSeq = 0;
+    char listRefusal[24] = {0};
   };
   Status status() const;
 
@@ -360,6 +366,10 @@ class MapTransferReceiver {
   bool lastTileValid_ = false;
   MapTileCoord lastTile_;
   uint32_t tileSeq_ = 0;
+  // Host task only, published like the rest (see Status::listRefusal).
+  uint32_t listRefusalSeq_ = 0;
+  char listRefusal_[24] = {0};
+  void noteListRefusal(const char* reason);
   // Host task's side of Status::activeTile. Set when a begin frame's path parses
   // as a tile, cleared whenever the transfer ends, either way.
   bool activeTileValid_ = false;
@@ -383,14 +393,22 @@ class MapTransferReceiver {
   // separate machine rather than a mode on the one above, because the two are
   // opposites: an asset is encrypted chunk by chunk and never held, a manifest
   // is held whole and sealed in one shot -- and the reason for that is the read
-  // path's 32 KB cap (WalletManifestIngest.h). It owns the plaintext buffer,
+  // path's 8 KB per-file cap (WalletManifestIngest.h). It owns the plaintext buffer,
   // which is why dropping this pointer is what frees it.
   std::unique_ptr<wallet::ManifestIngest> manifestIngest_;
+  // Which manifest v3 file the transfer in flight is (root, list page, chunk)
+  // and, for the last two, its id -- parsed off the request path at begin, so
+  // the card name is derived from it and never taken from the request.
+  wallet::ManifestKind manifestKind_ = wallet::ManifestKind::Root;
+  char manifestId_[wallet::kFileIdBufBytes] = {0};
+  // `missing <id>`: the one refusal whose text carries data, so it needs a
+  // buffer that outlives the call that builds it.
+  char missingReason_[8 + wallet::kFileIdBufBytes] = {0};
   // Takes the manifest's plaintext buffer out of the sealer under g_mux, so
   // exactly one of the two tasks can ever own it. The host task takes it before
   // it writes a byte of it -- a raw pointer handed to a blocking write is a
   // pointer the other task can free underneath -- and the activity task takes
-  // it from abandon() to wipe it. The wipe is up to 32 KB and happens outside
+  // it from abandon() to wipe it. The wipe is up to 8 KB and happens outside
   // the lock, on memory nobody else can reach by then.
   std::unique_ptr<uint8_t[]> takeManifestBuffer(size_t& length);
   // takeManifestBuffer() plus the wipe, for the caller that only wants it gone.

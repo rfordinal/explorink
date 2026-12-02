@@ -43,9 +43,10 @@ class WalletActivity final : public Activity {
   // the screen and cannot be left counted by an exit path that forgot it.
   wallet::Session::ScreenClaim idleClaim_;
 
-  // 24 rows is 1.2 KB. A wallet is a passport, a licence, an insurance card and
-  // a few papers -- not a library. A manifest with more says so on screen
-  // instead of silently hiding the rest.
+  // The rows held in RAM at once: a window of the list around the cursor, 1.2 KB.
+  // The wallet itself has no ceiling since manifest v3 (T-2124), so the window
+  // moves when the cursor nears its edge and is read again from the card -- one
+  // root and one or two list pages, each at most 8 KB.
   static constexpr uint16_t kMaxItems = 24;
 
   void renderScreen(HalDisplay::RefreshMode mode);
@@ -61,9 +62,18 @@ class WalletActivity final : public Activity {
   // still names the same document it always did, and present even with no
   // documents -- the first sync lands on an empty wallet. Receive before Pair:
   // it is the row used on every sync, Pair once per phone.
-  int rowCount() const { return static_cast<int>(stored_) + 2; }
-  bool receiveRowSelected() const { return selected_ == static_cast<int>(stored_); }
-  bool pairRowSelected() const { return selected_ == static_cast<int>(stored_) + 1; }
+  int rowCount() const { return docCount() + 2; }
+  bool receiveRowSelected() const { return selected_ == docCount(); }
+  bool pairRowSelected() const { return selected_ == docCount() + 1; }
+  // Every document in the wallet, whether or not its row is in the window. Zero
+  // while the list did not read, so the trailing rows still work.
+  int docCount() const { return stored_ == 0 ? 0 : static_cast<int>(total_); }
+  // Document `index`'s row, or null when it is outside the window held in RAM.
+  const wallet::ItemEntry* entryAt(int index) const;
+  // Reads the window again around the cursor when the rows on screen, or the
+  // selected one, are not all in it.
+  void ensureWindow();
+  void loadWindow(uint32_t first);
   void openPairing();
   // Select on the receive row: opens the accept, or closes it if open.
   void toggleAccept();
@@ -85,7 +95,9 @@ class WalletActivity final : public Activity {
   // What the manifest says it was built for. Only read when the wallet is
   // refused for being built for another panel, where the message names both.
   wallet::DeclaredPanel declared_;
+  // Rows in the window, and display row of its first one.
   uint16_t stored_ = 0;
+  uint32_t windowStart_ = 0;
   // Shown on the pairing row. Read once per entry, and again after the pairing
   // screen closes, since that is the only place the count changes.
   uint8_t pairedPhones_ = 0;
@@ -95,11 +107,17 @@ class WalletActivity final : public Activity {
   // The receiver's completed count at the last list read, so a document that
   // lands while the list is up reloads it.
   uint32_t seenCompleted_ = 0;
+  // The receiver's list-refusal counter at the last look, and the reason to show
+  // while the list on screen is the one a sync failed to replace (T-2124, step
+  // 5). Cleared when a file lands and the list is read again.
+  uint32_t seenListRefusal_ = 0;
+  char listRefusal_[24] = {0};
   // The accept state the panel shows. The link closes the accept on its own
   // (the sync ended, on the NimBLE host task), so loop() compares and repaints.
   bool shownAccept_ = false;
   void reloadList();
-  uint32_t seen_ = 0;
+  // Every document the wallet holds (the root's sum), not just the window.
+  uint32_t total_ = 0;
   wallet::Error error_ = wallet::Error::None;
   int selected_ = 0;
   // The CMD:GOTO_WALLET request, consumed once by applyGotoTarget().

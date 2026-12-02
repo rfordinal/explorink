@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "WalletAsset.h"
@@ -232,151 +233,183 @@ inline bool ctrXorInPlace(BlockEncrypt encrypt, void* ctx, const uint8_t iv[kAss
 }
 
 // ---------------------------------------------------------------------------
-// Manifest: AES-256-GCM in an "EWM1" envelope
+// Manifest v3: a root, list pages and chunks, each one GCM seal (T-2124)
 // ---------------------------------------------------------------------------
+//
+// Parent repo docs/wallet-format.md, sections 8 and 11, is the contract. The old
+// single-file EWM1 container is gone, readers included: the wallet was never
+// published, so v3 is the only format (docs/tasks/T-2124.md, decision 1).
 
-inline constexpr uint8_t kManifestMagic[4] = {'E', 'W', 'M', '1'};
-// v1: no version field. v2 adds a cleartext u32 walletVersion after
-// plaintextLen, so a **locked** device can still say which version the card
-// holds -- background sync computes pending work with no key present
-// (brief 23-26, 54). Both are read; a v1 card must not become unreadable.
-inline constexpr uint8_t kManifestEncVersionV1 = 1;
-inline constexpr uint8_t kManifestEncVersion = 2;
+inline constexpr uint8_t kManifestMagic[4] = {'E', 'W', 'M', '3'};
 inline constexpr size_t kGcmNonceLen = 12;
 inline constexpr size_t kGcmTagLen = 16;
-// v1: magic(4) | version(1) | flags(1) | nonce(12) | plaintextLen(4)
-// v2: ... | walletVersion(4)
-inline constexpr size_t kManifestEnvelopeLenV1 = 22;
+// magic(4) | kind(1) | flags(1) | nonce(12) | plaintextLen(4) | walletVersion(4)
 inline constexpr size_t kManifestEnvelopeLen = 26;
+// A list page's or chunk's id: sha256(plaintext)[0:8], 16 hex on the card.
+inline constexpr size_t kManifestFileIdLen = 8;
+// The same id as text: 16 hex characters and the terminator.
+inline constexpr size_t kFileIdBufBytes = kManifestFileIdLen * 2 + 1;
+// The associated data GCM authenticates without encrypting: the whole header,
+// then the file id (zeros for the root).
+inline constexpr size_t kManifestAadLen = kManifestEnvelopeLen + kManifestFileIdLen;
 
-inline constexpr const char* kManifestEncPath = "/explorink/wallet/manifest.enc";
+enum class ManifestKind : uint8_t { Root = 1, List = 2, Chunk = 3 };
 
-// The whole encrypted manifest has to be in RAM before a single byte of it is
-// parsed, because GCM only authenticates once it has seen everything. So the size
-// is capped rather than trusted.
+inline constexpr const char* kWalletIndexPath = "/explorink/wallet/index.enc";
+// The previous root. A FAT rename cannot replace an existing name, so an install
+// is two renames, and a power cut between them leaves this as the only root on
+// the card (WalletStore.cpp, rootPath()).
+inline constexpr const char* kWalletIndexBakPath = "/explorink/wallet/index.bak";
+inline constexpr const char* kWalletListDir = "/explorink/wallet/l";
+inline constexpr const char* kWalletChunkDir = "/explorink/wallet/m";
+
+// Every sealed manifest file -- root, list page, chunk -- is at most this many
+// bytes on the card, on every board.
 //
-// 32 KB is about three or four documents at the demo tree's density -- 8.8 KB of
-// manifest for one document with all three tile levels, 21 assets and a code --
-// and far more for a page-image tree or a document with a small 1:1 grid. Above
-// the cap the wallet says so instead of failing an allocation
-// (../../../docs/wallet-crypto.md, "The manifest has to fit in RAM").
-inline constexpr size_t kMaxEncryptedManifestBytes = 32u * 1024u;
+// **Why it is a cap at all.** GCM authenticates only once it has seen the whole
+// ciphertext, and parsing unauthenticated JSON is the mistake this design exists
+// to avoid, so each file is read whole into RAM before a byte of it is parsed.
+// **Why 8 KB, and one number for every board.** A C3 with BLE up refused a
+// manifest allocation between 20,480 and 22,528 B, and the AES driver takes its
+// own memory on top (../../../docs/wallet-crypto.md, "The manifest has to fit in
+// RAM"). A card moves between boards, so a file one board writes must open on
+// the smallest one. v3 splits a wallet into files this size instead of capping
+// the wallet: 50 grey photos are a 178 B root, 2 list pages and 25 chunks
+// (parent repo docs/wallet-format.md, section 8, "Packing").
+inline constexpr size_t kMaxSealedManifestFileBytes = 8u * 1024u;
 
-// Reads only the cleartext envelope of manifest.enc -- 26 bytes, no key, no
-// decryption, so it answers while the wallet is locked. Returns false when the
-// card has no encrypted manifest or the envelope is a v1 that does not carry a
-// version. See ManifestEnvelope::walletVersion for why this value is a hint and
-// never a trust anchor.
+// The largest plaintext this device may seal or open, derived from the cap above
+// and never chosen beside it.
+//
+// **This is the whole size trap of T-2096, one level down.** mbedtls can stream a
+// GCM seal, so a sealer written from the wire would accept a file of any size --
+// and the same device then refuses to read anything above the cap. That is a
+// wallet written successfully and never openable again. So every sealer buffers,
+// bounds by this, and refuses before a byte is taken.
+inline constexpr size_t kMaxManifestPlaintextBytes =
+    kMaxSealedManifestFileBytes - kManifestEnvelopeLen - kGcmTagLen;  // 8,150
+
+// Reads only the cleartext header of the card's root -- 26 bytes, no key, no
+// decryption -- so it answers while the wallet is locked. A hint, never a trust
+// anchor for anything destructive: the header is authenticated only when the
+// root is opened with the key.
 bool readCardWalletVersion(uint32_t& out);
 
 struct ManifestEnvelope {
   bool valid = false;
+  ManifestKind kind = ManifestKind::Root;
   uint8_t nonce[kGcmNonceLen] = {0};
   uint32_t plaintextLen = 0;
-  // 0 means "this card does not say" -- a v1 envelope, not version zero.
-  // **Never authenticated**: it sits outside the GCM tag, so a flipped bit here
-  // is not caught by anything. Worst case it makes the phone re-send work it did
-  // not need to, because every asset is still verified by its own hash. Do not
-  // treat it as trustworthy, and do not gate anything destructive on it.
+  // Root only; 0 on a list page or chunk. Readable without the key, covered by
+  // the tag through the AAD.
   uint32_t walletVersion = 0;
-  bool hasWalletVersion = false;
-  // Where the ciphertext starts and how long it is; the 16-byte tag follows it.
   size_t ciphertextOffset = 0;
   size_t ciphertextLen = 0;
   size_t tagOffset = 0;
 };
 
-// Structural parse of the envelope. **The envelope itself is not authenticated**:
-// the generator seals with no associated data
-// (`walletgen.py`, `encrypt_manifest`), so magic, version, flags and
-// `plaintextLen` are all outside the tag. A flipped bit in `plaintextLen` is
-// caught by the length check *after* the tag verifies, not by the tag. Stated
-// because it is the kind of thing a reader assumes the other way round.
-inline bool parseManifestEnvelope(const uint8_t* bytes, size_t fileLen, ManifestEnvelope& out) {
+// Structural parse of a v3 header, refusing a file of any kind but `expected`.
+//
+// **The kind is what the reader expects, not what the file says.** The directory
+// the file was opened from decides (`index`, `l/`, `m/`); a header naming another
+// kind is refused here, and the AAD built below carries the expected kind too, so
+// a list page copied into `m/` fails even before its tag is checked.
+inline bool parseManifestEnvelope(const uint8_t* bytes, size_t fileLen, ManifestKind expected, ManifestEnvelope& out) {
   out = ManifestEnvelope{};
   if (bytes == nullptr) return false;
-  if (fileLen < kManifestEnvelopeLenV1 + kGcmTagLen) return false;
+  if (fileLen < kManifestEnvelopeLen + kGcmTagLen) return false;
+  if (fileLen > kMaxSealedManifestFileBytes) return false;
   if (std::memcmp(bytes, kManifestMagic, sizeof(kManifestMagic)) != 0) return false;
-  const uint8_t container = bytes[4];
-  size_t envelopeLen = 0;
-  if (container == kManifestEncVersionV1) {
-    envelopeLen = kManifestEnvelopeLenV1;
-  } else if (container == kManifestEncVersion) {
-    envelopeLen = kManifestEnvelopeLen;
-    if (fileLen < envelopeLen + kGcmTagLen) return false;
-    out.walletVersion = readLe32(bytes + 22);
-    out.hasWalletVersion = true;
-  } else {
-    return false;
-  }
-  // bytes[5] is flags; none is defined, and an unknown one is not a reason to
-  // refuse a file the tag will authenticate anyway.
+  if (bytes[4] != static_cast<uint8_t>(expected)) return false;
+  // bytes[5] is flags; none is defined. The tag covers it, so an unknown bit is
+  // not a reason to refuse a file that authenticates.
+  out.kind = expected;
   std::memcpy(out.nonce, bytes + 6, kGcmNonceLen);
   out.plaintextLen = readLe32(bytes + 18);
-  out.ciphertextOffset = envelopeLen;
-  const size_t sealed = fileLen - envelopeLen;
-  if (sealed < kGcmTagLen) return false;
-  out.ciphertextLen = sealed - kGcmTagLen;
-  out.tagOffset = envelopeLen + out.ciphertextLen;
+  out.walletVersion = readLe32(bytes + 22);
+  out.ciphertextOffset = kManifestEnvelopeLen;
+  out.ciphertextLen = fileLen - kManifestEnvelopeLen - kGcmTagLen;
+  out.tagOffset = kManifestEnvelopeLen + out.ciphertextLen;
   // The header's promise has to match the file's shape before anything is
-  // decrypted -- a mismatch here means the file is truncated or spliced.
+  // decrypted -- a mismatch means the file is truncated or spliced.
   if (out.plaintextLen != out.ciphertextLen) return false;
   if (out.plaintextLen == 0) return false;
+  if (expected != ManifestKind::Root && out.walletVersion != 0) return false;
   out.valid = true;
   return true;
 }
 
-// Builds the 26-byte v2 envelope a sealed manifest starts with. The mirror of
-// parseManifestEnvelope() above, and the reason it is here rather than next to
-// the mbedtls call: the two halves of one layout belong in one file, where a
-// field moved on one side is visibly not moved on the other.
+// Builds a v3 header. The mirror of parseManifestEnvelope(), kept in this file so
+// a field moved on one side is visibly not moved on the other. **The device is
+// one of three writers** of this layout, with walletgen and the phone
+// (parent repo docs/wallet-format.md, section 11).
 //
-// **The device is now a second writer of this format**, after the generator
-// (`tools/walletgen.py`, `encrypt_manifest`) and the phone. Nothing about the
-// layout changes for that -- parent repo docs/wallet-format.md section 11 is the
-// contract and it was not reopened (T-2096).
-//
-// `flags` is written 0: no bit is defined for this envelope, and a reader is
-// told to ignore unknown ones. `walletVersion` sits **outside the tag** on
-// purpose, so a locked card can still be asked which version it holds; 0 means
-// "this card does not say", which costs the phone a resend and never a wrong
-// sync.
-inline bool buildManifestEnvelope(const uint8_t nonce[kGcmNonceLen], uint32_t plaintextLen, uint32_t walletVersion,
-                                  uint8_t* out, size_t outLen) {
+// A zero-length or oversized plaintext is refused rather than sealed: the reader
+// refuses to open either, so writing it would be writing a file this device
+// cannot read -- the exact failure T-2096 exists to design against.
+inline bool buildManifestEnvelope(ManifestKind kind, const uint8_t nonce[kGcmNonceLen], uint32_t plaintextLen,
+                                  uint32_t walletVersion, uint8_t* out, size_t outLen) {
   if (nonce == nullptr || out == nullptr || outLen < kManifestEnvelopeLen) return false;
-  // A zero-length manifest is refused rather than sealed: parseManifestEnvelope()
-  // refuses to open one, so writing it would be writing a file this device
-  // cannot read -- the exact failure T-2096 exists to design against.
-  if (plaintextLen == 0) return false;
+  if (plaintextLen == 0 || plaintextLen > kMaxManifestPlaintextBytes) return false;
   std::memcpy(out, kManifestMagic, sizeof(kManifestMagic));
-  out[4] = kManifestEncVersion;
+  out[4] = static_cast<uint8_t>(kind);
   out[5] = 0;
   std::memcpy(out + 6, nonce, kGcmNonceLen);
   writeLe32(out + 18, plaintextLen);
-  writeLe32(out + 22, walletVersion);
+  writeLe32(out + 22, kind == ManifestKind::Root ? walletVersion : 0);
   return true;
 }
 
-// The sealed size of a manifest of `plaintextLen` bytes: envelope, ciphertext
-// (GCM is a stream cipher, so ciphertext length == plaintext length), tag.
-//
-// Exists so the **one** place that decides whether a manifest may be accepted
-// at all computes the same number the read path will later measure off the
-// card, instead of a comment claiming they agree.
+// The AAD for one file: its 26-byte header as it sits on the card, then the
+// 8-byte id **from the file name** (null for the root, which has none). Built from
+// the name the reader asked for, never from anything inside the file: a file
+// renamed to another's name then fails its tag.
+inline void buildManifestAad(const uint8_t header[kManifestEnvelopeLen], const uint8_t* fileId,
+                             uint8_t out[kManifestAadLen]) {
+  std::memcpy(out, header, kManifestEnvelopeLen);
+  if (fileId != nullptr) {
+    std::memcpy(out + kManifestEnvelopeLen, fileId, kManifestFileIdLen);
+  } else {
+    std::memset(out + kManifestEnvelopeLen, 0, kManifestFileIdLen);
+  }
+}
+
+// The sealed size of a file of `plaintextLen` bytes: header, ciphertext (GCM is
+// a stream cipher, so ciphertext length == plaintext length), tag.
 inline constexpr size_t sealedManifestLen(const size_t plaintextLen) {
   return kManifestEnvelopeLen + plaintextLen + kGcmTagLen;
 }
 
-// The largest plaintext this device may seal, which is derived from the cap the
-// read path enforces rather than chosen next to it.
-//
-// **This is the whole size trap of T-2096.** mbedtls can stream a GCM seal, so a
-// sealer written from the wire would happily write a manifest of any size -- and
-// the same device then refuses to read anything above kMaxEncryptedManifestBytes.
-// That is a wallet written successfully and never openable again on the board
-// that wrote it. So the plaintext is buffered, bounded by this, and refused
-// before a byte is taken.
-inline constexpr size_t kMaxManifestPlaintextBytes = kMaxEncryptedManifestBytes - kManifestEnvelopeLen - kGcmTagLen;
+static_assert(sealedManifestLen(kMaxManifestPlaintextBytes) == kMaxSealedManifestFileBytes,
+              "the plaintext budget is derived from the sealed cap, not chosen beside it");
+
+// "0123abcd..." -> 8 bytes. False for anything that is not exactly 16 lowercase
+// hex characters: the id is a file name and a hash, and both are lowercase.
+inline bool parseManifestFileId(const char* hex, uint8_t out[kManifestFileIdLen]) {
+  if (hex == nullptr) return false;
+  for (size_t i = 0; i < kManifestFileIdLen * 2; ++i) {
+    const char c = hex[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  if (hex[kManifestFileIdLen * 2] != '\0') return false;
+  for (size_t i = 0; i < kManifestFileIdLen; ++i) {
+    auto nib = [](char c) -> uint8_t {
+      return c <= '9' ? static_cast<uint8_t>(c - '0') : static_cast<uint8_t>(c - 'a' + 10);
+    };
+    out[i] = static_cast<uint8_t>((nib(hex[2 * i]) << 4) | nib(hex[2 * i + 1]));
+  }
+  return true;
+}
+
+// Card path of a list page or chunk: "/explorink/wallet/l/<id>.enc". False when
+// the id is not a valid file id or the buffer is too small.
+inline bool buildManifestFilePath(ManifestKind kind, const char* idHex, char* out, size_t outLen) {
+  uint8_t raw[kManifestFileIdLen];
+  if (kind == ManifestKind::Root || !parseManifestFileId(idHex, raw)) return false;
+  const int n =
+      snprintf(out, outLen, "%s/%s.enc", kind == ManifestKind::List ? kWalletListDir : kWalletChunkDir, idHex);
+  return n > 0 && static_cast<size_t>(n) < outLen;
+}
 
 // ---------------------------------------------------------------------------
 // The unlock pattern
