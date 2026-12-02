@@ -36,8 +36,8 @@ constexpr const char* kLogTag = "MAPXFER";
 // believes everything is delivered -- has no other moment the device speaks.
 // The cost line below is what decides whether that stays affordable.
 //
-// The scan state is ~600 B, so it is on the heap: this is the NimBLE host task,
-// and its stack was measured to the last kilobyte under T-2124.
+// The scan state is small but on the heap all the same: this is the NimBLE
+// host task, and its stack was measured to the last kilobyte under T-2124.
 void reportUnsealed(char* tail, const size_t cap) {
   tail[0] = '\0';
   auto scan = makeUniqueNoThrow<wallet::UnsealedScan>();
@@ -46,12 +46,11 @@ void reportUnsealed(char* tail, const size_t cap) {
     return;
   }
   const uint32_t started = millis();
-  wallet::UnsealedFilter filter;
-  if (wallet::cardUnsealedFilter(filter, *scan)) wallet::formatUnsealedTail(filter, tail, cap);
-  LOG_INF(kLogTag, "unsealed scan: %u files, %u to resend, %u named, walk %s, %lu ms",
-          static_cast<unsigned>(scan->filesSeen), static_cast<unsigned>(scan->needResend),
-          static_cast<unsigned>(scan->tracked), scan->walkIncomplete ? "incomplete" : "ok",
-          static_cast<unsigned long>(millis() - started));
+  if (wallet::cardUnsealedFilter(*scan)) wallet::formatUnsealedTail(scan->filter, tail, cap);
+  LOG_INF(kLogTag, "unsealed walk: %u chunks, %lu named, %lu opened, %lu to resend, walk %s, %lu ms",
+          static_cast<unsigned>(scan->chunks), static_cast<unsigned long>(scan->named),
+          static_cast<unsigned long>(scan->opened), static_cast<unsigned long>(scan->needResend),
+          scan->walkIncomplete ? "incomplete" : "ok", static_cast<unsigned long>(millis() - started));
 }
 #endif
 

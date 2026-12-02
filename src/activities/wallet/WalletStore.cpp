@@ -423,10 +423,10 @@ void countCardAssets(uint16_t& assets, uint16_t& codes) {
 
 namespace {
 
-// The two scans below run on the NimBLE host task, after a root install. Hand
-// the CPU back every ~100 ms, same reasoning as VerifyYield below: a card of a
-// few hundred files is seconds of SD work on a C3 and the 5 s watchdog watches
-// the idle task.
+// The walk below runs on the NimBLE host task, after a root install. Hand the
+// CPU back every ~100 ms, same reasoning as VerifyYield below: a wallet of a
+// few hundred assets is a second or more of SD work on a C3, and the 5 s
+// watchdog watches the idle task.
 void yieldEvery100ms(uint32_t& lastMs) {
   const uint32_t now = millis();
   if (now - lastMs < 100) return;
@@ -444,87 +444,112 @@ bool idFromName(const char* name, const char* suffix, char out[kAssetIdBufBytes]
   return isValidAssetId(out);
 }
 
-void noteNamedAsset(void* ctx, const char* assetId) { static_cast<UnsealedScan*>(ctx)->noteNamed(assetId); }
+// The ids one chunk names, collected while it is parsed and checked after:
+// opening a file from inside the parser's callback would stack an SD open on
+// top of the JSON parser on the NimBLE host task, whose margin is ~1.5 kB on a
+// C3 (T-2124 stack review). Raw 8-byte ids; 256 is more than an 8 KB chunk can
+// name (an asset entry is over 30 bytes of JSON).
+constexpr size_t kNamedPerChunk = 256;
 
-// Every chunk file in m/ that names a tracked id marks it. m/ after an install's
-// sweep is what the live root and its backup reach (WalletManifestInstall.h).
-// Names are copied out first: a chunk is fed while nothing else is open.
-void markNamedByChunks(UnsealedScan& scan, uint32_t& lastYield) {
+struct NamedIds {
+  uint8_t (*ids)[kAssetIdLen / 2] = nullptr;
+  size_t count = 0;
+  bool overflowed = false;
+};
+
+void collectNamedAsset(void* ctx, const char* assetId) {
+  auto* named = static_cast<NamedIds*>(ctx);
+  if (named->count >= kNamedPerChunk) {
+    named->overflowed = true;
+    return;
+  }
+  uint8_t* raw = named->ids[named->count];
+  for (size_t i = 0; i < kAssetIdLen / 2; ++i) {
+    raw[i] = static_cast<uint8_t>((hexNibble(assetId[2 * i]) << 4) | hexNibble(assetId[2 * i + 1]));
+  }
+  ++named->count;
+}
+
+void checkNamedAsset(UnsealedScan& scan, const uint8_t raw[kAssetIdLen / 2]) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  char assetId[kAssetIdBufBytes];
+  for (size_t i = 0; i < kAssetIdLen / 2; ++i) {
+    assetId[2 * i] = kHex[raw[i] >> 4];
+    assetId[2 * i + 1] = kHex[raw[i] & 0x0F];
+  }
+  assetId[kAssetIdLen] = '\0';
+  ++scan.named;
+  char path[64];
+  if (!buildAssetPath(assetId, path, sizeof(path))) return;
+  HalFile file;
+  const bool present = Storage.exists(path) && Storage.openFileForRead(kLogTag, path, file);
+  uint8_t head[kAssetHeaderMaxBytes] = {0};
+  size_t headLen = 0;
+  if (present) {
+    ++scan.opened;
+    if (!readAssetHeaderBytes(file, head, headLen)) headLen = 0;
+  }
+  if (noteNamedAsset(scan.filter, assetId, present, head, headLen)) ++scan.needResend;
+}
+
+}  // namespace
+
+bool cardUnsealedFilter(UnsealedScan& scan) {
+  scan = UnsealedScan{};
+  uint32_t lastYield = millis();
+
+  // The chunk names first, copied out: a chunk is fed with no directory
+  // iterator open behind it.
   size_t count = 0;
   {
     HalFile dir;
-    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) {
-      scan.walkIncomplete = true;
-      return;
-    }
+    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) return false;
     char name[40] = {0};
     char id[kAssetIdBufBytes];
     for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
       if (!entry.isDirectory() && entry.getName(name, sizeof(name)) && idFromName(name, ".enc", id)) ++count;
     }
   }
-  if (count == 0) return;
-  auto ids = makeUniqueNoThrow<char[]>(count * kAssetIdBufBytes);
+  if (count == 0) return false;
+  auto chunkIds = makeUniqueNoThrow<char[]>(count * kAssetIdBufBytes);
+  auto namedIds = makeUniqueNoThrow<uint8_t[]>(kNamedPerChunk * (kAssetIdLen / 2));
   auto parser = makeUniqueNoThrow<ManifestParser>();
-  if (!ids || !parser) {
-    // Without the walk every tracked file counts (UnsealedScan::walkIncomplete).
+  if (!chunkIds || !namedIds || !parser) {
     LOG_ERR(kLogTag, "OOM: unsealed walk over %u chunks", static_cast<unsigned>(count));
     scan.walkIncomplete = true;
-    return;
+    return false;
   }
   size_t listed = 0;
   {
     HalFile dir;
-    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) {
-      scan.walkIncomplete = true;
-      return;
-    }
+    if (!Storage.openFileForRead(kLogTag, kWalletChunkDir, dir) || !dir.isDirectory()) return false;
     char name[40] = {0};
     for (auto entry = dir.openNextFile(); entry && listed < count; entry = dir.openNextFile()) {
       if (entry.isDirectory() || !entry.getName(name, sizeof(name))) continue;
-      if (idFromName(name, ".enc", ids.get() + listed * kAssetIdBufBytes)) ++listed;
+      if (idFromName(name, ".enc", chunkIds.get() + listed * kAssetIdBufBytes)) ++listed;
     }
   }
+  NamedIds named;
+  named.ids = reinterpret_cast<uint8_t (*)[kAssetIdLen / 2]>(namedIds.get());
   for (size_t i = 0; i < listed; ++i) {
-    const char* id = ids.get() + i * kAssetIdBufBytes;
+    const char* id = chunkIds.get() + i * kAssetIdBufBytes;
     char path[64];
     Error error = Error::None;
-    parser->beginChunkAssets(AssetIdSink{&scan, noteNamedAsset});
+    named.count = 0;
+    named.overflowed = false;
+    parser->beginChunkAssets(AssetIdSink{&named, collectNamedAsset});
+    ++scan.chunks;
     if (!buildManifestFilePath(ManifestKind::Chunk, id, path, sizeof(path)) ||
-        !feedSealedFile(path, ManifestKind::Chunk, id, *parser, error) || parser->hasError()) {
+        !feedSealedFile(path, ManifestKind::Chunk, id, *parser, error) || parser->hasError() || named.overflowed) {
       scan.walkIncomplete = true;
+    }
+    for (size_t n = 0; n < named.count; ++n) {
+      checkNamedAsset(scan, named.ids[n]);
+      yieldEvery100ms(lastYield);
     }
     yieldEvery100ms(lastYield);
   }
-}
-
-}  // namespace
-
-bool cardUnsealedFilter(UnsealedFilter& out, UnsealedScan& scan) {
-  out = UnsealedFilter{};
-  scan = UnsealedScan{};
-  uint32_t lastYield = millis();
-  HalFile root;
-  if (!Storage.openFileForRead(kLogTag, kWalletDir, root) || !root.isDirectory()) return false;
-  char nameBuf[40] = {0};
-  char id[kAssetIdBufBytes];
-  for (auto shard = root.openNextFile(); shard; shard = root.openNextFile()) {
-    if (!shard.isDirectory()) continue;
-    for (auto entry = shard.openNextFile(); entry; entry = shard.openNextFile()) {
-      if (entry.isDirectory() || !entry.getName(nameBuf, sizeof(nameBuf))) continue;
-      if (!idFromName(nameBuf, ".dat", id)) continue;
-      if (scan.filesSeen < 0xFFFF) ++scan.filesSeen;
-      uint8_t head[kAssetHeaderMaxBytes] = {0};
-      size_t headLen = 0;
-      if (!readAssetHeaderBytes(entry, head, headLen)) headLen = 0;
-      if (cardAssetNeedsResend(head, headLen)) scan.addNeedsResend(id);
-      yieldEvery100ms(lastYield);
-    }
-  }
-  if (scan.needResend == 0) return false;
-  markNamedByChunks(scan, lastYield);
-  out = scan.filter();
-  return out.any();
+  return scan.filter.any();
 }
 
 bool readCardWalletVersion(uint32_t& out) {

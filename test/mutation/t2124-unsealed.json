@@ -44,28 +44,6 @@
     "why": "a file cut short or overwritten is never asked for again"
   },
   {
-    "id": "bin-full-byte",
-    "file": "src/activities/wallet/WalletUnsealed.h",
-    "old": "  return raw[0] & 0x7F;\n}",
-    "new": "  return raw[0];\n}",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletUnsealed*",
-    "why": "ids from 0x80 up fall outside the filter and are never resent"
-  },
-  {
-    "id": "bin-second-byte",
-    "file": "src/activities/wallet/WalletUnsealed.h",
-    "old": "  return raw[0] & 0x7F;\n}",
-    "new": "  return raw[1] & 0x7F;\n}",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletUnsealed*",
-    "why": "the phone computes a different bin and resends the wrong assets"
-  },
-  {
     "id": "filter-bit-order",
     "file": "src/activities/wallet/WalletUnsealed.h",
     "old": "    bits[bin >> 3] = static_cast<uint8_t>(bits[bin >> 3] | (1u << (bin & 7)));",
@@ -75,39 +53,6 @@
     ],
     "filter": "WalletUnsealed*",
     "why": "the wire order the phone decodes against moves"
-  },
-  {
-    "id": "orphans-reported",
-    "file": "src/activities/wallet/WalletUnsealed.h",
-    "old": "      if (named[i] || walkIncomplete) out.set(ids[i][0] & 0x7F);",
-    "new": "      out.set(ids[i][0] & 0x7F);",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletUnsealed*",
-    "why": "an orphan EWA1 resends the good assets of its bin in every session for ever"
-  },
-  {
-    "id": "incomplete-walk-trusted",
-    "file": "src/activities/wallet/WalletUnsealed.h",
-    "old": "      if (named[i] || walkIncomplete) out.set(ids[i][0] & 0x7F);",
-    "new": "      if (named[i]) out.set(ids[i][0] & 0x7F);",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletUnsealed*",
-    "why": "a chunk that did not read hides a bad file the phone believes delivered"
-  },
-  {
-    "id": "overflow-dropped",
-    "file": "src/activities/wallet/WalletUnsealed.h",
-    "old": "    overflow.set(raw[0] & 0x7F);\n",
-    "new": "",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletUnsealed*",
-    "why": "the 65th bad file is never reported"
   },
   {
     "id": "tail-when-clean",
@@ -140,7 +85,7 @@
       "WalletTest"
     ],
     "filter": "WalletUnsealed*",
-    "why": "every page image counts as an orphan -- exactly the X3's files"
+    "why": "a page image a document names is never checked -- exactly the X3 case"
   },
   {
     "id": "walk-misses-codes",
@@ -163,5 +108,60 @@
     ],
     "filter": "WalletUnsealed*",
     "why": "a 17-character id cut to 16 names a file it is not"
+  },
+  {
+    "id": "bin-full-byte",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  return ((hexNibble(idHex[0]) << 4) | hexNibble(idHex[1])) & 0x7F;",
+    "new": "  return ((hexNibble(idHex[0]) << 4) | hexNibble(idHex[1]));",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "ids from 0x80 up fall outside the filter and are never resent"
+  },
+  {
+    "id": "bin-second-byte",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  return ((hexNibble(idHex[0]) << 4) | hexNibble(idHex[1])) & 0x7F;",
+    "new": "  return ((hexNibble(idHex[2]) << 4) | hexNibble(idHex[3])) & 0x7F;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "the phone computes a different bin and resends the wrong assets"
+  },
+  {
+    "id": "absent-sets-a-bin",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!present) return false;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a never-sent 1:1 level drops its bin's good assets in every session"
+  },
+  {
+    "id": "named-check-skipped",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!cardAssetNeedsResend(head, headLen)) return false;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "every named file is resent in every session"
+  },
+  {
+    "id": "named-bin-not-set",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  filter.set(bin);\n  return true;",
+    "new": "  return true;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a bad file is counted and never reported"
   }
 ]

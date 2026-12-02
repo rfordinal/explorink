@@ -83,11 +83,11 @@ bool forEachReachableAt(const char* rootFile, RefSink visit, Error& error, bool*
 void countCardAssets(uint16_t& assets, uint16_t& codes);
 
 // What the card holds that the phone has to send again, as the filter the
-// root's `OK` carries (WalletUnsealed.h has the format and why). Walks every
-// `.dat` header; only when one fails the card rule does it also read every chunk
-// in m/, to leave out files no document names. True when a bin is set. `scan`
-// keeps the counts for the caller's log line. Read-only.
-bool cardUnsealedFilter(UnsealedFilter& out, UnsealedScan& scan);
+// root's `OK` carries (WalletUnsealed.h has the format and why). Reads every
+// chunk in m/ and opens only the assets they name, so an orphan never counts.
+// True when a bin is set; `scan` keeps the filter and the counts for the
+// caller's log line. Read-only.
+bool cardUnsealedFilter(UnsealedScan& scan);
 
 // readAssetHeaderBytes() lives in WalletAsset.h, header-only, so the host test
 // reaches the same function every device reader calls.

@@ -43,17 +43,26 @@
 // those again in the same session (the root goes before the assets). A bin set
 // for one bad file also catches the good files that share it: those are sent
 // again once, sealed again, and the next session's filter no longer has the bin.
-// That is the price of fitting in a line, and it converges.
+// That is the price of fitting in a line, and it converges -- as long as only
+// files the wallet uses can set a bin, which is the next rule.
 //
-// ## Orphans must not set a bin
+// ## Only files a document names are looked at
 //
-// An `EWA1` file that no document names any more -- left by a deleted document,
-// never swept, because the sweep covers list pages and chunks only -- would set
-// its bin in every session, and the phone would resend the good assets sharing
-// it for ever. So an unsealed file counts only when a chunk on the card names
-// it. After an install's sweep, `m/` holds exactly the chunks the live root and
-// its backup reach (WalletManifestInstall.h), so "a chunk on the card names it"
-// is "a document in the list uses it".
+// Assets are never swept (the sweep covers list pages and chunks), so a card
+// keeps the `EWA1` files of every document deleted since. Measured on the X3,
+// 2026-12-02: 295 `.dat` on the card, 267 of them unsealed, all but two of them
+// left by an earlier 50-document wallet. A first version scanned the directory,
+// let those set bins, and the phone resent good assets sharing them -- in every
+// session, for ever, because nothing ever removes an orphan.
+//
+// So the walk goes the other way: every chunk in `m/` is read, and only an
+// asset id a chunk names is opened. After an install's sweep, `m/` holds what
+// the live root and its backup reach (WalletManifestInstall.h), so "a chunk
+// names it" is "a document in the list uses it". An orphan is never opened.
+//
+// A named file that is **absent** sets no bin. The deferred 1:1 level is named
+// and, by design, often never sent: a bin set for it would drop the good assets
+// sharing that bin in every session.
 //
 // Pure: no Storage, no Arduino. WalletStore.cpp walks the card and feeds this;
 // the host suite feeds it directly.
@@ -63,11 +72,6 @@ namespace wallet {
 inline constexpr size_t kUnsealedBins = 128;
 inline constexpr size_t kUnsealedFilterBytes = kUnsealedBins / 8;
 
-// Unsealed files remembered by id for the reachability check. Above this the
-// rest set their bin straight away, orphans included: a card that has more than
-// 64 bad files is resending most of its wallet anyway. 64 x 8 B on the heap.
-inline constexpr size_t kUnsealedTracked = 64;
-
 inline int hexNibble(const char c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -75,27 +79,17 @@ inline int hexNibble(const char c) {
   return -1;
 }
 
-// 16 hex characters into 8 bytes. False for anything isValidAssetId refuses.
-inline bool parseAssetIdRaw(const char* idHex, uint8_t out[kAssetIdLen / 2]) {
-  if (!isValidAssetId(idHex)) return false;
-  for (size_t i = 0; i < kAssetIdLen / 2; ++i) {
-    out[i] = static_cast<uint8_t>((hexNibble(idHex[2 * i]) << 4) | hexNibble(idHex[2 * i + 1]));
-  }
-  return true;
-}
-
 // The bin an asset id falls in, or -1 for an id that is not one. The phone
 // computes the same number from the same id (WalletSyncQueue.unsealedBin).
 inline int unsealedBin(const char* idHex) {
-  uint8_t raw[kAssetIdLen / 2];
-  if (!parseAssetIdRaw(idHex, raw)) return -1;
-  return raw[0] & 0x7F;
+  if (!isValidAssetId(idHex)) return -1;
+  return ((hexNibble(idHex[0]) << 4) | hexNibble(idHex[1])) & 0x7F;
 }
 
-// THE question, asked of one `<id>.dat` on the card: does the phone have to
-// send this file again? Yes when the device would not draw it -- not sealed by
-// this device (assetMayRestOnCard, the card rule T-2103 made) -- and yes when it
-// is not an asset at all: a header that does not read is a file cut short or
+// THE question, asked of one named `<id>.dat` on the card: does the phone have
+// to send this file again? Yes when the device would not draw it -- not sealed
+// by this device (assetMayRestOnCard, the card rule T-2103 made) -- and yes when
+// it is not an asset at all: a header that does not read is a file cut short or
 // overwritten with something else, and no reader draws that either.
 // `headLen` 0 means the header bytes could not be read.
 inline bool cardAssetNeedsResend(const uint8_t* head, const size_t headLen) {
@@ -123,55 +117,29 @@ struct UnsealedFilter {
   }
 };
 
-// One pass over the card: every file the scan found that needs resending, then
-// every asset id the chunks name, then the filter.
+// One id a chunk names, and what the card holds under it. `present` false: no
+// file by that name (sets no bin, see above). Otherwise `head`/`headLen` are its
+// header bytes, `headLen` 0 when they could not be read. True when it set a bin.
+inline bool noteNamedAsset(UnsealedFilter& filter, const char* idHex, const bool present, const uint8_t* head,
+                           const size_t headLen) {
+  if (!present) return false;
+  const int bin = unsealedBin(idHex);
+  if (bin < 0) return false;
+  if (!cardAssetNeedsResend(head, headLen)) return false;
+  filter.set(bin);
+  return true;
+}
+
+// The filter one walk built, and the counts for the log line that measures it.
 struct UnsealedScan {
-  uint8_t ids[kUnsealedTracked][kAssetIdLen / 2] = {};
-  bool named[kUnsealedTracked] = {};
-  uint16_t tracked = 0;
-  // Every `.dat` the scan looked at, and how many of them need resending
-  // (tracked or not). For the log line that measures the cost.
-  uint16_t filesSeen = 0;
-  uint16_t needResend = 0;
-  // Bins set without the reachability check: files past kUnsealedTracked.
-  UnsealedFilter overflow;
-  // The chunk walk did not finish, so "no chunk names it" is not known. Every
-  // tracked file then counts: a resend too many beats a document refused for
-  // ever.
+  UnsealedFilter filter;
+  uint16_t chunks = 0;
+  uint32_t named = 0;
+  uint32_t opened = 0;
+  uint32_t needResend = 0;
+  // A chunk did not read (no heap under BLE, the wallet locked mid-walk). The
+  // ids it names were not looked at; the next root asks again.
   bool walkIncomplete = false;
-
-  // A file the scan found that needs resending (cardAssetNeedsResend).
-  void addNeedsResend(const char* idHex) {
-    uint8_t raw[kAssetIdLen / 2];
-    if (!parseAssetIdRaw(idHex, raw)) return;
-    if (needResend < 0xFFFF) ++needResend;
-    if (tracked < kUnsealedTracked) {
-      std::memcpy(ids[tracked], raw, sizeof(raw));
-      named[tracked] = false;
-      ++tracked;
-      return;
-    }
-    overflow.set(raw[0] & 0x7F);
-  }
-
-  // A chunk names `idHex`. Linear: at most 64 tracked ids, and the walk runs at
-  // all only when the scan found one.
-  void noteNamed(const char* idHex) {
-    if (tracked == 0) return;
-    uint8_t raw[kAssetIdLen / 2];
-    if (!parseAssetIdRaw(idHex, raw)) return;
-    for (uint16_t i = 0; i < tracked; ++i) {
-      if (std::memcmp(ids[i], raw, sizeof(raw)) == 0) named[i] = true;
-    }
-  }
-
-  UnsealedFilter filter() const {
-    UnsealedFilter out = overflow;
-    for (uint16_t i = 0; i < tracked; ++i) {
-      if (named[i] || walkIncomplete) out.set(ids[i][0] & 0x7F);
-    }
-    return out;
-  }
 };
 
 // The tail the root's `OK` carries: " unsealed " and 32 hex digits, or nothing

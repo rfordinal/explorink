@@ -1455,47 +1455,42 @@ TEST(WalletUnsealed, TheLongestRootOkFitsOneSealedLine) {
   EXPECT_STREQ(small, "");
 }
 
-TEST(WalletUnsealed, AFileNoDocumentNamesSetsNoBin) {
-  // An EWA1 left behind by a deleted document is never swept (assets are out
-  // of the sweep). Reported, it would resend the good assets sharing its bin in
-  // every session for ever.
-  wallet::UnsealedScan scan;
-  scan.addNeedsResend("0c5901686dec30b8");  // still in a document
-  scan.addNeedsResend("4500000000000001");  // orphan
-  scan.noteNamed("0c5901686dec30b8");
-  scan.noteNamed("7700000000000000");  // a good file, never flagged
-  const wallet::UnsealedFilter f = scan.filter();
+TEST(WalletUnsealed, ANamedFileThatIsNotSealedSetsItsBin) {
+  // The X3 of 2026-12-02 after the staging: the phone's EWA1 under a name the
+  // list uses.
+  const wallet::PageImageSpec page = x3FitPage();
+  const std::vector<uint8_t> phones = encryptLikeThePhone(buildX3PageImage(), page.assetId);
+  wallet::UnsealedFilter f;
+  EXPECT_TRUE(wallet::noteNamedAsset(f, "0c5901686dec30b8", true, phones.data(), phones.size()));
   EXPECT_TRUE(f.test(0x0c));
-  EXPECT_FALSE(f.test(0x45)) << "the orphan";
-  EXPECT_FALSE(f.test(0x77));
-  EXPECT_EQ(scan.needResend, 2u);
+  // A header that did not read is a file to send again too.
+  EXPECT_TRUE(wallet::noteNamedAsset(f, "2f84da32951c2b33", true, nullptr, 0));
+  EXPECT_TRUE(f.test(0x2f));
 }
 
-TEST(WalletUnsealed, AWalkThatDidNotFinishReportsEveryBadFile) {
-  // "No chunk named it" is unknown when a chunk did not read: a resend too many
-  // beats a document refused for ever.
-  wallet::UnsealedScan scan;
-  scan.addNeedsResend("0c5901686dec30b8");
-  scan.addNeedsResend("4500000000000001");
-  scan.walkIncomplete = true;
-  const wallet::UnsealedFilter f = scan.filter();
-  EXPECT_TRUE(f.test(0x0c));
-  EXPECT_TRUE(f.test(0x45));
+TEST(WalletUnsealed, ANamedSealedFileSetsNoBin) {
+  const std::vector<uint8_t> tile = buildX4Tile();
+  const SealRun run = seal(tile, 180, crc32Of(tile));
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+  wallet::UnsealedFilter f;
+  EXPECT_FALSE(wallet::noteNamedAsset(f, "0c5901686dec30b8", true, run.sealed.data(), run.sealed.size()));
+  EXPECT_FALSE(f.any());
 }
 
-TEST(WalletUnsealed, PastTheTrackedLimitEveryFileSetsItsBin) {
-  wallet::UnsealedScan scan;
-  char id[17];
-  for (unsigned i = 0; i < wallet::kUnsealedTracked; ++i) {
-    std::snprintf(id, sizeof(id), "00%014x", i);
-    scan.addNeedsResend(id);
-  }
-  scan.addNeedsResend("6600000000000000");  // the 65th: not tracked
-  EXPECT_EQ(scan.tracked, wallet::kUnsealedTracked);
-  EXPECT_EQ(scan.needResend, wallet::kUnsealedTracked + 1);
-  const wallet::UnsealedFilter f = scan.filter();
-  EXPECT_TRUE(f.test(0x66)) << "set without the walk";
-  EXPECT_FALSE(f.test(0x00)) << "tracked and named by nothing";
+TEST(WalletUnsealed, ANamedFileThatIsAbsentSetsNoBin) {
+  // The deferred 1:1 level is named in every chunk and often never sent. A bin
+  // set for it would drop the good assets sharing that bin in every session,
+  // and nothing the phone does would ever clear it.
+  wallet::UnsealedFilter f;
+  EXPECT_FALSE(wallet::noteNamedAsset(f, "0c5901686dec30b8", false, nullptr, 0));
+  EXPECT_FALSE(f.any());
+}
+
+TEST(WalletUnsealed, AnIdThatIsNotOneSetsNoBin) {
+  const std::vector<uint8_t> clear = buildX4Tile();
+  wallet::UnsealedFilter f;
+  EXPECT_FALSE(wallet::noteNamedAsset(f, "../../etc/passwd", true, clear.data(), clear.size()));
+  EXPECT_FALSE(f.any());
 }
 
 TEST(WalletUnsealed, TheChunkWalkSeesEveryAssetIdAChunkHolds) {
