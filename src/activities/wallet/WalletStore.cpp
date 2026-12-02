@@ -6,9 +6,11 @@
 #include <Logging.h>
 #include <Memory.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "WalletCryptoDevice.h"
+#include "WalletPayloadVerify.h"
 #include "WalletSha256.h"
 
 namespace wallet {
@@ -16,6 +18,10 @@ namespace wallet {
 namespace {
 
 constexpr const char* kLogTag = "WALLET";
+// verifyPagePayload()'s scratch: the size it asks for, and the floor it settles
+// for on a fragmented heap before refusing.
+constexpr size_t kVerifyChunkBytes = 4096;
+constexpr size_t kVerifyChunkMinBytes = 512;
 // The manifest is read in small bites so nothing on this path scales with its
 // size. 256 bytes is the same bite HalStorage::readFileToStream() defaults to.
 constexpr size_t kFeedChunk = 256;
@@ -287,6 +293,10 @@ const char* errorText(const Error error) {
       return tr(STR_WALLET_BAD_KEY);
     case Error::AssetDecrypt:
       return tr(STR_WALLET_ASSET_DECRYPT);
+    case Error::AssetNotSealed:
+      // Under forty characters, the limit the list status line paid five
+      // screenshots for (WalletActivity.cpp, the broken-files line).
+      return tr(STR_WALLET_ASSET_NOT_SEALED);
     case Error::NoCodes:
       return tr(STR_WALLET_CODE_NONE);
     case Error::CodeNotACode:
@@ -396,6 +406,10 @@ void countCardAssets(uint16_t& assets, uint16_t& codes) {
       if (!readAssetHeaderBytes(entry, head, headLen)) continue;
       AssetHeader header;
       if (!parseAssetHeader(head, headLen, header)) continue;
+      // "Your documents are still on the card" is the claim this count backs.
+      // An EWA1 file is not one of them: no reader on this device draws it
+      // (WalletAsset.h, assetMayRestOnCard).
+      if (!assetMayRestOnCard(header)) continue;
       if (assets < 0xFFFF) ++assets;
       if (header.assetType == AssetType::MachineCode && codes < 0xFFFF) ++codes;
     }
@@ -610,6 +624,50 @@ bool readPlaneWindow(HalFile& file, const bool encrypted, const uint8_t iv[kAsse
   return true;
 }
 
+namespace {
+
+// verifyPagePayload()'s decrypt: the key borrowed per chunk, after its read, as
+// readPlaneWindow() does per row -- a key copy held across a card read is one a
+// C3 panic can write to the card.
+Error decryptChunkWithSessionKey(void* /*ctx*/, const uint8_t iv[kAssetIvLen], const uint32_t offset, uint8_t* data,
+                                 const size_t len) {
+  const KeyCopy key(Session::instance());
+  if (!key) return Error::Locked;
+  return ctrDecryptInPlace(key.bytes(), iv, offset, data, len) ? Error::None : Error::AssetDecrypt;
+}
+
+}  // namespace
+
+bool verifyPagePayload(HalFile& file, const AssetHeader& header, const bool encrypted, const uint8_t iv[kAssetIvLen],
+                       Error& error) {
+  const uint32_t startUs = micros();
+  // 4 KB: a C3 with a grey page open was measured at 28.5 KB free (WalletGreyPage.cpp,
+  // the band comment), and this is freed before the first window is read. The
+  // fallback keeps a fragmented heap from turning a readable page into a refusal.
+  size_t chunk = kVerifyChunkBytes;
+  auto buf = makeUniqueNoThrow<uint8_t[]>(chunk);
+  if (!buf) {
+    chunk = kVerifyChunkMinBytes;
+    buf = makeUniqueNoThrow<uint8_t[]>(chunk);
+  }
+  if (!buf) {
+    LOG_ERR(kLogTag, "OOM: no %u bytes to verify a page image", static_cast<unsigned>(chunk));
+    error = Error::NoFrameBuffer;
+    return false;
+  }
+  error = checkPayloadAgainstHeader(file, header, encrypted, iv, buf.get(), chunk, decryptChunkWithSessionKey, nullptr);
+  // One line per open, so what this check costs is a number in every capture and
+  // not an estimate (docs/wallet-crypto.md, "A page is checked whole before it is
+  // drawn").
+  LOG_INF(kLogTag, "WALLETVERIFY bytes=%lu chunk=%u us=%lu %s", static_cast<unsigned long>(header.rawLen),
+          static_cast<unsigned>(chunk), static_cast<unsigned long>(micros() - startUs),
+          error == Error::None ? "ok" : (error == Error::AssetDecrypt ? "MISMATCH" : "error"));
+  if (error == Error::AssetDecrypt) {
+    LOG_ERR(kLogTag, "page payload does not hash to its header: wrong key, or altered off this device");
+  }
+  return error == Error::None;
+}
+
 bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Error& error) {
   error = Error::None;
   if (!page.present || !isValidAssetId(page.assetId)) {
@@ -645,9 +703,14 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
 
   const PanelGeometry live = livePanel(renderer);
   const bool haveKey = Session::instance().hasKey();
-  switch (checkPageImage(raw, rawLen, page, live, header_, haveKey)) {
+  switch (checkPageImage(raw, rawLen, page, live, header_, haveKey, AssetSource::Card)) {
     case AssetCheck::Ok:
       break;
+    case AssetCheck::NotSealed:
+      LOG_ERR(kLogTag, "page image %s is EWA1 on the card: not sealed by this device, refused", path);
+      file_.close();
+      error = Error::AssetNotSealed;
+      return false;
     case AssetCheck::Encrypted:
       file_.close();
       error = Error::AssetEncrypted;
@@ -677,6 +740,11 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
     LOG_ERR(kLogTag, "page image %s has no usable IV", page.assetId);
     file_.close();
     error = Error::BadAsset;
+    return false;
+  }
+  if (!verifyPagePayload(file_, header_, encrypted_, iv_, error)) {
+    file_.close();
+    secureWipe(iv_, sizeof(iv_));
     return false;
   }
   spec_ = page;
@@ -737,8 +805,10 @@ bool PageReader::readWindow(const uint32_t x, const uint32_t y, GfxRenderer& ren
   // readPlaneWindow()'s, shared with the grey reader.
   //
   // No plaintext hash check here: a window is a fraction of the payload, so there is
-  // nothing to check it against. A wrong key cannot get this far anyway -- the
-  // manifest that named this asset would not have authenticated.
+  // nothing to check it against. open() checked the whole payload once instead
+  // (verifyPagePayload). It used to say a wrong key could not get this far because
+  // the manifest would not have authenticated -- true of the manifest, false of the
+  // file behind it, and an X3 drew a wallet of noise on that reasoning (T-2103).
   return readPlaneWindow(file_, encrypted_, iv_, static_cast<uint32_t>(header_.payloadOffset()), /*planeBase=*/0,
                          spec_.rowBytes, xByte, y, rows, renderer.getFrameBuffer(), rowBytes, error);
 }
@@ -790,11 +860,17 @@ bool readWholeScreen(const char* assetId, const Gate gate, GfxRenderer& renderer
   // A key in hand is what lets an encrypted asset through the gate at all; without
   // one it is refused rather than drawn as noise.
   const bool haveKey = Session::instance().hasKey();
-  const AssetCheck check = gate == Gate::Code ? checkCodeAsset(raw, rawLen, live, header, haveKey)
-                                              : checkAssetForPanel(raw, rawLen, live, header, haveKey);
+  const AssetCheck check = gate == Gate::Code
+                               ? checkCodeAsset(raw, rawLen, live, header, haveKey, AssetSource::Card)
+                               : checkAssetForPanel(raw, rawLen, live, header, haveKey, AssetSource::Card);
   switch (check) {
     case AssetCheck::Ok:
       break;
+    case AssetCheck::NotSealed:
+      LOG_ERR(kLogTag, "%s is EWA1 on the card: not sealed by this device, refused", path);
+      file.close();
+      error = Error::AssetNotSealed;
+      return false;
     case AssetCheck::NotACode:
       // The manifest's codes array pointed at a document tile. Drawing page three
       // of an insurance policy where a boarding pass belongs is worse than

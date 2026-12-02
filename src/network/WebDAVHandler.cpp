@@ -4,10 +4,25 @@
 #include <HalStorage.h>
 #include <Logging.h>
 
+#include "activities/wallet/WalletWebGate.h"
 #include "util/BookCacheUtils.h"
 #include "util/TaskWatchdog.h"
 
 namespace {
+// Same sentence as CrossPointWebServer's, so a client sees one answer whichever
+// door it tried (WalletWebGate.h, T-2103).
+constexpr const char* kWalletRefusal = "wallet files are written over Bluetooth only";
+
+// The wallet is never written over WebDAV. Asked for every path a write verb
+// acts on, beside isProtectedPath() rather than inside it: that one also hides
+// names from PROPFIND and GET, and reading the sealed files is not what this
+// closes.
+bool davWalletWrite(const char* verb, const String& path) {
+  if (!wallet::webPathReachesWallet(path.c_str(), path.length())) return false;
+  LOG_ERR("DAV", "%s %s refused: the wallet is not written over Wi-Fi (T-2103)", verb, path.c_str());
+  return true;
+}
+
 constexpr const char* HIDDEN_ITEMS[] = {"System Volume Information", "XTCache"};
 
 // RFC 1123 date format helper: "Sun, 06 Nov 1994 08:49:37 GMT"
@@ -48,7 +63,7 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
   (void)uri;
   if (raw.status == RAW_START) {
     _putPath = getRequestPath(server);
-    if (isProtectedPath(_putPath)) {
+    if (isProtectedPath(_putPath) || davWalletWrite("PUT", _putPath)) {
       _putOk = false;
       return;
     }
@@ -409,6 +424,10 @@ void WebDAVHandler::handlePut(WebServer& s) {
     s.send(403, "text/plain", "Forbidden");
     return;
   }
+  if (davWalletWrite("PUT", path)) {
+    s.send(403, "text/plain", kWalletRefusal);
+    return;
+  }
 
   if (!_putOk) {
     String tempPath = path + ".davtmp";
@@ -435,6 +454,10 @@ void WebDAVHandler::handleDelete(WebServer& s) {
 
   if (isProtectedPath(path)) {
     s.send(403, "text/plain", "Forbidden");
+    return;
+  }
+  if (davWalletWrite("DELETE", path)) {
+    s.send(403, "text/plain", kWalletRefusal);
     return;
   }
 
@@ -485,6 +508,10 @@ void WebDAVHandler::handleMkcol(WebServer& s) {
     s.send(403, "text/plain", "Forbidden");
     return;
   }
+  if (davWalletWrite("MKCOL", path)) {
+    s.send(403, "text/plain", kWalletRefusal);
+    return;
+  }
 
   // MKCOL must not have a body (RFC 4918)
   if (s.clientContentLength() > 0) {
@@ -531,6 +558,10 @@ void WebDAVHandler::handleMove(WebServer& s) {
 
   if (isProtectedPath(srcPath) || isProtectedPath(dstPath)) {
     s.send(403, "text/plain", "Forbidden");
+    return;
+  }
+  if (davWalletWrite("MOVE", srcPath) || (!dstPath.isEmpty() && davWalletWrite("MOVE", dstPath))) {
+    s.send(403, "text/plain", kWalletRefusal);
     return;
   }
 
@@ -597,6 +628,10 @@ void WebDAVHandler::handleCopy(WebServer& s) {
 
   if (isProtectedPath(srcPath) || isProtectedPath(dstPath)) {
     s.send(403, "text/plain", "Forbidden");
+    return;
+  }
+  if (!dstPath.isEmpty() && davWalletWrite("COPY", dstPath)) {
+    s.send(403, "text/plain", kWalletRefusal);
     return;
   }
 

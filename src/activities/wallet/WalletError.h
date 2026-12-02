@@ -31,6 +31,11 @@ enum class Error : uint8_t {
   CodeNotACode,         // the manifest called it a code, the header disagrees
   CodeHashMismatch,     // the payload does not hash to what the manifest promised
   CodeUnmarked,         // unverified, and the marker had nowhere to go
+  // An EWA1 asset on the card: written past this device's sealer, so there is no
+  // key it opens under (WalletAsset.h, AssetSource). Its own error rather than
+  // BadAsset because the remedy is different and the rider can act on it: the
+  // file is not damaged, it has to be sent again over Bluetooth (T-2103).
+  AssetNotSealed,
 };
 
 // The manifest file itself is at fault -- absent, failed its tag or name, does

@@ -1,0 +1,266 @@
+[
+  {
+    "id": "card-rule-removed",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  if (source == AssetSource::Card && !assetMayRestOnCard(out)) return AssetCheck::NotSealed;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "the card accepts EWA1 again -- the X3 noise"
+  },
+  {
+    "id": "card-predicate-always-true",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "inline bool assetMayRestOnCard(const AssetHeader& header) { return header.sealedByDevice(); }",
+    "new": "inline bool assetMayRestOnCard(const AssetHeader& header) { (void)header; return true; }",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "the predicate cannot fail"
+  },
+  {
+    "id": "card-predicate-inverted",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "inline bool assetMayRestOnCard(const AssetHeader& header) { return header.sealedByDevice(); }",
+    "new": "inline bool assetMayRestOnCard(const AssetHeader& header) { return !header.sealedByDevice(); }",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "refuses what the sealer writes"
+  },
+  {
+    "id": "card-rule-after-key",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  if (source == AssetSource::Card && !assetMayRestOnCard(out)) return AssetCheck::NotSealed;\n  if (!allowEncrypted && (out.flags & kFlagEncrypted) != 0) return AssetCheck::Encrypted;\n",
+    "new": "  if (!allowEncrypted && (out.flags & kFlagEncrypted) != 0) return AssetCheck::Encrypted;\n  if (source == AssetSource::Card && !assetMayRestOnCard(out)) return AssetCheck::NotSealed;\n",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "a locked rider is told to unlock for a page no key opens"
+  },
+  {
+    "id": "page-gate-drops-source",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth1, source);\n  if (common != AssetCheck::Ok) return common;\n  if (out.assetType != AssetType::PageImage)",
+    "new": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth1);\n  if (common != AssetCheck::Ok) return common;\n  if (out.assetType != AssetType::PageImage)",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "page image gate forgets the card"
+  },
+  {
+    "id": "panel-gate-drops-source",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth1, source);\n  if (common != AssetCheck::Ok) return common;\n  if (live.bufferBytes == 0",
+    "new": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth1);\n  if (common != AssetCheck::Ok) return common;\n  if (live.bufferBytes == 0",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "tile gate forgets the card"
+  },
+  {
+    "id": "code-gate-drops-source",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  const AssetCheck panelCheck = checkAssetForPanel(bytes, len, live, out, allowEncrypted, source);",
+    "new": "  const AssetCheck panelCheck = checkAssetForPanel(bytes, len, live, out, allowEncrypted);",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "code gate forgets the card"
+  },
+  {
+    "id": "grey-planes-drops-source",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2, source);\n  if (common != AssetCheck::Ok) return common;\n  if (out.assetType != AssetType::GreyPlanes)",
+    "new": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2);\n  if (common != AssetCheck::Ok) return common;\n  if (out.assetType != AssetType::GreyPlanes)",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "grey planes gate forgets the card"
+  },
+  {
+    "id": "grey-image-drops-source",
+    "file": "src/activities/wallet/WalletAsset.h",
+    "old": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2, source);\n  if (common != AssetCheck::Ok) return common;\n  if (out.assetType != AssetType::PageImageGrey)",
+    "new": "  const AssetCheck common = checkAssetCommon(bytes, len, out, allowEncrypted, kBitDepth2);\n  if (common != AssetCheck::Ok) return common;\n  if (out.assetType != AssetType::PageImageGrey)",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "grey 2bpp gate forgets the card"
+  },
+  {
+    "id": "verify-always-ok",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "  return std::memcmp(digest, header.sha256Prefix, kSha256PrefixBytes) == 0 ? Error::None : Error::AssetDecrypt;",
+    "new": "  (void)digest;\n  return Error::None;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "the whole-payload check cannot fail"
+  },
+  {
+    "id": "verify-skips-decrypt",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "    if (encrypted) {\n      result = decrypt(",
+    "new": "    if (false) {\n      result = decrypt(",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "hashes ciphertext"
+  },
+  {
+    "id": "verify-half-payload",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "  for (uint32_t done = 0; done < header.rawLen;) {",
+    "new": "  for (uint32_t done = 0; done < header.rawLen / 2;) {",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "only part of the page checked"
+  },
+  {
+    "id": "verify-ignores-short-read",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "    if (file.read(scratch, want) != static_cast<int>(want)) {\n      result = Error::ShortRead;\n      break;\n    }",
+    "new": "    file.read(scratch, want);",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "a cut file reads as a verdict"
+  },
+  {
+    "id": "verify-no-wipe",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "  secureWipe(scratch, scratchLen);\n  if (result",
+    "new": "  if (result",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "plaintext left in the scratch"
+  },
+  {
+    "id": "verify-swallows-lock",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "      if (result != Error::None) break;",
+    "new": "      if (result != Error::None) { result = Error::None; }",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "a lock mid-check reads as a verdict"
+  },
+  {
+    "id": "gate-no-tilde-root",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "componentEqualFold(comp[0], compLen[0], \"explorink\") || componentHasTilde(comp[0], compLen[0]);",
+    "new": "componentEqualFold(comp[0], compLen[0], \"explorink\");",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "EXPLOR~1 walks past"
+  },
+  {
+    "id": "gate-no-tilde-wallet",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "return componentEqualFold(comp[1], compLen[1], \"wallet\") || componentHasTilde(comp[1], compLen[1]);",
+    "new": "return componentEqualFold(comp[1], compLen[1], \"wallet\");",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "WALLET~1 walks past"
+  },
+  {
+    "id": "gate-no-trim",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  while (len > 0 && (start[len - 1] == '.' || start[len - 1] == ' ')) --len;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "trailing dot or space walks past"
+  },
+  {
+    "id": "gate-no-leading-space",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  while (len > 0 && *start == ' ') {\n    ++start;\n    --len;\n  }\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "leading space walks past"
+  },
+  {
+    "id": "gate-allows-dot-components",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "      if (partLen == 0) return true;\n",
+    "new": "      if (partLen == 0) { cursor = slash != nullptr ? slash + 1 : end; continue; }\n",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": ".. walks the tree"
+  },
+  {
+    "id": "gate-parent-writable",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  // `/explorink` itself: the wallet's parent.\n  if (count == 1) return true;",
+    "new": "  // `/explorink` itself: the wallet's parent.\n  if (count == 1) return false;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "MOVE /explorink takes the wallet with it"
+  },
+  {
+    "id": "gate-root-writable",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (count == 0) return true;",
+    "new": "  if (count == 0) return false;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "/ is the ancestor of everything"
+  },
+  {
+    "id": "gate-case-sensitive",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "    if (a >= 'a' && a <= 'z') a = static_cast<char>(a - 'a' + 'A');\n    if (b >= 'a' && b <= 'z') b = static_cast<char>(b - 'a' + 'A');\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "FAT folds, the gate would not"
+  },
+  {
+    "id": "gate-too-wide",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (!rootMayBeExplorink) return false;",
+    "new": "  if (!rootMayBeExplorink) return true;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "refuses every map upload"
+  }
+]
