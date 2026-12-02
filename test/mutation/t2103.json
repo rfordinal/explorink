@@ -222,8 +222,8 @@
   {
     "id": "gate-too-wide",
     "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "  if (!rootMayBeCardRoot) return false;",
-    "new": "  if (!rootMayBeCardRoot) return true;",
+    "old": "  if (!rootMayBeExplorink && !rootMayBeLegacy) return false;",
+    "new": "  if (!rootMayBeExplorink && !rootMayBeLegacy) return true;",
     "targets": [
       "WalletTest"
     ],
@@ -277,8 +277,8 @@
   {
     "id": "gate-no-trailink",
     "file": "src/activities/wallet/WalletWebGate.h",
-    "old": " || componentMayBe(comp[0], compLen[0], \"trailink\");",
-    "new": ";",
+    "old": "  const bool rootMayBeLegacy = componentMayBe(comp[0], compLen[0], \"trailink\");",
+    "new": "  const bool rootMayBeLegacy = false;",
     "targets": [
       "WalletTest"
     ],
@@ -299,7 +299,7 @@
   {
     "id": "gate-parent-writable",
     "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "  if (count == 1) return ancestor == WebAncestor::Refuse;",
+    "old": "  if (count == 1) return ancestor == WebAncestor::Refuse || rootMayBeLegacy;",
     "new": "  if (count == 1) return false;",
     "targets": [
       "WalletTest"
@@ -310,7 +310,7 @@
   {
     "id": "gate-parent-never-creatable",
     "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "  if (count == 1) return ancestor == WebAncestor::Refuse;",
+    "old": "  if (count == 1) return ancestor == WebAncestor::Refuse || rootMayBeLegacy;",
     "new": "  if (count == 1) return true;",
     "targets": [
       "WalletTest"
@@ -372,5 +372,16 @@
     ],
     "filter": "WalletCardRule*:WalletWebGate*",
     "why": "EXTRA~1 refused as the card root"
+  },
+  {
+    "id": "gate-legacy-root-creatable",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (count == 1) return ancestor == WebAncestor::Refuse || rootMayBeLegacy;",
+    "new": "  if (count == 1) return ancestor == WebAncestor::Refuse;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "mkdir /trailink strands an unmigrated wallet"
   }
 ]

@@ -107,7 +107,9 @@ a rename or a move:
   `/mkdir` or `MKCOL` is allowed: it harms nothing, and a fresh card otherwise
   had no way to grow the tree over Wi-Fi;
 - the legacy root `/trailink` the same way, because `CardRootMigration` renames
-  it to `/explorink` at boot when `/explorink` is absent;
+  it to `/explorink` at boot when `/explorink` is absent -- and creating it is
+  refused too: next to an unmigrated `/trailink`, a second root makes the
+  migration refuse and strands the wallet under it;
 - every spelling FAT resolves to those: any case, leading spaces, trailing dots
   and spaces, `.` and `..` components anywhere, an embedded NUL, and every short
   alias `explorink` (nine characters) can carry: `EXPLOR~1`, `EXPLO~10`,

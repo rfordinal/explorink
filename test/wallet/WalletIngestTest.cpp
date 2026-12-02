@@ -1337,6 +1337,10 @@ TEST(WalletWebGate, CreatingAMissingCardRootIsAllowed) {
   EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet", WebAncestor::MayCreate));
   EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet/l", WebAncestor::MayCreate));
   EXPECT_TRUE(wallet::webPathReachesWallet("/", WebAncestor::MayCreate));
+  // Not the legacy root: a second root next to an unmigrated /trailink makes the
+  // boot migration refuse, and the wallet under it is stranded.
+  EXPECT_TRUE(wallet::webPathReachesWallet("/trailink", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/TRAILINK", WebAncestor::MayCreate));
 }
 
 TEST(WalletWebGate, SdFatsOwnCollisionAliasIsTheCardRootToo) {

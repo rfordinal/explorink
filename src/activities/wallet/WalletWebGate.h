@@ -176,12 +176,15 @@ inline bool webPathReachesWallet(const char* path, size_t len, const WebAncestor
 
   // `/` itself: the ancestor of everything.
   if (count == 0) return true;
-  const bool rootMayBeCardRoot =
-      componentMayBe(comp[0], compLen[0], "explorink") || componentMayBe(comp[0], compLen[0], "trailink");
-  if (!rootMayBeCardRoot) return false;
-  // `/explorink` itself: the wallet's parent. Creating it is harmless; moving,
-  // renaming or deleting it takes the wallet along.
-  if (count == 1) return ancestor == WebAncestor::Refuse;
+  const bool rootMayBeExplorink = componentMayBe(comp[0], compLen[0], "explorink");
+  const bool rootMayBeLegacy = componentMayBe(comp[0], compLen[0], "trailink");
+  if (!rootMayBeExplorink && !rootMayBeLegacy) return false;
+  // The card root itself: the wallet's parent. Moving, renaming or deleting it
+  // takes the wallet along. Creating a missing `/explorink` is harmless --
+  // creating `/trailink` is not: on a card whose migration once failed, the
+  // wallet still sits under `/trailink`, and a second root makes
+  // CardRootMigration refuse for good (review round 3, 2026-12-02).
+  if (count == 1) return ancestor == WebAncestor::Refuse || rootMayBeLegacy;
   return componentMayBe(comp[1], compLen[1], "wallet");
 }
 

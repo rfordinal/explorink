@@ -117,10 +117,17 @@ bool readPlaneWindow(HalFile& file, bool encrypted, const uint8_t iv[kAssetIvLen
 // phone's EWA1 copied over Wi-Fi -- decrypted under the device's key, every check
 // passed, and the panel drew noise with no error. The EWA1 gate
 // (AssetSource::Card) closes that case; this closes the class: an EWA2 the
-// device cannot open -- a card altered off the device, a payload damaged on it --
-// says "did not decrypt" instead of drawing static, which to a rider is a broken
-// panel. Whole-screen tiles and codes already had the equivalent check in
-// readWholeScreen().
+// device cannot open -- one sealed under another key, bytes altered or damaged
+// on the card -- says "did not decrypt" instead of drawing static, which to a
+// rider is a broken panel. Whole-screen tiles and codes already had the
+// equivalent check in readWholeScreen().
+//
+// **What it does not catch: a whole sealed file under the wrong name.** An EWA2's
+// IV is its own nonce and the check compares the file with its own header, so
+// asset A copied over B's `.dat`, or an older sealed B put back, opens cleanly
+// and draws A. Only someone with the card in a reader can do that now that Wi-Fi
+// is gated. Binding the asset id or the manifest's hash into the check is
+// T-2126 (review round 3, 2026-12-02).
 //
 // Leaves the file position undefined; every window read seeks. Hands the CPU
 // back every ~100 ms, so a multi-second grey page cannot trip the task watchdog.

@@ -902,8 +902,11 @@ file type so the host suite drives the same code against OpenSSL
 
 What it catches: an `EWA2` this device cannot open -- a card moved from another
 board, an asset written onto the card off the device, damage. What it does not:
-an attacker who can write the card and knows the plaintext could rewrite the
-prefix too. It is still not a MAC.
+**a whole sealed file under the wrong name.** An `EWA2`'s IV is its own nonce
+and the check compares the file with its own header, so asset A copied over
+B's `.dat`, or an older sealed B put back, opens and draws A. Since the Wi-Fi
+gate that takes the card in a reader. Binding the asset id or the manifest's
+full hash into the check is T-2126. It is still not a MAC.
 
 What it costs is logged on every open as `WALLETVERIFY bytes=... us=...`.
 **Measured 2026-12-02 on an X4 Pro** (ESP32-S3, `env:x4pro` plus
