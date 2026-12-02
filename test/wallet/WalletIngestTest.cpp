@@ -1341,6 +1341,13 @@ TEST(WalletWebGate, CreatingAMissingCardRootIsAllowed) {
   // boot migration refuse, and the wallet under it is stranded.
   EXPECT_TRUE(wallet::webPathReachesWallet("/trailink", WebAncestor::MayCreate));
   EXPECT_TRUE(wallet::webPathReachesWallet("/TRAILINK", WebAncestor::MayCreate));
+  // Nor through a child: mkdir creates missing parents, so /trailink/x makes
+  // /trailink (review round 4). Writing a file there creates no parent.
+  EXPECT_TRUE(wallet::webPathReachesWallet("/trailink/x", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/trailink/x/y", WebAncestor::MayCreate));
+  EXPECT_FALSE(wallet::webPathReachesWallet("/trailink/x.gpx", WebAncestor::Refuse));
+  // A child of /explorink may be created, since making /explorink is harmless.
+  EXPECT_FALSE(wallet::webPathReachesWallet("/explorink/routes", WebAncestor::MayCreate));
 }
 
 TEST(WalletWebGate, SdFatsOwnCollisionAliasIsTheCardRootToo) {
