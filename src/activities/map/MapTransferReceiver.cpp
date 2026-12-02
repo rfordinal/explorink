@@ -873,7 +873,6 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
       abandon(wallet::manifestIngestReason(fed));
       return;
     }
-    if (manifestKind_ == wallet::ManifestKind::Root) reportUnsealed(unsealedTail, sizeof(unsealedTail));
   } else if (walletIngest_) {
     // A wallet asset is encrypted into a scratch copy and written from there,
     // so this one path does copy -- the arriving bytes are NimBLE's buffer and
@@ -1026,6 +1025,7 @@ void MapTransferReceiver::handleChunk(const uint8_t* body, size_t len) {
       }
       return;
     }
+    if (manifestKind_ == wallet::ManifestKind::Root) reportUnsealed(unsealedTail, sizeof(unsealedTail));
   } else if (walletIngest_) {
     // **The reply means something weaker for a wallet asset, on purpose.** The
     // card holds ciphertext, so reading it back would answer a question nobody
