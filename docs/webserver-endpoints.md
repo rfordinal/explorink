@@ -84,6 +84,44 @@ their HTML blob was only 5 157 B. The remaining ~8.4 KB is C++: five handler
 bodies, each with its own ArduinoJson serialize/deserialize instantiation.
 Likely but unverified -- a map-file diff would confirm it.
 
+## The wallet is not written over Wi-Fi
+
+**Every write verb refuses the wallet** (T-2103, 2026-12-02): `POST /upload`,
+the WebSocket upload, `POST /mkdir`, `/rename`, `/move`, `/delete`, and WebDAV
+`PUT`, `DELETE`, `MKCOL`, `MOVE` and `COPY`. The answer is
+`403 wallet files are written over Bluetooth only` -- `400` with the same
+text for `POST /upload`, whose errors all come back that way; `ERROR:` plus
+the text on the WebSocket; and a per-item reason inside `/delete`'s failure
+list. Every one of those answers was read off an X3 on 2026-12-02
+(`docs/wallet-crypto.md`, "The card holds EWA2 or a refusal"). Reads are unchanged: the
+files are sealed, and `GET /api/hash` still answers for them.
+
+What counts as the wallet is `src/activities/wallet/WalletWebGate.h`,
+`webPathReachesWallet()`, asked for every path a verb acts on -- both ends of
+a rename or a move:
+
+- `/explorink/wallet` and everything under it -- `index.enc`, `index.bak`,
+  `l/*`, `m/*` and the assets;
+- its parents, `/` and `/explorink`, because moving or deleting a parent acts on
+  the wallet without naming it;
+- every spelling FAT resolves to those: any case, leading spaces, trailing dots
+  and spaces, `.` and `..` components anywhere, and a `~` in either of the first
+  two components, because `explorink` is nine characters and also answers to
+  an 8.3 alias such as `EXPLOR~1`.
+
+The rule is deliberately a little wider than the wallet -- `/notes~1.txt` at the
+root is refused too -- and never wider than that: `/explorink/tiles/...`,
+`/explorink/routes/...` and the rest are written as before
+(`WalletWebGate.EverythingElseStaysWritable`).
+
+**Why refuse rather than seal.** The phone's Wi-Fi sync wrote its own `EWA1`
+assets through `/upload` past the device's sealer, and an X3 drew a whole wallet
+of noise (`docs/wallet-crypto.md`, "The card holds EWA2 or a refusal"). Sealing
+here would need the same `wallet::AssetIngest` and, first, a way to know who is
+sending: the BLE path runs inside a Noise session with a paired phone, this
+server answers anybody on the network. Until both exist, the wallet goes over
+BLE only.
+
 ## Device Status
 
 ### `GET /api/status`

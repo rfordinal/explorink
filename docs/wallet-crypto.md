@@ -531,14 +531,68 @@ unauthenticated channel itself and is T-2098's job, not a gate's. And the gate
 is on the **BLE receiver only**: `POST /upload` and WebDAV `PUT` still write any
 path on the card, which is T-2103.
 
-### The Wi-Fi upload endpoint bypasses all of this
+### The card holds EWA2 or a refusal (T-2103)
 
-`POST /upload` (`CrossPointWebServer`, `docs/webserver-endpoints.md`) writes any
-path on the card directly and never passes through `MapTransferReceiver`. So a
-wallet asset uploaded that way lands **in the clear** today, under a path the
-viewer will later refuse to draw because `kFlagEncrypted` is not set. Found while
-testing T-2095 on 2026-11-27 -- the same endpoint is what pulled the sealed files
-back off the card for the proof below. Open, tracked as T-2103.
+**The rule.** A device reader draws an asset off its card only if this
+device's sealer wrote it: `EWA2`. Every reader -- the whole-screen tile, the
+code, the 1bpp page image and both grey forms -- passes `AssetSource::Card` to
+its gate, and an `EWA1` header returns `AssetCheck::NotSealed`, which the panel
+shows as "Page not sealed here. Send it again" (`Error::AssetNotSealed`).
+`WalletAsset.h`, `AssetSource`, has the reasoning beside the code. The laptop's
+tree keeps `EWA1`: the host preview and the format tests pass the default,
+`AssetSource::GeneratorTree`.
+
+**Why the old gate was the hole.** Until 2026-12-02 a reader took `EWA1` off
+the card "for compatibility". The Wi-Fi path (`POST /upload`) never meets
+`MapTransferReceiver`, so the phone's Wi-Fi sync put the phone's own `EWA1`
+assets onto an X3's card verbatim -- encrypted under the **phone's** key. The
+reader accepted the header, decrypted under the **device's** key, and a page
+image -- read a window at a time, so never hashed -- drew as noise with no
+error. Measured 2026-12-01 (firmware `t2124-wallet-full` `9e5fc333`, S10 app
+`a5ac285`) and reproduced 2026-12-02 on the same board: `b02fd1071ca5887f.dat`
+is 52,304 B with its payload at offset 32 (`CMD:WALLETBENCH` prints
+`base=32`), and `item 0` opened with `page image open` and drew static.
+
+**Why refused and not read under some rule.** An `EWA1` on a card is one of
+three things: encrypted under a key this device does not hold, in the clear
+(a document nobody encrypted, drawn as if it were the rider's), or sealed by a
+device before T-2114 under a keystream a sender could steer. None has a
+correct reading. Before the key question, too: a locked rider told "unlock
+first" would unlock and still not get the page.
+
+**What it costs.** A board whose card still holds `EWA1` assets shows the
+refusal on those pages until they are sent again over BLE. Manifest v2 is
+retired and every board re-syncs under T-2124, so nothing in the field is
+expected to depend on it. `countCardAssets()` counts only what the rule
+accepts, so the "your documents are still here" line does not count files no
+reader opens.
+
+**And Wi-Fi does not write the wallet at all.** The web server and WebDAV
+refuse every wallet path, every verb (`docs/webserver-endpoints.md`, "The
+wallet is not written over Wi-Fi"). Refused rather than sealed there: the BLE
+path runs inside a Noise session with a paired phone, the web server answers
+anybody on the network. **Transports checked, 2026-12-02:** BLE seals
+(T-2095/T-2114); `POST /upload`, the WebSocket upload, `/mkdir`, `/rename`,
+`/move`, `/delete` and WebDAV `PUT`/`DELETE`/`MKCOL`/`MOVE`/`COPY` refuse. The
+remaining way onto a card is the card itself, in a reader -- and the `EWA2`
+rule plus the whole-payload check below are what answer that one.
+
+**Hardware pass, 2026-12-02, commit `bf2a92c5`.** X3 (`env:default`): the card
+still held the phone's `EWA1` wallet; items 0 and 7 logged `is EWA1 on the
+card: not sealed by this device, refused` and the panel showed "Page not sealed
+here. Send it again" on the white page where the noise had been. Over Wi-Fi in
+station mode, `POST /upload` (also under `/EXPLOR~1/wallet` and
+`/%20explorink/WALLET.`), `/mkdir`, `/delete`, the WebSocket `START`, and WebDAV
+`PUT` (plain and `EXPLOR~1`), `DELETE`, `MKCOL`, `MOVE` and `COPY` were all
+refused with the wallet text; an upload and a `PUT` of a probe file at `/`
+succeeded and were deleted; `GET /api/hash` still read `index.enc`; after
+leaving Wi-Fi the wallet listed all 50 items. Every probe named a file that
+did not exist, so a failing gate could not have moved a real one. `/rename`
+and `/move` with a wallet **source** were not probed for that reason: both
+open the source before the gate runs, so testing them needs a real wallet file
+at stake. X4 Pro (`x4pro_bench`): all 51 documents are `EWA2`, all opened and
+drew. **Not seen: the refusal line on a 480 px panel** -- no S3 card held an
+`EWA1`, and the gate this pass added is the only remote way to put one there.
 
 ### Measured on an X3, 2026-11-27
 
@@ -823,9 +877,43 @@ rewrite the card rewrites the prefix along with it. Only the manifest is
 authenticated. Saying "integrity-checked" about an asset here means "we would
 notice a bad sector", not "we would notice an attacker".
 
-No hash check on a **page-image window**: a window is a fraction of the payload, so
-there is nothing to check it against. A wrong key cannot get that far anyway -- the
-manifest that named the asset would not have authenticated.
+### A page is checked whole before it is drawn (T-2103)
+
+A **page-image window** is a fraction of the payload, so there is nothing to
+check one window against. This section used to stop there and add that a wrong
+key could not reach a page because the manifest naming it would not have
+authenticated. **That is true of the manifest and false of the file behind
+it**, and an X3 drew a wallet of noise on exactly that reasoning (previous
+section).
+
+So both page readers check the **whole payload once, on open**, before any
+window reaches the panel: `verifyPagePayload()` (`WalletStore.cpp`) reads it in
+4 KB chunks (512 B if the heap is fragmented), decrypts each with the key
+borrowed per chunk, hashes the plaintext and compares the header's prefix. A
+mismatch is `Error::AssetDecrypt`, "This page did not decrypt". The loop is
+`checkPayloadAgainstHeader()` in `WalletPayloadVerify.h`, a template over the
+file type so the host suite drives the same code against OpenSSL
+(`WalletCardRule.*` in `test/wallet/WalletIngestTest.cpp`).
+
+What it catches: an `EWA2` this device cannot open -- a card moved from another
+board, an asset written onto the card off the device, damage. What it does not:
+an attacker who can write the card and knows the plaintext could rewrite the
+prefix too. It is still not a MAC.
+
+What it costs is logged on every open as `WALLETVERIFY bytes=... us=...`.
+**Measured 2026-12-02 on an X4 Pro** (ESP32-S3, `env:x4pro` plus
+`ENABLE_WALLET_TEST_CMDS`, commit `bf2a92c5`, 4 KB chunk): 48,000 B in
+136-137 ms on 52 FIT opens, 192,000 B in 546 ms at DETAIL -- about 352 kB/s,
+linear in the size. Every one of the board's 51 documents opened `ok`, none
+`MISMATCH`. So a FIT open goes from about 1.67 s to 1.80 s and a DETAIL open
+pays about half a second more. A 585,718 B 1:1 page would pay about 1.7 s by
+that rate -- **arithmetic, not measured**: no board on the desk held a 1:1
+page that is not the maintainer's. Not measured on a C3 either: the X3's card
+holds only refused `EWA1` pages. The check runs on every open of a level,
+including a return to one already checked; remembering verified ids for the
+session is the obvious next step if the 1:1 number turns out to matter.
+**Not run on hardware: the grey readers' call.** Same template, same glue,
+but no board available for testing holds a sealed grey page.
 
 ## Manifest: the tag verifies before anything is parsed
 
