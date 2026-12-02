@@ -165,28 +165,6 @@
     "why": "a lock mid-check reads as a verdict"
   },
   {
-    "id": "gate-no-tilde-root",
-    "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "componentEqualFold(comp[0], compLen[0], \"explorink\") || componentHasTilde(comp[0], compLen[0]);",
-    "new": "componentEqualFold(comp[0], compLen[0], \"explorink\");",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletCardRule*:WalletWebGate*",
-    "why": "EXPLOR~1 walks past"
-  },
-  {
-    "id": "gate-no-tilde-wallet",
-    "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "return componentEqualFold(comp[1], compLen[1], \"wallet\") || componentHasTilde(comp[1], compLen[1]);",
-    "new": "return componentEqualFold(comp[1], compLen[1], \"wallet\");",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletCardRule*:WalletWebGate*",
-    "why": "WALLET~1 walks past"
-  },
-  {
     "id": "gate-no-trim",
     "file": "src/activities/wallet/WalletWebGate.h",
     "old": "  while (len > 0 && (start[len - 1] == '.' || start[len - 1] == ' ')) --len;\n",
@@ -220,17 +198,6 @@
     "why": ".. walks the tree"
   },
   {
-    "id": "gate-parent-writable",
-    "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "  // `/explorink` itself: the wallet's parent.\n  if (count == 1) return true;",
-    "new": "  // `/explorink` itself: the wallet's parent.\n  if (count == 1) return false;",
-    "targets": [
-      "WalletTest"
-    ],
-    "filter": "WalletCardRule*:WalletWebGate*",
-    "why": "MOVE /explorink takes the wallet with it"
-  },
-  {
     "id": "gate-root-writable",
     "file": "src/activities/wallet/WalletWebGate.h",
     "old": "  if (count == 0) return true;",
@@ -255,12 +222,122 @@
   {
     "id": "gate-too-wide",
     "file": "src/activities/wallet/WalletWebGate.h",
-    "old": "  if (!rootMayBeExplorink) return false;",
-    "new": "  if (!rootMayBeExplorink) return true;",
+    "old": "  if (!rootMayBeCardRoot) return false;",
+    "new": "  if (!rootMayBeCardRoot) return true;",
     "targets": [
       "WalletTest"
     ],
     "filter": "WalletCardRule*:WalletWebGate*",
     "why": "refuses every map upload"
+  },
+  {
+    "id": "gate-no-alias-root",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "componentMayBe(comp[0], compLen[0], \"explorink\")",
+    "new": "componentEqualFold(comp[0], compLen[0], \"explorink\")",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "EXPLOR~1 walks past"
+  },
+  {
+    "id": "gate-no-alias-wallet",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "return componentMayBe(comp[1], compLen[1], \"wallet\");",
+    "new": "return componentEqualFold(comp[1], compLen[1], \"wallet\");",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "WALLE~1 walks past"
+  },
+  {
+    "id": "gate-any-tilde-is-alias",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (tilde == nullptr || tilde == part) return false;",
+    "new": "  if (tilde == nullptr) return false;\n  return true;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "every root ~ file refused again"
+  },
+  {
+    "id": "gate-no-hash-form",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (head > 2 &&",
+    "new": "  if (false &&",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "EX1A2B~1 walks past"
+  },
+  {
+    "id": "gate-no-trailink",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": " || componentMayBe(comp[0], compLen[0], \"trailink\");",
+    "new": ";",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "a wallet under /trailink migrates in at boot"
+  },
+  {
+    "id": "gate-no-nul",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (std::memchr(path, '\\0', len) != nullptr) return true;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "gate and Storage read different strings"
+  },
+  {
+    "id": "gate-parent-writable",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (count == 1) return ancestor == WebAncestor::Refuse;",
+    "new": "  if (count == 1) return false;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "MOVE /explorink takes the wallet with it"
+  },
+  {
+    "id": "gate-parent-never-creatable",
+    "file": "src/activities/wallet/WalletWebGate.h",
+    "old": "  if (count == 1) return ancestor == WebAncestor::Refuse;",
+    "new": "  if (count == 1) return true;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "a fresh card cannot grow /explorink"
+  },
+  {
+    "id": "verify-never-yields",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "    if (yield != nullptr) yield(yieldCtx);\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "a 1:1 grey page trips the watchdog"
+  },
+  {
+    "id": "verify-oom-is-framebuffer",
+    "file": "src/activities/wallet/WalletPayloadVerify.h",
+    "old": "  if (scratch == nullptr || scratchLen == 0) return Error::NoMemory;",
+    "new": "  if (scratch == nullptr || scratchLen == 0) return Error::NoFrameBuffer;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletCardRule*:WalletWebGate*",
+    "why": "blames the framebuffer"
   }
 ]

@@ -122,7 +122,9 @@ bool readPlaneWindow(HalFile& file, bool encrypted, const uint8_t iv[kAssetIvLen
 // panel. Whole-screen tiles and codes already had the equivalent check in
 // readWholeScreen().
 //
-// Leaves the file position undefined; every window read seeks.
+// Leaves the file position undefined; every window read seeks. Hands the CPU
+// back every ~100 ms, so a multi-second grey page cannot trip the task watchdog.
+// Error::NoMemory when not even 512 bytes of scratch are free.
 bool verifyPagePayload(HalFile& file, const AssetHeader& header, bool encrypted, const uint8_t iv[kAssetIvLen],
                        Error& error);
 

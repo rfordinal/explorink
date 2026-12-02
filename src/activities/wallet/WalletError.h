@@ -36,6 +36,10 @@ enum class Error : uint8_t {
   // BadAsset because the remedy is different and the rider can act on it: the
   // file is not damaged, it has to be sent again over Bluetooth (T-2103).
   AssetNotSealed,
+  // No heap for the whole-page check, not even its 512-byte floor. Its own
+  // error so the panel says what happened -- it used to borrow NoFrameBuffer
+  // and blame a framebuffer nobody had lent out (review, 2026-12-02).
+  NoMemory,
 };
 
 // The manifest file itself is at fault -- absent, failed its tag or name, does

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <string_view>
 
 // May a Wi-Fi write touch this path? The wallet's half of that question.
 //
@@ -42,17 +43,25 @@
 //   - `.` and `..`, which are real directory entries on FAT: a `..` the web
 //     layer did not resolve walks the tree.
 //   - **the 8.3 alias.** `explorink` is nine characters, so it also answers to a
-//     `~` short name -- `EXPLOR~1`, or whatever number the card's history gave
-//     it. `wallet` fits 8.3 and gets no `~` alias, but a `~` in that position
-//     is refused too: it costs nothing legitimate and is one less thing to be
-//     right about.
-//
-// So the rule is deliberately wider than the wallet: a `~` in either of the
-// first two components, under anything that could be `/explorink`, is refused.
-// Nothing this device writes or reads uses such a name.
+//     `~` short name: `EXPLOR~1` as SdFat and Windows make it, `EXPLO~10` after
+//     enough collisions, or Windows' hash form `EX1A2B~1`. A first component
+//     with a `~` is treated as `explorink` when the part before the `~` is a
+//     prefix of `EXPLORINK` or is `EX` plus hex digits -- not for any `~`:
+//     the first version refused every root file with a `~` in its name, and a
+//     card written on Windows has plenty (review, 2026-12-02). `wallet` fits
+//     8.3 and gets no `~` alias, but `WALLE~1`-shaped names are refused too:
+//     cheap, and one less thing to be right about.
+//   - **an embedded NUL.** The gate reads `length()` bytes, Storage reads up to
+//     the first NUL, so `wallet%00` would be two strings. Refused outright.
+//   - **the legacy root `/trailink`.** CardRootMigration renames it to
+//     `/explorink` at boot when `/explorink` is absent, so a wallet written
+//     under it today is a wallet under `/explorink` after a reboot.
 //
 // It also refuses the wallet's **ancestors** -- `/` and `/explorink` -- because
 // a MOVE, DELETE or rename of a parent acts on the wallet without naming it.
+// **Except for creating one** (`WebAncestor::MayCreate`): `/mkdir` or `MKCOL`
+// of a missing `/explorink` harms nothing, and refusing it left a fresh card
+// with no way to grow the tree over Wi-Fi.
 //
 // Pure, no Storage, no Arduino: host-tested in test/wallet (WalletWebGate*).
 
@@ -70,9 +79,8 @@ inline size_t fatTrimmedComponent(const char*& start, size_t len) {
   return len;
 }
 
-inline bool componentEqualFold(const char* part, size_t len, const char* name) {
-  const size_t nameLen = std::strlen(name);
-  if (len != nameLen) return false;
+inline bool componentEqualFold(const char* part, size_t len, std::string_view name) {
+  if (len != name.size()) return false;
   for (size_t i = 0; i < len; ++i) {
     char a = part[i];
     char b = name[i];
@@ -83,14 +91,48 @@ inline bool componentEqualFold(const char* part, size_t len, const char* name) {
   return true;
 }
 
-inline bool componentHasTilde(const char* part, size_t len) { return std::memchr(part, '~', len) != nullptr; }
+// Could this component be FAT's short alias of `longName`? The part before the
+// `~` is a prefix of the long name (EXPLOR~1, EXPLO~10) or, Windows' collision
+// form, its first two letters plus hex digits (EX1A2B~1). The part after the
+// `~` is digits. A short name is at most eight characters with no extension,
+// since none of the protected names has a dot.
+inline bool componentMayAlias(const char* part, size_t len, const char* longName) {
+  if (len > 8) return false;
+  const char* tilde = static_cast<const char*>(std::memchr(part, '~', len));
+  if (tilde == nullptr || tilde == part) return false;
+  const size_t head = static_cast<size_t>(tilde - part);
+  for (const char* d = tilde + 1; d < part + len; ++d) {
+    if (*d < '0' || *d > '9') return false;
+  }
+  if (tilde + 1 == part + len) return false;
+  const size_t nameLen = std::strlen(longName);
+  if (head <= nameLen && componentEqualFold(part, head, std::string_view(longName, head))) return true;
+  if (head > 2 && componentEqualFold(part, 2, std::string_view(longName, 2))) {
+    for (size_t i = 2; i < head; ++i) {
+      const char c = part[i];
+      const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+      if (!hex) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+// The name itself, or a short alias FAT may hand out for it.
+inline bool componentMayBe(const char* part, size_t len, const char* longName) {
+  return componentEqualFold(part, len, longName) || componentMayAlias(part, len, longName);
+}
+
+// Whether a verb that only CREATES the named directory may name an ancestor.
+enum class WebAncestor : uint8_t { Refuse, MayCreate };
 
 // True when a Wi-Fi write to `path` must be refused: it is the wallet
 // directory, anything under it, an ancestor of it, or a spelling this function
 // cannot prove is none of those. An absolute path, as the web server hands it
 // to Storage; a missing leading '/' is read the same way.
-inline bool webPathReachesWallet(const char* path, size_t len) {
+inline bool webPathReachesWallet(const char* path, size_t len, const WebAncestor ancestor = WebAncestor::Refuse) {
   if (path == nullptr) return true;
+  if (std::memchr(path, '\0', len) != nullptr) return true;
   // Up to the first two components are all the rule needs.
   const char* comp[2] = {nullptr, nullptr};
   size_t compLen[2] = {0, 0};
@@ -120,16 +162,17 @@ inline bool webPathReachesWallet(const char* path, size_t len) {
 
   // `/` itself: the ancestor of everything.
   if (count == 0) return true;
-  const bool rootMayBeExplorink =
-      componentEqualFold(comp[0], compLen[0], "explorink") || componentHasTilde(comp[0], compLen[0]);
-  if (!rootMayBeExplorink) return false;
-  // `/explorink` itself: the wallet's parent.
-  if (count == 1) return true;
-  return componentEqualFold(comp[1], compLen[1], "wallet") || componentHasTilde(comp[1], compLen[1]);
+  const bool rootMayBeCardRoot =
+      componentMayBe(comp[0], compLen[0], "explorink") || componentMayBe(comp[0], compLen[0], "trailink");
+  if (!rootMayBeCardRoot) return false;
+  // `/explorink` itself: the wallet's parent. Creating it is harmless; moving,
+  // renaming or deleting it takes the wallet along.
+  if (count == 1) return ancestor == WebAncestor::Refuse;
+  return componentMayBe(comp[1], compLen[1], "wallet");
 }
 
-inline bool webPathReachesWallet(const char* path) {
-  return path == nullptr || webPathReachesWallet(path, std::strlen(path));
+inline bool webPathReachesWallet(const char* path, const WebAncestor ancestor = WebAncestor::Refuse) {
+  return path == nullptr || webPathReachesWallet(path, std::strlen(path), ancestor);
 }
 
 }  // namespace wallet

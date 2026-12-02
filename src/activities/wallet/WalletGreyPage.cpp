@@ -128,7 +128,7 @@ GreyOutcome GreyPageReader::open(const PageImageSpec& page, const GfxRenderer& r
           return GreyOutcome::Locked;
         case Error::ShortRead:
           return GreyOutcome::ShortRead;
-        case Error::NoFrameBuffer:
+        case Error::NoMemory:
           // No heap for the check: a capability answer, so the viewer falls back
           // to the 1bpp page, which runs the same check on its own file.
           return GreyOutcome::NoScratch;

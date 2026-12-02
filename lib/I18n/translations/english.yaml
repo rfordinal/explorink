@@ -756,7 +756,8 @@ STR_WALLET_PART_MISSING: "Part of the wallet list is missing. Sync again"
 STR_WALLET_LIST_FULL: "List too big for this device"
 STR_WALLET_LIST_REFUSED: "List not updated: %s"
 STR_WALLET_ASSET_DECRYPT: "This page did not decrypt"
-STR_WALLET_ASSET_NOT_SEALED: "Page not sealed here. Send it again"
+STR_WALLET_ASSET_NOT_SEALED: "Not sealed here. Send it again"
+STR_WALLET_NO_MEMORY: "Not enough memory. Try again"
 # Shown instead of the count when the list came from manifest.bak, i.e. a sync
 # was cut between the two renames that swap a new list in. Under forty
 # characters, same ceiling as every other status line on this screen.

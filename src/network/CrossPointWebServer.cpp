@@ -71,8 +71,9 @@ constexpr const char* kWalletRefusal = "wallet files are written over Bluetooth 
 // handler below asks this for every path it is about to act on -- the source
 // and the target of a rename or a move both, since moving a file out of the
 // wallet is a write to the wallet too.
-bool refuseWalletWrite(const char* verb, const String& path) {
-  if (!wallet::webPathReachesWallet(path.c_str(), path.length())) return false;
+bool refuseWalletWrite(const char* verb, const String& path,
+                       const wallet::WebAncestor ancestor = wallet::WebAncestor::Refuse) {
+  if (!wallet::webPathReachesWallet(path.c_str(), path.length(), ancestor)) return false;
   LOG_ERR("WEB", "%s %s refused: the wallet is not written over Wi-Fi (T-2103)", verb, path.c_str());
   return true;
 }
@@ -886,7 +887,7 @@ void CrossPointWebServer::handleCreateFolder() const {
   folderPath += folderName;
 
   LOG_DBG("WEB", "Creating folder: %s", folderPath.c_str());
-  if (refuseWalletWrite("mkdir", folderPath)) {
+  if (refuseWalletWrite("mkdir", folderPath, wallet::WebAncestor::MayCreate)) {
     server->send(403, "text/plain", kWalletRefusal);
     return;
   }

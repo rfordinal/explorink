@@ -17,8 +17,9 @@ constexpr const char* kWalletRefusal = "wallet files are written over Bluetooth 
 // acts on, beside isProtectedPath() rather than inside it: that one also hides
 // names from PROPFIND and GET, and reading the sealed files is not what this
 // closes.
-bool davWalletWrite(const char* verb, const String& path) {
-  if (!wallet::webPathReachesWallet(path.c_str(), path.length())) return false;
+bool davWalletWrite(const char* verb, const String& path,
+                    const wallet::WebAncestor ancestor = wallet::WebAncestor::Refuse) {
+  if (!wallet::webPathReachesWallet(path.c_str(), path.length(), ancestor)) return false;
   LOG_ERR("DAV", "%s %s refused: the wallet is not written over Wi-Fi (T-2103)", verb, path.c_str());
   return true;
 }
@@ -65,6 +66,11 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
     _putPath = getRequestPath(server);
     if (isProtectedPath(_putPath) || davWalletWrite("PUT", _putPath)) {
       _putOk = false;
+      // Forgotten, not just refused: the RAW_ABORTED branch removes
+      // `_putPath + ".davtmp"`, and a refused path must not get even that
+      // write (review, 2026-12-02). handlePut() re-derives the path from the
+      // URI and refuses it again, so nothing downstream needs this one.
+      _putPath = "";
       return;
     }
 
@@ -124,8 +130,12 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
 
   } else if (raw.status == RAW_ABORTED) {
     if (_putFile) _putFile.close();
-    String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
+    // Empty when RAW_START refused the path: there is no temp file to clean,
+    // and "" + ".davtmp" would name one at the card root.
+    if (!_putPath.isEmpty()) {
+      String tempPath = _putPath + ".davtmp";
+      Storage.remove(tempPath.c_str());
+    }
     _putOk = false;
   }
 }
@@ -508,7 +518,7 @@ void WebDAVHandler::handleMkcol(WebServer& s) {
     s.send(403, "text/plain", "Forbidden");
     return;
   }
-  if (davWalletWrite("MKCOL", path)) {
+  if (davWalletWrite("MKCOL", path, wallet::WebAncestor::MayCreate)) {
     s.send(403, "text/plain", kWalletRefusal);
     return;
   }

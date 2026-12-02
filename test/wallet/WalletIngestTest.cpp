@@ -1218,7 +1218,7 @@ TEST(WalletCardRule, AnEwa2TheDeviceCannotOpenSaysSoInsteadOfDrawing) {
   // No scratch at all is the device's out-of-memory answer, not a verdict.
   EXPECT_EQ(
       wallet::checkPayloadAgainstHeader(file, header, true, iv, nullptr, 0, hostDecrypt, const_cast<uint8_t*>(kKey)),
-      wallet::Error::NoFrameBuffer);
+      wallet::Error::NoMemory);
 }
 
 TEST(WalletWebGate, NoWalletPathIsWritableOverWifi) {
@@ -1268,4 +1268,73 @@ TEST(WalletWebGate, EverythingElseStaysWritable) {
                            "/explorin/wallet/index.enc", "/notes.txt", "/explorink/tiles/~tmp"}) {
     EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
   }
+}
+
+namespace {
+void countYields(void* ctx) { ++*static_cast<int*>(ctx); }
+}  // namespace
+
+TEST(WalletCardRule, TheCheckHandsTheCpuBackBetweenChunks) {
+  // A 1:1 grey page runs for seconds; without a call between chunks the loop
+  // task starves the idle task the 5 s watchdog watches (review, 2026-12-02).
+  const std::vector<uint8_t> image = buildX3PageImage();
+  const SealRun run = seal(image, 244, crc32Of(image), wallet::kPanelX3);
+  ASSERT_EQ(run.status, wallet::IngestStatus::Complete);
+  wallet::AssetHeader header;
+  ASSERT_TRUE(wallet::parseAssetHeader(run.sealed.data(), run.sealed.size(), header));
+  uint8_t iv[wallet::kAssetIvLen];
+  ASSERT_TRUE(wallet::buildAssetIvForAsset(header, "b02fd1071ca5887f", iv));
+  SeekableMemFile file{run.sealed};
+  std::vector<uint8_t> scratch(4096);
+  int yields = 0;
+  EXPECT_EQ(wallet::checkPayloadAgainstHeader(file, header, true, iv, scratch.data(), scratch.size(), hostDecrypt,
+                                              const_cast<uint8_t*>(kKey), countYields, &yields),
+            wallet::Error::None);
+  EXPECT_EQ(yields, static_cast<int>((header.rawLen + 4095) / 4096));
+}
+
+TEST(WalletWebGate, OnlyTheAliasesOfTheCardRootCountAsIt) {
+  // `explorink` is nine characters, so FAT gives it a short alias: EXPLOR~1,
+  // EXPLO~10 after collisions, or Windows' hash form EX1A2B~1. Those are the
+  // card root. Any other name with a `~` is somebody's file -- a card written on
+  // Windows has plenty -- and stays writable.
+  for (const char* path : {"/EXPLOR~1/wallet/index.enc", "/explo~12/wallet", "/EX1A2B~1/wallet/index.bak",
+                           "/ex9f~3/WALLET", "/EXPLOR~1", "/explorink/WALLE~1/x"}) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+  for (const char* path : {"/Book~1.epub", "/My~Docs/x~y.epub", "/notes~1.txt", "/EXPLOR~1.TXT", "/EXPLORE~X/wallet",
+                           "/MAPS~1/wallet/index.enc", "/EXPLOR~/wallet", "/~1/wallet", "/explorink/tiles~1/a"}) {
+    EXPECT_FALSE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+}
+
+TEST(WalletWebGate, TheLegacyRootIsTheCardRootAfterTheNextBoot) {
+  // CardRootMigration renames /trailink to /explorink when the latter is absent,
+  // so a wallet planted under the old name is a wallet after a reboot.
+  for (const char* path : {"/trailink/wallet/index.enc", "/TRAILINK/Wallet/b0/0123456789abcdef.dat", "/trailink"}) {
+    EXPECT_TRUE(wallet::webPathReachesWallet(path)) << "'" << path << "'";
+  }
+  EXPECT_FALSE(wallet::webPathReachesWallet("/trailink/tiles/a.tib"));
+}
+
+TEST(WalletWebGate, AnEmbeddedNulIsRefused) {
+  // The gate reads length() bytes and Storage reads to the first NUL, so the two
+  // would answer about different strings.
+  const char path[] = "/explorink/wallet\0x";
+  EXPECT_TRUE(wallet::webPathReachesWallet(path, sizeof(path) - 1));
+  const char benign[] = "/books/a\0b";
+  EXPECT_TRUE(wallet::webPathReachesWallet(benign, sizeof(benign) - 1));
+}
+
+TEST(WalletWebGate, CreatingAMissingCardRootIsAllowed) {
+  // mkdir / MKCOL of /explorink on a fresh card harms nothing. Moving, renaming
+  // or deleting it would take the wallet along, so only creation is let through,
+  // and never for the wallet itself or the card root `/`.
+  using wallet::WebAncestor;
+  EXPECT_FALSE(wallet::webPathReachesWallet("/explorink", WebAncestor::MayCreate));
+  EXPECT_FALSE(wallet::webPathReachesWallet("/EXPLOR~1", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorink", WebAncestor::Refuse));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/explorink/wallet/l", WebAncestor::MayCreate));
+  EXPECT_TRUE(wallet::webPathReachesWallet("/", WebAncestor::MayCreate));
 }

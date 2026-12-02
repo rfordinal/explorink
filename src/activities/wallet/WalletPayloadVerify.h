@@ -30,17 +30,26 @@ namespace wallet {
 using PayloadDecryptFn = Error (*)(void* ctx, const uint8_t iv[kAssetIvLen], uint32_t offset, uint8_t* data,
                                    size_t len);
 
+// Called after every chunk, so the caller can hand the CPU back. A 1:1 grey page
+// is up to three 585 KB planes, several seconds of card, AES and SHA at the
+// 352 kB/s an X4 Pro measured -- longer than the 5 s task watchdog, and on a C3
+// the loop task shares its only core with the idle task the watchdog watches
+// (review, 2026-12-02). Null for the host.
+using PayloadYieldFn = void (*)(void* ctx);
+
 // `File` needs seekSet(uint32_t) -> bool and read(void*, size_t) -> int, which
 // is HalFile's shape. The scratch is the caller's, so the device decides how
 // much heap this costs; it is wiped before return because it held plaintext.
 //
 // Returns Error::None when the hash matches, AssetDecrypt when it does not,
-// ShortRead when the file ends before `rawLen`, or whatever `decrypt` said.
+// ShortRead when the file ends before `rawLen`, NoMemory with no scratch, or
+// whatever `decrypt` said.
 template <typename File>
 Error checkPayloadAgainstHeader(File& file, const AssetHeader& header, const bool encrypted,
                                 const uint8_t iv[kAssetIvLen], uint8_t* scratch, const size_t scratchLen,
-                                const PayloadDecryptFn decrypt, void* const decryptCtx) {
-  if (scratch == nullptr || scratchLen == 0) return Error::NoFrameBuffer;
+                                const PayloadDecryptFn decrypt, void* const decryptCtx,
+                                const PayloadYieldFn yield = nullptr, void* const yieldCtx = nullptr) {
+  if (scratch == nullptr || scratchLen == 0) return Error::NoMemory;
   if (encrypted && decrypt == nullptr) return Error::AssetDecrypt;
   if (!file.seekSet(static_cast<uint32_t>(header.payloadOffset()))) return Error::ShortRead;
   Sha256 sha;
@@ -57,6 +66,7 @@ Error checkPayloadAgainstHeader(File& file, const AssetHeader& header, const boo
     }
     sha.update(scratch, want);
     done += static_cast<uint32_t>(want);
+    if (yield != nullptr) yield(yieldCtx);
   }
   secureWipe(scratch, scratchLen);
   if (result != Error::None) return result;

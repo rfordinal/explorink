@@ -295,8 +295,11 @@ const char* errorText(const Error error) {
       return tr(STR_WALLET_ASSET_DECRYPT);
     case Error::AssetNotSealed:
       // Under forty characters, the limit the list status line paid five
-      // screenshots for (WalletActivity.cpp, the broken-files line).
+      // screenshots for (WalletActivity.cpp, the broken-files line). No
+      // "page" in it: the code screen shows the same line for a code.
       return tr(STR_WALLET_ASSET_NOT_SEALED);
+    case Error::NoMemory:
+      return tr(STR_WALLET_NO_MEMORY);
     case Error::NoCodes:
       return tr(STR_WALLET_CODE_NONE);
     case Error::CodeNotACode:
@@ -636,6 +639,22 @@ Error decryptChunkWithSessionKey(void* /*ctx*/, const uint8_t iv[kAssetIvLen], c
   return ctrDecryptInPlace(key.bytes(), iv, offset, data, len) ? Error::None : Error::AssetDecrypt;
 }
 
+// Hands the CPU back every ~100 ms of checking (WalletPayloadVerify.h,
+// PayloadYieldFn, has why). Time-based rather than per chunk: a tick per 4 KB
+// would add a measurable fraction to every open, and 100 ms is far inside the
+// 5 s watchdog.
+struct VerifyYield {
+  uint32_t lastMs = 0;
+};
+
+void yieldDuringVerify(void* ctx) {
+  auto* y = static_cast<VerifyYield*>(ctx);
+  const uint32_t now = millis();
+  if (now - y->lastMs < 100) return;
+  y->lastMs = now;
+  vTaskDelay(1);
+}
+
 }  // namespace
 
 bool verifyPagePayload(HalFile& file, const AssetHeader& header, const bool encrypted, const uint8_t iv[kAssetIvLen],
@@ -652,10 +671,12 @@ bool verifyPagePayload(HalFile& file, const AssetHeader& header, const bool encr
   }
   if (!buf) {
     LOG_ERR(kLogTag, "OOM: no %u bytes to verify a page image", static_cast<unsigned>(chunk));
-    error = Error::NoFrameBuffer;
+    error = Error::NoMemory;
     return false;
   }
-  error = checkPayloadAgainstHeader(file, header, encrypted, iv, buf.get(), chunk, decryptChunkWithSessionKey, nullptr);
+  VerifyYield yield{millis()};
+  error = checkPayloadAgainstHeader(file, header, encrypted, iv, buf.get(), chunk, decryptChunkWithSessionKey, nullptr,
+                                    yieldDuringVerify, &yield);
   // One line per open, so what this check costs is a number in every capture and
   // not an estimate (docs/wallet-crypto.md, "A page is checked whole before it is
   // drawn").
@@ -739,12 +760,15 @@ bool PageReader::open(const PageImageSpec& page, const GfxRenderer& renderer, Er
   if (encrypted_ && !buildAssetIvForAsset(header_, page.assetId, iv_)) {
     LOG_ERR(kLogTag, "page image %s has no usable IV", page.assetId);
     file_.close();
+    secureWipe(iv_, sizeof(iv_));
+    encrypted_ = false;
     error = Error::BadAsset;
     return false;
   }
   if (!verifyPagePayload(file_, header_, encrypted_, iv_, error)) {
     file_.close();
     secureWipe(iv_, sizeof(iv_));
+    encrypted_ = false;
     return false;
   }
   spec_ = page;
