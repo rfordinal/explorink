@@ -595,6 +595,17 @@ at stake. X4 Pro (`x4pro_bench`): all 51 documents are `EWA2`, all opened and
 drew. **Not seen: the refusal line on a 480 px panel** -- no S3 card held an
 `EWA1`, and the gate this pass added is the only remote way to put one there.
 
+**Re-run after five review rounds, 2026-12-02, commit `92260579`.** X3: the
+refusal now reads "Not sealed here. Send it again"; heap with the list up
+44,356 B, the same as the first pass. Refused over Wi-Fi: upload and WebDAV
+`PUT` under SdFat's collision alias `/EXP~1A2B/wallet`, upload under
+`/EXPLORIN/wallet`, `/mkdir /trailink/t2103x`, `MKCOL /trailink`, an upload
+path ending in `%00`, the WebSocket `START` under `/EXP~1A2B/wallet`; `/trailink`
+did not appear on the card. A root file named `/t2103~1.txt` was uploaded and
+deleted -- the narrowed alias rule leaves it writable. X4 Pro: all 51
+documents opened, 51 `WALLETVERIFY ... ok`, 138-140 ms per 48 KB page against
+136-137 ms before the yield was added.
+
 ### Measured on an X3, 2026-11-27
 
 `env:default`, commit `fedfd7fb`, wallet provisioned with a known K over
