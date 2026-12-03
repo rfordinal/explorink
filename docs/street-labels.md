@@ -148,3 +148,13 @@ Every choice above was made on the host preview at 1:1. **Nothing has run on a
 panel.** Whether a 23 px name with a 2 px halo over a dense residential grid
 reads in the hand is the question the hardware pass exists to answer, and it is
 the one question the preview cannot.
+
+**A named pedestrian bridge loses to every road class.** Prague, Karlův most,
+tourist rung 0, 2026-12-03: the tile carries it (layer 8, class 10 pedestrian,
+run 255 m, tile 13/4423/2775), and the host preview of the same four tiles
+reported "2 drawn, 8 held" -- the cap of 3 is spent on classes 3 to 8 before
+class 10 is reached, so the city's best-known bridge goes unnamed while the
+embankment beside it is named. Measured on the host preview at 480x800, not on
+the 540x960 panel; that the bridge is the one held back is read off the order
+in `offerRoadLabel()`, not printed. Decision open: T-2128 in the parent repo's
+`docs/TODO.md`.
