@@ -15,6 +15,20 @@ Status: **flashed and looked at on the panel 2026-08-12 -- layout, boxed value
 and the fast close all read correctly.** Numbers (backdrop size, refresh time)
 are still unmeasured; those are called out per section.
 
+## A row's index is taken right before its own push
+
+Each row's index is `options.size()` read on the line just before that row's
+`options.push_back()`. The pick callback matches the index only, so an index
+read early equals the next row's index and the pick lands in the wrong branch.
+
+Paid once. `debugInfoIdx` was read above the `ENABLE_LORA_MESH` block, so on
+`env:t5s3pro` it equalled `loraIdx`: the LoRa row worked, and "Debug info"
+matched no branch and did nothing. The overlay could not be switched off from
+the map menu on a T5 S3 Pro (found 2026-12-03, since `22a9722c`). Settings ->
+Map -> Debug info writes the same field and kept working. The bug existed only
+in builds with that flag, so a fix to a conditional row is tested on a board
+whose env sets the flag.
+
 ## Rows: label left, value boxed on the right
 
 Rows used to be one string, `"Mode: Ride"`, centred. They are two columns now:

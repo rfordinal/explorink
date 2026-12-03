@@ -4823,7 +4823,6 @@ void MapActivity::openMapMenu() {
   const int reloadIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_REFRESH));
   values.emplace_back();
-  const int debugInfoIdx = static_cast<int>(options.size());
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
   // The radio, flipped from the ride rather than from a bench screen. It is
   // the same CrossPointSettings field the LoRa node list and the Settings
@@ -4837,6 +4836,12 @@ void MapActivity::openMapMenu() {
   options.push_back(tr(STR_MAP_LORA));
   values.push_back(I18N.get(loraPresenceStatus().meshRunning ? StrId::STR_LORA_RADIO_ON : StrId::STR_LORA_RADIO_OFF));
 #endif
+  // Taken here, right before its own push, and never above a conditional row:
+  // read before the LoRa block, it equalled loraIdx on every build with
+  // ENABLE_LORA_MESH (env:t5s3pro), so the LoRa branch caught the pick and the
+  // real "Debug info" row matched nothing -- the overlay could not be switched
+  // off from this menu (found 2026-12-03 on a T5 S3 Pro).
+  const int debugInfoIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_MAP_DEBUG_INFO));
   values.push_back(I18N.get(SETTINGS.mapDebugInfo ? StrId::STR_STATE_ON : StrId::STR_STATE_OFF));
   optionPopup_.showWithValues(
