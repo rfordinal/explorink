@@ -1,9 +1,9 @@
 # The map's CONFIRM menu: layout, and closing it without a redraw
 
 The map screen's CONFIRM button opens one flat popup, in this order: Look
-around / Follow mode, Zoom in, Zoom out, Whole route, Pins, Group, Mode,
+around / Follow mode, Zoom in, Zoom out, Whole trip, Pins, Group, Mode,
 Rotation, Heading mode, Zoom, Useful places, Reload map, LoRa radio, Debug info
-(`MapActivity::openMapMenu()`). Look around and Whole route are conditional
+(`MapActivity::openMapMenu()`). Look around and Whole trip are conditional
 rows -- they only show once a fix has drawn a frame, or once a route is loaded.
 Zoom in / Zoom out are conditional too: observation mode only, and each hides at
 its end of the ladder (`docs/map-observation-mode.md`, "Zoom while observing").
@@ -37,7 +37,7 @@ whose env sets the flag.
 Rows used to be one string, `"Mode: Ride"`, centred. They are two columns now:
 `OptionPopup::showWithValues()` (`OptionPopup.h:63`) takes `options` and a
 parallel `values`, and `MapActivity::openMapMenu()` fills both. An empty value
-means the row is a plain action (Reload map, Whole route, Look around).
+means the row is a plain action (Reload map, Whole trip, Look around).
 
 `BaseTheme::drawOptionPopup()` (`BaseTheme.cpp:963`) draws it:
 

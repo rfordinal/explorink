@@ -4703,7 +4703,7 @@ void MapActivity::openMapMenu() {
   std::vector<std::string> options;
   std::vector<std::string> values;
   // 14: the ladder is Observe/Follow, two zoom rows, Whole route, Pins, Group,
-  // Nearby, Mode, three toggles, Refresh, LoRa and Debug info. Group and LoRa
+  // Mode, three toggles, Nearby, Refresh, LoRa and Debug info. Group and LoRa
   // are build-flag rows, and env:t5s3pro sets both, so a route loaded in
   // Observe there reaches all fourteen. A reserve that is one short reallocates
   // both vectors on the last push (CLAUDE.md, Resource Protocol 7); counting
