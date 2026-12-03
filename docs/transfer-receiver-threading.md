@@ -12,6 +12,9 @@ is pinned to core 0 against the Arduino task on core 1. Code in this file was
 first written for the C3, and comments that justified unsynchronised state with
 "the ESP32-C3 is single core" were wrong for both S3 boards (T-2104).
 
+Long work in a host callback can reset an S3 board through the core 0 task
+watchdog: `docs/core0-watchdog.md` (T-2127).
+
 ## The gate: `src/activities/map/MapTransferGate.h`
 
 - A frame or a disconnect takes a `FrameGate::Ticket` first. The ticket marks
