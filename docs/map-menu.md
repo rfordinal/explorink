@@ -1,13 +1,16 @@
 # The map's CONFIRM menu: layout, and closing it without a redraw
 
 The map screen's CONFIRM button opens one flat popup, in this order: Look
-around / Follow mode, Zoom in, Zoom out, Whole route, Pins, Mode, Rotation,
-Heading mode, Zoom, Reload map, Debug info (`MapActivity::openMapMenu()`,
-`MapActivity.cpp:2432`). Look around and Whole route are conditional rows --
-they only show once a fix has drawn a frame, or once a route is loaded. Zoom
-in / Zoom out are conditional too: observation mode only, and each hides at its
-end of the ladder (`docs/map-observation-mode.md`, "Zoom while observing"),
-which is what makes the list eleven rows at most. This file covers three things
+around / Follow mode, Zoom in, Zoom out, Whole route, Pins, Group, Mode,
+Rotation, Heading mode, Zoom, Useful places, Reload map, LoRa radio, Debug info
+(`MapActivity::openMapMenu()`). Look around and Whole route are conditional
+rows -- they only show once a fix has drawn a frame, or once a route is loaded.
+Zoom in / Zoom out are conditional too: observation mode only, and each hides at
+its end of the ladder (`docs/map-observation-mode.md`, "Zoom while observing").
+Two rows exist only in some builds: Group with `ENABLE_GROUP_MARKERS`
+(`env:x4pro`, `env:t5s3pro`, `env:simulator`) and LoRa radio with
+`ENABLE_LORA_MESH` (`env:t5s3pro` only). So the list is fourteen rows at most on
+a T5 S3 Pro, thirteen on an X4 Pro, twelve on an X3. This file covers three things
 changed 2026-08-12: how the rows are laid out, how closing the menu got
 cheap, and why the button hint says "Options".
 
@@ -188,10 +191,11 @@ boxed value) instead of being measured and padded. Horizontal padding is
 untouched -- it costs one column, not one per row.
 
 Numbers for the map menu, computed from the Lyra metrics (not measured): row
-height 48 -> 36, dialog height 529 -> ~306 px, width ~289 -> ~233 px. The
-eight rows still exist; six are on screen. The Pins row and observation mode's
-two zoom rows (both 2026-08-17) make it eleven at most, still six on screen --
-the window scrolls, the dialog does not grow.
+height 48 -> 36, dialog height 529 -> ~306 px, width ~289 -> ~233 px. Rows
+added since (the row list at the top of this file has the current maximum) do
+not grow the dialog either: the window scrolls. How many rows are on screen at
+once depends on the board's box ("Two fixed boxes, defined per board"); a
+T5 S3 Pro showed eight on 2026-12-03.
 
 Both caps apply to every popup in the firmware, not just the map's. Nothing
 else builds a list long enough to hit them today, except the font-family
