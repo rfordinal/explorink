@@ -32,6 +32,12 @@ Map -> Debug info writes the same field and kept working. The bug existed only
 in builds with that flag, so a fix to a conditional row is tested on a board
 whose env sets the flag.
 
+The robust shape exists in-tree: `HomeActivity::rows()` keeps its rows in one
+table and `static_assert`s the count (`HomeActivity.cpp`, "kRowCount must
+match the table"), so an index cannot drift from its row. The map menu still
+counts by hand because its rows are runtime-conditional too; a new conditional
+row there takes its index on the line above its own push.
+
 ## Rows: label left, value boxed on the right
 
 Rows used to be one string, `"Mode: Ride"`, centred. They are two columns now:
@@ -195,7 +201,8 @@ height 48 -> 36, dialog height 529 -> ~306 px, width ~289 -> ~233 px. Rows
 added since (the row list at the top of this file has the current maximum) do
 not grow the dialog either: the window scrolls. How many rows are on screen at
 once depends on the board's box ("Two fixed boxes, defined per board"); a
-T5 S3 Pro showed eight on 2026-12-03.
+T5 S3 Pro showed eight and an X4 Pro six on 2026-12-03 (screenshots, map menu
+open).
 
 Both caps apply to every popup in the firmware, not just the map's. Nothing
 else builds a list long enough to hit them today, except the font-family
