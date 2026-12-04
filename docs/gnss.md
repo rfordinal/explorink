@@ -1875,11 +1875,41 @@ expires in the main loop and says `rail linger expired` when it does, and
 `CMD:GNSS LINGER <s>` is deliberately not persisted -- a bench value cannot
 quietly become the product.
 
-**`[open]`: what the window costs.** A tracking L76K is 29 mA by datasheet
-against 20 uA in standby, and nobody has measured either on this board. Five
-minutes of it after every map exit is roughly 2.4 mAh by that datasheet, which
-is arithmetic and not a measurement. The knob exists so the real number can be
-taken without a reflash.
+**What the window costs, measured 2026-12-04.** JT-UM120 inline on VBUS,
+charging disabled with `CMD:CHARGE OFF` so the cell is out of the path, both
+legs on the Home screen with nothing else changing -- the rail is the only
+difference, so "equal work on both sides" holds by construction rather than by
+assertion.
+
+| legs | rail held | rail down | difference |
+|---|---|---|---|
+| module tracking **1** satellite | 97.44 mA | 91.53 mA | **5.91 mA** |
+| module tracking **8** satellites | 98.50 mA | 91.29 mA | **7.21 mA** |
+
+**So a 300 s window costs about 0.5 to 0.6 mAh at VBUS**, or roughly 7 mA at
+the cell at the 91.5 % converter efficiency measured on this board. Against the
+3,000 mAh design capacity that is two hundredths of a percent per map exit.
+
+**For scale, from the same meter on the same board** (`power-bench.md`, What
+has been priced, 2026-09-12): BLE advertising costs **+11.7 mA** and the
+frontlight at 40 % costs **+29.7 mA**. Holding the GNSS rail is about half of
+advertising.
+
+**Two things this measurement is honest about.**
+
+- **The draw scales with satellite count, and that is a measurement**: 1.30 mA
+  more for seven more tracked satellites, about 0.19 mA each. The two rail-down
+  baselines landed 0.24 mA apart, so the signal is some five times the
+  baseline's stability.
+- **It does not explain the datasheet.** Table 2 gives acquisition and tracking
+  both at 29 mA. Extrapolating 0.19 mA per satellite to a full sky reaches
+  about 9.5 mA, still far below that even before the converter is accounted
+  for. **`[open]`** -- and the first thing to rule out is whether the PCA9535
+  pin powers the whole module or only part of it, which is a schematic question
+  for LilyGo and belongs with T-2135.
+
+`CMD:GNSS LINGER <s>` stays a bench knob so a different window can be priced
+without a reflash.
 
 **Also found, and it matters for testing**: the module survived a firmware
 reflash. The PCA9535 holds its output across an ESP32 reset, so the rail stays
