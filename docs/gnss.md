@@ -1668,6 +1668,71 @@ under open sky with no glass, reading `bestsnr`, `NAV-STATUS` and the time from
 rail-up to `q=1` -- not from `ttff`. The open-sky row of the table above is
 still empty, and it is the row the product actually lives in.
 
+#### The module holds no almanac and no ephemeris, and that is the cause
+
+**Read 2026-12-04, about forty minutes after the ride above, with the board on a
+desk.** `NAV-STATUS` enabled the documented way -- `CFG-MSG` with payload
+`01 00 01 00`, which came back `ACK-ACK` -- and 25 frames decoded:
+
+```
+GPS      ephemeris NONE   almanac NONE
+GLONASS  ephemeris NONE   almanac NONE
+BDS      ephemeris NONE   almanac NONE
+gpsUtcionFlag 0x20        UTC expired, ionospheric missing
+```
+
+**Empty. Every constellation, both halves.**
+
+**It had them hours earlier and lost them.** The same board produced 554 fixes
+that afternoon with six to eight satellites *used*, and a position solution
+cannot be computed without ephemeris. Between then and this read sit map exits,
+which stop the receiver (see the correction below), and one reboot. This file
+already measured that ephemeris survives a rail drop of 180 s and not 300 s.
+
+**The almanac is the expensive half, and this is why the waits are hours rather
+than minutes.** An ephemeris is one satellite's precise orbit and is worth hours;
+an almanac is the coarse map of the whole constellation, is worth weeks, and is
+what lets a receiver search *for named satellites* instead of blind. Collecting
+one off the air is conventionally quoted at about 12.5 minutes of continuous
+clean reception -- `[open]` in this file, textbook and not cited to a primary
+source -- and under a window or a windscreen it may simply never complete.
+
+**The per-minute log carries an independent confirmation, and it is a clean
+binary switch.** Across the 2026-12-04 session, counting only samples with the
+receiver running and `inview` non-zero:
+
+| phase | samples | `inview == tracked` | `inview > tracked` |
+|---|---|---|---|
+| office window, before the first fix | 50 | **50** | 0 |
+| outdoors on foot, before the first fix | 12 | **12** | 0 |
+| from the first fix onward | 38 | 0 | **38** |
+
+**Before the first fix, `inview` never once exceeded `tracked`. After it, it
+always did.** A receiver with no orbital data cannot report a satellite it has
+not already acquired, so `inview` can only equal what it hears; once it has
+almanac entries it can predict, and the two separate. The switch lands exactly
+at the first fix.
+
+**So `inview` does not mean "satellites overhead" on a cold module -- it means
+"satellites I have found so far".** That is how the `v` field of the map's debug
+row and the `satellites used` column of the placement table above have to be
+read while the module is empty, and it is the opposite of the natural reading.
+
+**What this makes of the office-window phase.** The board sat against the glass,
+high up -- the best indoor placement available -- and over 102 samples with the
+receiver running, 52 of them reported `inview=0` and not one reported a
+predicted satellite. That is not a receiver struggling with a weak signal. It is
+a receiver that does not know what to look for.
+
+**The lever is ours, and this file already named it.** The rail follows the map,
+so every map exit empties the module and the next session starts from nothing.
+"The design choice this branch made deliberately -- no silent power drain, rail
+follows the map -- bought the wrong thing" is written above about TTFF; this
+measurement is what it costs, in a currency the earlier text could only guess
+at. **The other lever is not ours yet**: `V_BCKP` is what normally keeps almanac
+and ephemeris alive across a power cut, `BoardT5S3Pins.h` exposes no backup rail,
+and whether the board wires one at all is a schematic question for LilyGo.
+
 #### Correction: "every map entry is a cold start" is too strong
 
 The section above says the rail drops on map exit so "with no power it keeps no
