@@ -1834,6 +1834,60 @@ the end of this run, with `cserr`, `rxfull`, `ovf` and `fifoovf` all still zero
 and nothing else degrading. Framing errors on the link to the module with a
 clean checksum count is not a shape anybody here has explained.
 
+#### The fix: the rail outlives the receiver by a bounded window
+
+**Measured on board B, 2026-12-04, firmware `gnss-rail-linger`
+(`explorink-t5s3pro-v0.2.3-131-g9`).** `gnssPowerEnable(false)` now hands the
+rail to a third user, `kRailUserGnssLinger`, instead of releasing it. The mask
+therefore does not cross zero, `t5s3RailHold()` leaves the expander pin alone,
+and the module keeps running -- **the same effect the LoRa holder already
+produced by accident, with a timer in place of a radio.** No new power code.
+
+**Retention across a map exit, measured:**
+
+| step | what the board said |
+|---|---|
+| fresh boot | `GNSS_LINGER:300s held=0 left=0s` |
+| 7 min on the map | `NAV-STATUS run=1694146ms GPS 3/32 GLO 2/24 utcion=0x33` |
+| **map exit** | `CMD:LORA` -> **`rail=1`** (it was `rail=0` before this change) |
+| +14 s | `GNSS_LINGER:300s held=1 left=275s` |
+| +2 min | `rail=1`, `left=133s` |
+| **back on the map** | `NAV-STATUS run=1904935ms GPS 3/32 GLO 2/24 utcion=0x33` |
+
+Nothing was lost and the module's own run timer never reset. The *driver's*
+session did restart (`uptime=20538`), which is the cheap half: restarting the
+driver costs seconds, restarting the module cost 61 minutes the same evening.
+
+**And the window expires on its own, which is the half that makes it
+acceptable:**
+
+| step | what the board said |
+|---|---|
+| map exit | `held=1 left=286s` |
+| halfway | `held=1 left=125s` |
+| after 300 s | `held=0 left=0s` |
+| rail | **`rail=0`** |
+| receiver | `GNSS_OFF` |
+
+**The constraint this was built under** (maintainer, 2026-12-04): a bounded
+keep-alive after a map exit is fine, **a permanent one is not**. So the window
+expires in the main loop and says `rail linger expired` when it does, and
+`CMD:GNSS LINGER <s>` is deliberately not persisted -- a bench value cannot
+quietly become the product.
+
+**`[open]`: what the window costs.** A tracking L76K is 29 mA by datasheet
+against 20 uA in standby, and nobody has measured either on this board. Five
+minutes of it after every map exit is roughly 2.4 mAh by that datasheet, which
+is arithmetic and not a measurement. The knob exists so the real number can be
+taken without a reflash.
+
+**Also found, and it matters for testing**: the module survived a firmware
+reflash. The PCA9535 holds its output across an ESP32 reset, so the rail stays
+up through a reboot and the module keeps its orbital data -- at the first map
+entry after the flash it reported `run=1248592ms` with ephemeris already held.
+A reflash is therefore not a way to start a receiver from empty; dropping the
+rail is.
+
 #### Correction: "every map entry is a cold start" is too strong
 
 The section above says the rail drops on map exit so "with no power it keeps no
