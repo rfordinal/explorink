@@ -1362,9 +1362,12 @@ are invented**, not a recorded fix -- this repo is public and a real one would b
 the maintainer's address. See Privacy, below.)
 
 **`used`, `inview` and `tracked` are three different counts, and the gaps
-between them are the diagnosis.** `inview` comes from the almanac -- what the
-receiver believes is above the horizon, which it will happily report from
-indoors. `tracked` counts satellites reporting a non-zero C/N0, so it is what
+between them are the diagnosis.** `inview` is what the receiver believes is
+above the horizon, which it will happily report from indoors. **What it computes
+that belief from is not established** -- this file said "the almanac" for months
+and a 2026-12-04 run contradicted that (a complete almanac with `inview` still
+equal to `tracked`), while the whole-file statistics contradict the replacement
+too. See "What gates `inview`, and why neither answer is proven". `tracked` counts satellites reporting a non-zero C/N0, so it is what
 the antenna can actually hear. `used` is what went into the solution. Under a
 ceiling `inview` stays healthy while `tracked` collapses and `bestsnr` sits in
 the teens; that pair, not the absence of a fix, is what says "no sky".
@@ -1809,14 +1812,22 @@ q=1  used=6  inview=21  tracked=6  bestsnr=31  hdop=4.20
 | one before | 6 | 1 | 2 | **3** | 0 | 6 |
 | the fix | 6 | 2 | 2 | **4** | **1** | **21** |
 
-**It fixed in the sample the fourth ephemeris arrived in.** Not the third, not
-the fifth. Four is the threshold the geometry demands and the log shows it
-being met and acted on in the same minute.
+**The fix and the fourth ephemeris land in the same sample.** That is as much
+as this log can say, and an earlier version of this section said more. The
+sampler runs every ~95 s, so **which came first inside that window is not
+recoverable**, and one event is not a threshold.
+**The geometry also does not support the round number here.** Two GPS plus two
+GLONASS ephemerides is four measurements against five unknowns for a combined
+3D fix, because each constellation carries its own clock bias. So this `q=1`
+was an aided or height-held solution rather than a clean four-satellite fix,
+which the `hdop=9.40` on it agrees with. **Done properly** this needs
+`NAV-STATUS` streaming at 1 Hz with the raw serial captured, so ephemeris
+transitions and the first `q=1` sit on one timeline, and it needs repeating.
 
 **And `inview` jumped from 6 to 21 in that same sample**, with the almanac
-already complete for half an hour. That settles the correction above from the
-other side: the field is gated by having a **position**, not by holding orbital
-data.
+already complete for half an hour. That is one clean observation against the
+almanac being what gates the field -- and it is not enough to name the
+replacement. See "What gates `inview`, and why neither answer is proven".
 
 **So the window is survivable and the number is an hour.** Earlier text in this
 file said a receiver that hears two or three satellites will not fix however
@@ -1833,6 +1844,50 @@ module is emptied on every map exit and this clock restarts from zero each time.
 the end of this run, with `cserr`, `rxfull`, `ovf` and `fifoovf` all still zero
 and nothing else degrading. Framing errors on the link to the module with a
 clean checksum count is not a shape anybody here has explained.
+
+#### What gates `inview`, and why neither answer is proven
+
+**Two mechanisms have been written into this file and the evidence refuses
+both.** Written 2026-12-04 after an adversarial review of the same day's
+claims.
+
+- **"`inview` comes from the almanac"** stood here for months. Refuted by one
+  clean run: on 2026-12-04 the module held a complete effective GPS almanac
+  (32 of 32) and GLONASS (24 of 24) for half an hour with `inview` equal to
+  `tracked` in every sample, then `inview` jumped 6 to 21 in the sample the
+  first fix landed in.
+- **"`inview > tracked` means the receiver has a position"** replaced it the
+  same day and does not survive the file it was drawn from. In the last boot of
+  `power.csv`, counting samples with the receiver running and `inview` non-zero,
+  the split is clean: **62 of 62 equal before the first fix, 38 of 38 greater
+  after it.** Across all 376 boots in the same file, parsed with each boot's own
+  header, there are **2,967 samples with no fix and `inview > tracked`** out of
+  3,867 -- two whole boots (2,078 and 703 samples) run that way without ever
+  fixing.
+
+A retained position in the module's RAM would reconcile them, and **`power.csv`
+cannot see a retained position**, which makes that rescue unfalsifiable from
+this evidence. So the honest state is: the almanac is not sufficient, the
+one-boot transition is real and striking, and the mechanism is unnamed.
+
+**What would settle it in one sitting**: after a fix, send the binary cold start
+that wipes position and almanac and watch `inview` in the same second, against
+`StartMode` 1, which wipes neither. If `inview` collapses only when the position
+goes, the gate is isolated.
+
+#### The grow lights: not established, and the experiment cannot carry it
+
+The room's LED grow lights were suspected of desensitising the receiver and then
+cleared on 2026-12-04. **That clearance does not stand.** The two windows ran
+back to back rather than interleaved, one toggle, no A/B/A and no reference
+receiver; the module's own state improved *inside* the first window (GPS almanac
+24 to 32, `gpsUtcionFlag` 0x20 to 0x33), so the lights-on run started better
+aided, which predicts equal-or-better tracking even if the lights do add noise;
+the only signal metric logged was `bestsnr`, the single loudest satellite, which
+is the least sensitive instrument available for a noise-floor question while
+per-satellite C/N0 sat unused in `GSV`; and the sky moved for half an hour under
+both. **A real test** toggles every five minutes for half an hour on a settled
+module and logs per-satellite C/N0.
 
 #### Correction: "every map entry is a cold start" is too strong
 
