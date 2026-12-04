@@ -1889,6 +1889,90 @@ per-satellite C/N0 sat unused in `GSV`; and the sky moved for half an hour under
 both. **A real test** toggles every five minutes for half an hour on a settled
 module and logs per-satellite C/N0.
 
+#### The fix: the rail outlives the receiver by a bounded window
+
+**Measured on board B, 2026-12-04, firmware `gnss-rail-linger`
+(`explorink-t5s3pro-v0.2.3-131-g9`).** `gnssPowerEnable(false)` now hands the
+rail to a third user, `kRailUserGnssLinger`, instead of releasing it. The mask
+therefore does not cross zero, `t5s3RailHold()` leaves the expander pin alone,
+and the module keeps running -- **the same effect the LoRa holder already
+produced by accident, with a timer in place of a radio.** No new power code.
+
+**Retention across a map exit, measured:**
+
+| step | what the board said |
+|---|---|
+| fresh boot | `GNSS_LINGER:300s held=0 left=0s` |
+| 7 min on the map | `NAV-STATUS run=1694146ms GPS 3/32 GLO 2/24 utcion=0x33` |
+| **map exit** | `CMD:LORA` -> **`rail=1`** (it was `rail=0` before this change) |
+| +14 s | `GNSS_LINGER:300s held=1 left=275s` |
+| +2 min | `rail=1`, `left=133s` |
+| **back on the map** | `NAV-STATUS run=1904935ms GPS 3/32 GLO 2/24 utcion=0x33` |
+
+Nothing was lost and the module's own run timer never reset. The *driver's*
+session did restart (`uptime=20538`), which is the cheap half: restarting the
+driver costs seconds, restarting the module cost 61 minutes the same evening.
+
+**And the window expires on its own, which is the half that makes it
+acceptable:**
+
+| step | what the board said |
+|---|---|
+| map exit | `held=1 left=286s` |
+| halfway | `held=1 left=125s` |
+| after 300 s | `held=0 left=0s` |
+| rail | **`rail=0`** |
+| receiver | `GNSS_OFF` |
+
+**The constraint this was built under** (maintainer, 2026-12-04): a bounded
+keep-alive after a map exit is fine, **a permanent one is not**. So the window
+expires in the main loop and says `rail linger expired` when it does, and
+`CMD:GNSS LINGER <s>` is deliberately not persisted -- a bench value cannot
+quietly become the product.
+
+**What the window costs, measured 2026-12-04.** JT-UM120 inline on VBUS,
+charging disabled with `CMD:CHARGE OFF` so the cell is out of the path, both
+legs on the Home screen with nothing else changing -- the rail is the only
+difference, so "equal work on both sides" holds by construction rather than by
+assertion.
+
+| legs | rail held | rail down | difference |
+|---|---|---|---|
+| module tracking **1** satellite | 97.44 mA | 91.53 mA | **5.91 mA** |
+| module tracking **8** satellites | 98.50 mA | 91.29 mA | **7.21 mA** |
+
+**So a 300 s window costs about 0.5 to 0.6 mAh at VBUS**, or roughly 7 mA at
+the cell at the 91.5 % converter efficiency measured on this board. Against the
+3,000 mAh design capacity that is two hundredths of a percent per map exit.
+
+**For scale, from the same meter on the same board** (`power-bench.md`, What
+has been priced, 2026-09-12): BLE advertising costs **+11.7 mA** and the
+frontlight at 40 % costs **+29.7 mA**. Holding the GNSS rail is about half of
+advertising.
+
+**Two things this measurement is honest about.**
+
+- **The draw scales with satellite count, and that is a measurement**: 1.30 mA
+  more for seven more tracked satellites, about 0.19 mA each. The two rail-down
+  baselines landed 0.24 mA apart, so the signal is some five times the
+  baseline's stability.
+- **It does not explain the datasheet.** Table 2 gives acquisition and tracking
+  both at 29 mA. Extrapolating 0.19 mA per satellite to a full sky reaches
+  about 9.5 mA, still far below that even before the converter is accounted
+  for. **`[open]`** -- and the first thing to rule out is whether the PCA9535
+  pin powers the whole module or only part of it, which is a schematic question
+  for LilyGo and belongs with T-2135.
+
+`CMD:GNSS LINGER <s>` stays a bench knob so a different window can be priced
+without a reflash.
+
+**Also found, and it matters for testing**: the module survived a firmware
+reflash. The PCA9535 holds its output across an ESP32 reset, so the rail stays
+up through a reboot and the module keeps its orbital data -- at the first map
+entry after the flash it reported `run=1248592ms` with ephemeris already held.
+A reflash is therefore not a way to start a receiver from empty; dropping the
+rail is.
+
 #### Correction: "every map entry is a cold start" is too strong
 
 The section above says the rail drops on map exit so "with no power it keeps no
