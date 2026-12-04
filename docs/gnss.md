@@ -1479,6 +1479,7 @@ one row at a time closes it.
 | car dashboard, inside | **3 to 5** | **3.0 to 4.2** | **526 s** (upper bound, from boot) | measured 2026-09-02, one ride, T5 S3 Pro |
 | car dashboard, inside, **after ~2 h of trying** | **6 to 8** | **1.6 to 2.5** (median 2.5) | **114 of 115 per-minute samples across 6,849 s had the receiver running and no fix**; `ttff` said 732 s and describes one session only | measured 2026-12-04, second ride, T5 S3 Pro board B |
 | indoors, on a desk, stationary | **8 to 9** | **1.4 to 1.8** | not measured | measured 2026-09-01, two runs, T5 S3 Pro |
+| office window, vertical glass, from a confirmed-empty module | **6** | **4.2** | **3,646 s** (`ttff`, one unbroken session) | measured 2026-12-04, T5 S3 Pro board B |
 | open sky, stationary outdoors | `[open]` | `[open]` | `[open]` | **never measured** |
 | handlebar, moving, open sky | `[open]` | `[open]` | `[open]` | **never measured** |
 | rucksack strap, walking | `[open]` | `[open]` | `[open]` | **never measured** |
@@ -1772,10 +1773,11 @@ non-zero counts were identical, so nothing was held as unhealthy or expired.
   cycle implies: GLONASS complete at 24 of 24 inside five minutes of the
   watcher, GPS to 20 of 32 and then flat.
 - **Ephemeris is the bottleneck, and the ceiling is how many satellites are
-  actually heard.** It held **one GPS and one GLONASS ephemeris for the whole
-  twenty minutes** and never gained a third. A fix needs four. An ephemeris can
-  only be decoded from a satellite the receiver is tracking, and this placement
-  gave it two to three.
+  actually heard.** For the first twenty minutes it held **one GPS and one
+  GLONASS ephemeris** and gained nothing. An ephemeris can only be decoded from
+  a satellite the receiver is tracking, and that part of the run gave it two to
+  three. **It did get there in the end -- see below -- and the arithmetic held
+  exactly.**
 - **A vertical window is the wrong kind of sky, not merely less of it.** It
   passes the low-elevation band, where signals cross the most atmosphere and the
   most neighbouring building; the high-elevation satellites, which are the strong
@@ -1785,6 +1787,52 @@ non-zero counts were identical, so nothing was held as unhealthy or expired.
   `$BDGSV,1,1,00` every second -- while `$PCAS04,7` asks for it at every start
   and pays for it in line bytes. `[open]`: whether that is this module, this
   antenna or this sky is not established.
+
+#### It fixed at the fourth ephemeris, 61 minutes from empty, behind the window
+
+**The run above kept going, and it is the first time this module has been timed
+from a confirmed-empty state to a fix.** Same board, same window, map open, one
+unbroken receiver session -- no `CMD:GNSS ON` was re-sent and entering the map
+does not re-seed a running receiver, so `ttff` here is the whole wait and not a
+per-session fragment.
+
+```
+ttff    = 3,645,773 ms  = 60.8 minutes
+uptime  = 3,768,632 ms
+q=1  used=6  inview=21  tracked=6  bestsnr=31  hdop=4.20
+```
+
+**The two samples around the fix are the measurement.**
+
+| sample | tracked | GPS eph | GLONASS eph | total eph | q | inview |
+|---|---|---|---|---|---|---|
+| one before | 6 | 1 | 2 | **3** | 0 | 6 |
+| the fix | 6 | 2 | 2 | **4** | **1** | **21** |
+
+**It fixed in the sample the fourth ephemeris arrived in.** Not the third, not
+the fifth. Four is the threshold the geometry demands and the log shows it
+being met and acted on in the same minute.
+
+**And `inview` jumped from 6 to 21 in that same sample**, with the almanac
+already complete for half an hour. That settles the correction above from the
+other side: the field is gated by having a **position**, not by holding orbital
+data.
+
+**So the window is survivable and the number is an hour.** Earlier text in this
+file said a receiver that hears two or three satellites will not fix however
+long it waits; that is true of two or three, and this run shows the same
+placement climbing to six over the hour and then fixing. **What the window costs
+is not possibility, it is time** -- 61 minutes from empty here, against the
+roughly eleven minutes of open-sky walking that carried the same board to a fix
+earlier the same day.
+
+**Which is the whole product problem in one pair of numbers**, because the
+module is emptied on every map exit and this clock restarts from zero each time.
+
+**`[open]`, and it moved all day**: `ferr` climbed from 0 that morning to 373 by
+the end of this run, with `cserr`, `rxfull`, `ovf` and `fifoovf` all still zero
+and nothing else degrading. Framing errors on the link to the module with a
+clean checksum count is not a shape anybody here has explained.
 
 #### Correction: "every map entry is a cold start" is too strong
 
