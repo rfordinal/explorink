@@ -1477,7 +1477,7 @@ one row at a time closes it.
 | placement | satellites used | HDOP | cold fix | measured? |
 |---|---|---|---|---|
 | car dashboard, inside | **3 to 5** | **3.0 to 4.2** | **526 s** (upper bound, from boot) | measured 2026-09-02, one ride, T5 S3 Pro |
-| car dashboard, inside, **after ~2 h of the receiver already running** | **6 to 8** | **1.6 to 2.5** (median 2.5) | **6,849 s** from the rail coming up; `ttff` said 732 s and was wrong | measured 2026-12-04, second ride, T5 S3 Pro board B |
+| car dashboard, inside, **after ~2 h of trying** | **6 to 8** | **1.6 to 2.5** (median 2.5) | **114 of 115 per-minute samples across 6,849 s had the receiver running and no fix**; `ttff` said 732 s and describes one session only | measured 2026-12-04, second ride, T5 S3 Pro board B |
 | indoors, on a desk, stationary | **8 to 9** | **1.4 to 1.8** | not measured | measured 2026-09-01, two runs, T5 S3 Pro |
 | open sky, stationary outdoors | `[open]` | `[open]` | `[open]` | **never measured** |
 | handlebar, moving, open sky | `[open]` | `[open]` | `[open]` | **never measured** |
@@ -1555,28 +1555,36 @@ sample, the sky was whatever it was that morning, and the receiver's state
 before the ride is not known with certainty. The next rides should each record
 what the fix cost, which `gnss.csv` now makes possible.
 
-#### The second ride, 2026-12-04: 1 h 54 min to a fix, and `inview` was never the problem
+#### The second ride, 2026-12-04: two hours of samples with no fix, and `inview` was never the problem
 
 **Same placement as the 526 s ride -- a car dashboard, inside, a short urban
 drive -- but the receiver had been running for a long time before the car, and
 part of the wait was outdoors on foot.** T5 S3 Pro board B,
 `explorink-t5s3pro-v0.2.3-418-g69431ba1`. Sky fully overcast.
 
-**The headline: the receiver ran for one hour and fifty-four minutes before its
-first fix.** `gnss_run` went 0 to 1 at device uptime 3,428 s and stayed 1 until
-12,563 s -- the rail never dropped in between -- and the first `q=1` row is at
-10,277 s. That is **6,849 s of a powered, running receiver with no position**.
-Inside it sits a stretch of **36 consecutive minutes reporting `inview=0`**
-(6,613 to 8,774 s) while running.
+**The headline: nearly two hours of per-minute samples, every one with the
+receiver running and no fix.** Between device uptime 3,428 s and the first
+`q=1` at 10,277 s, `power.csv` holds **115 samples. All 115 have
+`gnss_run=1`. 114 of them have `q=0`** (the 115th is the fix itself). The
+longest unbroken stretch reporting `inview=0` is **22 samples**, from 6,613 s,
+broken by a single sample seeing one satellite and followed by fourteen more at
+zero.
 
-**`ttff` does not say this, and that is a defect in our instrument.**
-`CMD:GNSS` reported `ttff=731850`, which reads as 732 s and is how this ride
-was first read here. Something reset that counter around uptime
-9,545 s **without the rail dropping** -- `gnss_run` shows no transition there --
-so `Gnss::timeToFirstFixMs()` measured from a restart of the driver, not from
-when the receiver started looking. **Treat `ttff` as a lower bound and cross-
-check it against `gnss_run` in `power.csv`.** The real wait here was nine times
-what the field said.
+**What this does not say, and the first draft of this section said it anyway:
+that the receiver ran continuously for 6,849 s.** `PowerLog` writes one row per
+60 s, so **a stop and a restart inside one of those gaps is invisible** -- and
+we know map exits stop the receiver (see the correction below). So this is a
+statement about 115 samples, not about one session.
+
+**`ttff` is a per-session number and the placement table reads it as the wait.**
+`CMD:GNSS` reported `ttff=731850` after this ride, which reads as 732 s. It
+belongs to whichever session was running at the moment of the read -- a real
+`end()` then `begin()` resets it, while a repeat `begin()` on a running receiver
+is a no-op that resets nothing (`lib/Gnss/include/Gnss.h`, the comment on
+`begin()`). A rider who opens and closes the map several times therefore gets a
+`ttff` describing the last attempt and nothing about the hour before it.
+**Cross-check it against `gnss_run` and `gnss_q` in `power.csv` before quoting
+it anywhere.**
 
 After the fix arrived the receiver held a clean 1 Hz for about seven minutes,
 lost it for 8.5 minutes, got it back for two, and lost it for good. Out of
