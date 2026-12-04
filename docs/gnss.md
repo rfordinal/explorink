@@ -1718,11 +1718,16 @@ at the first fix.
 row and the `satellites used` column of the placement table above have to be
 read while the module is empty, and it is the opposite of the natural reading.
 
-**What this makes of the office-window phase.** The board sat against the glass,
-high up -- the best indoor placement available -- and over 102 samples with the
-receiver running, 52 of them reported `inview=0` and not one reported a
-predicted satellite. That is not a receiver struggling with a weak signal. It is
-a receiver that does not know what to look for.
+**What this makes of the office-window phase, stated carefully.** That phase
+*is* the cold start rather than an aggravating circumstance on top of one, and
+the log pins the moment: a bench run ended at device uptime 3,427,791 ms with a
+`CMD:GOTO_MAP`, `gnss_run` goes 0 to 1 at the 3,428 s sample, and the rider put
+the board against the window glass, high up, at that same moment. So the
+receiver started from empty and the best available indoor placement started
+together. What follows is **102 samples with the receiver running, 52 of them
+reporting `inview=0`, and not one reporting a predicted satellite** -- which is
+one claim about how long a cold start takes behind glass, not a second claim
+that a good placement failed on its own.
 
 **The lever is ours, and this file already named it.** The rail follows the map,
 so every map exit empties the module and the next session starts from nothing.
