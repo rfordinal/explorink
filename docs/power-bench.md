@@ -83,6 +83,27 @@ Each state 25 s of samples at ~66/s.
 
 Controls: 93.85, 93.43, 93.58 mA, taken at the start, the middle and the end.
 
+**2026-12-04, same board and same meter, `gnss-rail-linger`, home screen,
+charging disabled, 215 s per leg at ~66/s.** The only difference between legs
+is whether the GNSS rail is held by the linger timer, so equal work on both
+sides holds by construction.
+
+| state | VBUS | against its own baseline |
+|---|---|---|
+| rail down, receiver off | 91.29 to 91.53 mA | -- |
+| **GNSS rail held, module tracking 1 satellite** | 97.44 mA | **+5.91 mA** |
+| **GNSS rail held, module tracking 8 satellites** | 98.50 mA | **+7.21 mA** |
+
+The two rail-down baselines landed 0.24 mA apart across two runs an hour
+apart, which is what makes the 1.30 mA satellite-count difference readable at
+all. **A 300 s linger window therefore costs about 0.5 to 0.6 mAh at VBUS**,
+against **+11.7 mA for BLE advertising** in the run above -- roughly half.
+
+**It does not match the L76K datasheet**, which gives 29 mA for both
+acquisition and tracking (`gnss.md`, Table 2). Scaling the measured 0.19 mA per
+satellite to a full sky reaches about 9.5 mA. `[open]`, and the first candidate
+is whether the PCA9535 pin powers the whole module.
+
 **The frontlight scales with the percentage.** 40 % costs 41 % of what 100 %
 costs, so the UI's number behaves like a duty and the `PT4103B23F` boost
 driver's draw follows it. That is half of what T-250 asks about the light.
