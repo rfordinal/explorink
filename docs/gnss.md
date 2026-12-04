@@ -1708,10 +1708,17 @@ receiver running and `inview` non-zero:
 | from the first fix onward | 38 | 0 | **38** |
 
 **Before the first fix, `inview` never once exceeded `tracked`. After it, it
-always did.** A receiver with no orbital data cannot report a satellite it has
-not already acquired, so `inview` can only equal what it hears; once it has
-almanac entries it can predict, and the two separate. The switch lands exactly
-at the first fix.
+always did.** The switch lands exactly at the first fix.
+
+**And the almanac is not what flips it.** The first version of this paragraph
+said the receiver gains almanac entries and can then predict. **A measurement
+the same evening refutes that**: with a GLONASS almanac complete at 24 of 24 and
+GPS at 20 of 32, `inview` still equalled `tracked` in every sample, because
+there was still no fix (the table below). An almanac says where the satellites
+are in the sky; **only a solved position says which of them are above you.** So
+`inview > tracked` is a statement about having a position, not about having
+orbital data, and `inview == tracked` on a receiver that is still searching is
+the normal state however much almanac it holds.
 
 **So `inview` does not mean "satellites overhead" on a cold module -- it means
 "satellites I have found so far".** That is how the `v` field of the map's debug
@@ -1737,6 +1744,47 @@ measurement is what it costs, in a currency the earlier text could only guess
 at. **The other lever is not ours yet**: `V_BCKP` is what normally keeps almanac
 and ephemeris alive across a power cut, `BoardT5S3Pins.h` exposes no backup rail,
 and whether the board wires one at all is a schematic question for LilyGo.
+
+#### Watching the module refill from empty, 2026-12-04 evening
+
+**The first time anyone has watched this module rebuild.** Board B on a suction
+mount against an office window, high up, map open, receiver running
+continuously; `NAV-STATUS` at 1 Hz, sampled every 95 s. Counts are entries
+flagged **effective** (nibble value 3); in every sample the effective and
+non-zero counts were identical, so nothing was held as unhealthy or expired.
+
+| session elapsed | tracked | bestsnr | GPS eph/alm | GLONASS eph/alm | BDS |
+|---|---|---|---|---|---|
+| start | 0 | -- | 0/0 | 0/0 | 0/0 |
+| ~105 s | 2 | 32 | 0/0 | 0/0 | 0/0 |
+| ~225 s | 3 | 31 | 1/4 | 0/0 | 0/0 |
+| ~320 s | 3 | 31 | 1/7 | 0/3 | 0/0 |
+| ~510 s | 3 | 30 | 1/8 | 0/5 | 0/0 |
+| +9 s (re-sampled) | 2 | 29 | 1/11 | 0/5 | 0/0 |
+| +198 s | 2 | 31 | 1/16 | 1/12 | 0/0 |
+| +293 s | 3 | 30 | 1/19 | **1/24** | 0/0 |
+| +388 s to +672 s | 3 | 28 to 25 | 1/**20** | 1/24 | 0/0 |
+
+**Three things it settles.**
+
+- **The module is not broken and the almanac is not the bottleneck.** It
+  rebuilds from nothing at roughly the pace the textbook 12.5-minute almanac
+  cycle implies: GLONASS complete at 24 of 24 inside five minutes of the
+  watcher, GPS to 20 of 32 and then flat.
+- **Ephemeris is the bottleneck, and the ceiling is how many satellites are
+  actually heard.** It held **one GPS and one GLONASS ephemeris for the whole
+  twenty minutes** and never gained a third. A fix needs four. An ephemeris can
+  only be decoded from a satellite the receiver is tracking, and this placement
+  gave it two to three.
+- **A vertical window is the wrong kind of sky, not merely less of it.** It
+  passes the low-elevation band, where signals cross the most atmosphere and the
+  most neighbouring building; the high-elevation satellites, which are the strong
+  ones, are behind the ceiling. "Against the glass and high up" is good for a
+  person looking out and bad for a receiver.
+- **BeiDou contributed nothing at all** -- zero almanac, zero ephemeris, and
+  `$BDGSV,1,1,00` every second -- while `$PCAS04,7` asks for it at every start
+  and pays for it in line bytes. `[open]`: whether that is this module, this
+  antenna or this sky is not established.
 
 #### Correction: "every map entry is a cold start" is too strong
 
