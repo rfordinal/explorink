@@ -79,7 +79,8 @@ inline constexpr uint32_t kWindowPeriodMs = 15000;
 // offers nothing to count. Guarded with a cable attached is the safe mode,
 // and it reports its refusals as `veto_usb` instead.
 enum class ArmMode : uint8_t {
-  // Real sleep, but the entry callback refuses while a USB host is polling.
+  // Real sleep, but the guard task holds the board awake while a USB host is
+  // polling -- a lock, not a callback, for the reason in the block above.
   // Safe on a bench: pull the cable and it sleeps, plug it in and it does not.
   Guarded,
   // Real sleep, USB guard ignored. This is the mode that cost a board.
@@ -88,11 +89,19 @@ enum class ArmMode : uint8_t {
 };
 
 struct Stats {
+  // The three veto counters count GUARD TASK TICKS, one a second, not refused
+  // sleep entries -- the guard cannot see an entry it prevented, because a
+  // held lock stops the manager before the callbacks run. So `vetoUsb = 30`
+  // means "a host was on the line for 30 seconds", not "30 sleeps refused".
   uint32_t entries;        // sleeps the manager actually completed
-  uint32_t vetoDeadline;   // entries refused because the arm had expired
-  uint32_t vetoWindow;     // entries refused inside a forced-awake window
-  uint32_t vetoUsb;        // entries refused because a USB host is on the line
-  uint32_t wouldEntries;   // sleeps the manager offered and a veto refused
+  uint32_t vetoDeadline;   // ticks on which the arm had expired
+  uint32_t vetoWindow;     // ticks spent inside a forced-awake window
+  uint32_t vetoUsb;        // ticks on which a USB host was polling
+  // Every offer, not only the refused ones: the manager calls the enter
+  // callback before it checks the gap is long enough to be worth sleeping
+  // (pinned ESP-IDF pm_impl.c:861), so offers exceed entries even with
+  // nothing refusing.
+  uint32_t wouldEntries;   // sleeps the manager offered
   uint64_t wouldSleepUs;   // summed expected sleep time of those offers
   bool usbHost;            // a host was polling within the last second
   uint64_t sleptUs;        // summed actual sleep time
@@ -107,8 +116,10 @@ struct Stats {
 // awake board.
 void begin();
 
-// Called from loop(). Only logs and disarms; the enforcing half is the enter
-// callback. Cheap enough for every tick.
+// Called from loop(), and deliberately empty: the guard task owns the whole
+// policy, because loop() can block for a panel refresh and the one thing the
+// policy must never be late for is putting the board back on USB. Kept as a
+// call site so a future policy that does belong in loop() has somewhere to go.
 void tick();
 
 // Arm for `seconds`, clamped to kMaxArmSeconds. Returns the seconds armed.

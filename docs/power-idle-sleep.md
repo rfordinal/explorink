@@ -111,7 +111,7 @@ experiment 1 exists to price it, and it comes first for that reason.
 ## The landmine: `CONFIG_PM_ENABLE` alone saves nothing
 
 **Read this before writing any config.** With the low-power clock set to the main
-crystal -- what this tree does (`platformio.ini:160`) -- the BLE controller holds
+crystal -- what this tree does (`platformio.ini`, the `CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL` line) -- the BLE controller holds
 an `ESP_PM_NO_LIGHT_SLEEP` lock for as long as Bluetooth is enabled, unless
 `CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP` is also set. Mechanism, source
 lines and the warning string it prints:

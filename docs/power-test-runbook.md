@@ -331,8 +331,8 @@ has measured for this case **[open]**.
 
 The only remaining path to a sub-milliamp parked floor on X4
 (`power-idle-sleep.md`, experiment 6). A separate binary from the same frozen
-base: in `custom_sdkconfig`, replace `CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y`
-(`platformio.ini:160`) with:
+base: in `custom_sdkconfig`, replace `CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y` (in
+`[base]`, `platformio.ini`) with:
 
 ```
 CONFIG_BT_CTRL_LPCLK_SEL_RTC_SLOW=y

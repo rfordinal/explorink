@@ -149,8 +149,8 @@ costs, so the UI's number behaves like a duty and the `PT4103B23F` boost
 driver's draw follows it. That is half of what T-250 asks about the light.
 
 **And it lands near the ride figure, from one binary.** Two rides put the light
-at 40 % at "~43 mA at the cell" (`power-management.md`, "The frontlight is 43 mA,
-not 8"), but they could not be proven to be the same build. This bench is one
+at 40 % at "~43 mA at the cell" (`power-management.md`, "The frontlight is tens of
+milliamps, not 8"), but they could not be proven to be the same build. This bench is one
 binary and one screen: 155 mW at VBUS is about 142 mW at the board at the 91.5 %
 efficiency measured the same day, which is **34 mA at the 4.15 V system rail**,
 or **37 mA drawn from a 3.85 V cell**. Lower than 43 mA and far from the ~8 mA
@@ -163,7 +163,7 @@ advertising is the cheaper half of that range's floor. Connected is not measured
 yet and needs a phone in the loop.
 
 **2026-12-05, same board and same meter, `t2137-lightsleep`, home screen and
-map screen, charging disabled, DFS 40/240, 150-240 s per leg.** Light sleep, armed from
+map screen, charging disabled, DFS 40/240, 90 to 240 s per leg.** Light sleep, armed from
 the console. The full account, the residency numbers and what they mean is
 [`power-management.md`](power-management.md), "Light sleep on the T5 S3 Pro".
 

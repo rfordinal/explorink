@@ -1417,7 +1417,8 @@ raises residency toward that 72.8 mA rather than below it.
 
 **Offers are not sleeps.** 3,739 offers produced 3,693 entries. The entry
 callbacks run before the manager checks the sleep is long enough to be worth
-it (`pm_impl.c:856-860`, the `configEXPECTED_IDLE_TIME_BEFORE_SLEEP` test), so
+it (`pm_impl.c:861`, the `configEXPECTED_IDLE_TIME_BEFORE_SLEEP` test, which
+sits after the callback block at `:856-860`), so
 a gap between `offers` and `entries` is ordinary, not a veto.
 
 ### Light sleep with the radio up: the flag buys 59 % residency and 8.2 mA
@@ -1437,7 +1438,7 @@ Three things this settles.
 
 **The flag is what makes the map screen's sleep exist.** Without it the same
 arm with the radio up slept zero times ("`CONFIG_PM_ENABLE` alone saves
-nothing", above). With it, 3,634 sleeps and 59 % residency, worth **8.2 mA**
+nothing while the radio is up", below). With it, 3,634 sleeps and 59 % residency, worth **8.2 mA**
 against its own awake control.
 
 **And it is inert while the controller is down**, which is the control that
@@ -1569,12 +1570,12 @@ btLS            NO_LIGHT_SLEEP  0      1         1              2967384
 held for as long as Bluetooth is up. So the wrong lesson this section was
 written to prevent -- "light sleep does not help on this chip" -- is exactly
 what a map screen would have taught. **The flag is set on `env:t5s3pro` since
-2026-12-05**; what it costs is in "Light sleep with the radio up" below.
+2026-12-05**; what it costs is in "Light sleep with the radio up", above.
 
 The mechanism, unchanged:
 
 With `CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y` -- what this tree sets
-(`platformio.ini:160`) -- the controller **forbids light sleep for the whole time
+(`platformio.ini`, the `CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL` line) -- the controller **forbids light sleep for the whole time
 Bluetooth is enabled**, unless one further option is set:
 
 1. `s_lp_cntl.no_light_sleep = 1` is set when the low-power clock is the main
