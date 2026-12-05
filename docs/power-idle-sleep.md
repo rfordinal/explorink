@@ -147,6 +147,104 @@ clock source too, not just the BLE clock. **[primary]**
 ([`power-management.md`](power-management.md), "`sdkconfig.defaults` is generated
 and gitignored").
 
+## The T5 S3 Pro: where it may sleep, and where it may not
+
+**Written 2026-12-05 from the bench, not from the design below.** Everything
+after this section is the X4 design and its numbers are the X4's. This board
+has light sleep built and measured
+([`power-management.md`](power-management.md), "Light sleep on the T5 S3 Pro"),
+so what it may do is a question with answers rather than a plan.
+
+### It has no motion sensor, so "the rider stopped" has no cheap source
+
+The board profile is `NO_SENSORS`
+(`freeink-sdk/libs/hardware/BoardConfig/include/BoardConfig.h`, the
+`LILYGO_T5S3` profile) -- no IMU, the same gap the X4 has and for the same
+reason. The BMI270 elsewhere in that header belongs to another board and its
+INT1 does not reach an ESP pin. So "not moving" can come from exactly two
+places: **the speed in a GNSS fix**, which needs the receiver running and is
+therefore the expensive answer, or **no button pressed for N minutes**, which
+the firmware already tracks for its own inactivity sleep. Every state below is
+triggered by inactivity, not by stillness, and that is a consequence of the
+hardware rather than a shortcut.
+
+### Safe today, because the receiver is not running
+
+Measured on board B, DFS 40/240, charging off, each against its own control:
+
+| state | what sleeps | worth | residency |
+|---|---|---|---|
+| any screen that is not the map -- Home, Settings, Trips, Wallet, a waiting sync | the CPU | **-11 mA** | 72.6 % |
+| advertising, waiting for a phone, no GNSS | the CPU | -8.2 mA | 59.0 % |
+| the map with the receiver deliberately off | the CPU, and the GNSS rail with it | -11 mA, plus the rail's 5.9 to 7.2 mA ([`gnss.md`](gnss.md)) | 72.6 % |
+
+**This is most of the wall clock on a walk**: the device is in a pocket
+between looks, and the panel holds its image for nothing while it is there. No
+new detection is needed for the first row -- "the map is not open" is already
+known.
+
+### The map with the receiver running: what the damage actually costs
+
+**Light sleep corrupts NMEA.** Measured over two 180 s forced-sleep legs with
+a fix held: the sentence rate halves, 7 to 10 % of what arrives fails its
+checksum and 15 to 21 % has a framing error, against zero and 0.1 % on three
+awake control legs either side. Every UART overflow counter stayed at zero
+throughout, which is the signature OpenTrailPaper recorded as well
+(`../../docs/prior-art-opentrailpaper.md`): not a full FIFO, but the receive
+path losing its clock mid-byte.
+
+**The damage is to sentences, and a sentence only matters when the position is
+wanted now.** NMEA is the module's output to us; the module decodes its own
+ephemeris internally and keeps its own lock, and the aiding we send is a write
+rather than a read. A parked device is throwing those sentences away anyway.
+
+So the parked state on the map is reachable, and it is the one the rider in a
+pub is in:
+
+> **Parked.** The CPU sleeps. The GNSS rail stays up and the module keeps its
+> lock. Once every N seconds the policy holds the CPU awake for one clean
+> window, long enough to read a fix that was not torn, and lets it sleep
+> again.
+
+**The rail stays up on purpose.** Dropping it is worth another 5.9 to 7.2 mA
+and costs the acquisition: this module holds ephemeris for under 180 s across
+a rail drop, and a cold fix behind glass was measured at **61 minutes**
+([`gnss.md`](gnss.md), and T-2132/T-2136 in the parent repo). Keeping the rail
+while the CPU sleeps is the cheap half; dropping it is a decision for the
+rider, not a default.
+
+Budget for a stop, from the measured map figures: about 95 mA awake becomes
+about 86 mA with the CPU sleeping, which is roughly **12.4 h against 14.5 h**
+on the 1500 mAh cell at the efficiency [`power-bench.md`](power-bench.md)
+measures. Treat those hours as an estimate off a VBUS reading rather than as
+endurance -- only a discharge run answers that (T-250, T-282).
+
+### Where it must not sleep
+
+**While the device is actually tracking** -- recording a trip, following a
+route, redrawing as the rider moves -- every sentence counts, and the
+measurement above says half the stream would be gone. Sleeping there needs the
+receive path protected first: a GPIO wake on the GNSS RX pin plus an
+`esp_pm_register_skip_light_sleep_callback` that refuses while the line is busy
+and for a quiet window after it. OpenTrailPaper's `src/gps_rx_guard.cpp` is
+that, and it took them from a collapsed stream to 2,442 sleeps with zero
+checksum failures.
+
+### The order to build it
+
+1. **Sleep wherever the receiver is not running.** Safe, measured, and it
+   covers the most time. The trigger already exists.
+2. **The parked state on the map**, on inactivity rather than on stillness,
+   with the rail held and a clean window per reading.
+3. **The RX guard**, and only then sleeping while tracking.
+
+### Keep the prize in proportion
+
+**With the CPU asleep this board still draws 72.8 mA.** Light sleep is a 10 to
+17 % lever on this hardware, not half the budget, and the larger half -- panel
+rails, PSRAM, the regulators, the charger -- is unpriced. That is T-2138, and
+it is the bigger question.
+
 ## The design: two states, and deep sleep is not one of them
 
 ### S1 -- quiet. Mostly already built.

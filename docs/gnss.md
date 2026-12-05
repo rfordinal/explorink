@@ -80,6 +80,41 @@ part, GPS + GLONASS + BeiDou, NMEA over UART.
   would remove the GGA-plus-RMC stitch described below, and `GPTXT` is where
   `ANTENNA OK` comes from, a health line with no equivalent anywhere else.
 
+## Light sleep corrupts the stream, and no UART counter says so
+
+**Measured on board B 2026-12-05**, two 180 s legs with automatic light sleep
+forced on and a fix held, against three awake control legs either side
+(`power-management.md`, "Light sleep on the T5 S3 Pro").
+
+| leg | sentences | per second | `cserr` | `ferr` |
+|---|---|---|---|---|
+| awake | 1,985 / 2,116 / 2,057 | 16.0 to 16.6 | 0 | 1 to 2 |
+| **asleep, receiver + LoRa** | 1,502 | **8.3** | **157** | **319** |
+| **asleep, receiver alone** | 1,371 | **7.6** | **101** | **203** |
+
+So the stream halves and 7 to 10 % of what survives fails its checksum, with
+15 to 21 % carrying a framing error -- against essentially zero awake.
+
+**`rxfull`, `ovf` and `fifoovf` stayed at 0 the whole time.** That rules out
+the obvious explanation: the 128-byte hardware FIFO fills in about 133 ms at
+9600 baud and no sleep here ran past 50 ms, so this is not an overflow. It is
+the receive path losing its clock mid-byte while the SoC sleeps.
+OpenTrailPaper hit the same thing on this board and recorded the same
+signature -- reception collapsing with the UART error counters flat
+(`../../docs/prior-art-opentrailpaper.md`).
+
+**A sentence only matters when the position is wanted now.** The module
+decodes its own ephemeris and keeps its own lock; NMEA is its output to us,
+and the aiding we send is a write. A parked device loses nothing by sleeping
+through a torn stream -- which is what makes the parked state in
+`power-idle-sleep.md` ("The T5 S3 Pro: where it may sleep") reachable while
+sleeping during live tracking is not.
+
+**What would make tracking safe** is a receive guard rather than a shorter
+sleep: a GPIO wake on the RX pin plus an
+`esp_pm_register_skip_light_sleep_callback` refusing while the line is busy
+and for a quiet window after it.
+
 ## This receiver reports no accuracy, in any protocol, and cannot be made to
 
 **It has no GST and no way to switch one on.** `[verified from the vendor

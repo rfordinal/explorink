@@ -1558,6 +1558,41 @@ is fewer SD calls, not a shorter hold.
 **RadioLib is still unprotected** and is the other Arduino-SPI user on this
 bus. T-2021 stays open for it.
 
+### The map with the receiver running: the saving costs NMEA
+
+**Measured 2026-12-05**, the product state with no phone in the loop: the map
+open, GNSS running with a fix, BLE off. Each sleep leg 180 s, each awake leg
+120 s, DFS 40/240.
+
+| state | VBUS | residency |
+|---|---|---|
+| map, GNSS + LoRa, awake | 101.26 mA | -- |
+| map, GNSS + LoRa, light sleep | 93.91 mA | 52.4 % |
+| map, GNSS alone, awake | 99.16 mA | -- |
+| **map, GNSS alone, light sleep** | **86.43 mA** | 56.8 % |
+| map, GNSS alone, awake (control) | 95.17 mA | -- |
+
+**LoRa's own cost is not resolvable here.** GNSS+LoRa against GNSS alone is
+2.10 mA, and the two awake controls of the same state are **3.99 mA** apart.
+A number for the radio needs legs that alternate it rather than bracket it.
+`[open]`
+
+**And the saving is not free.** Over those sleep legs the receiver's sentence
+rate halved and 7 to 10 % of what arrived failed its checksum
+([`gnss.md`](gnss.md), "Light sleep corrupts the stream"). So the 9 to 13 mA
+this row shows is **not a saving the tracking state may take** -- only a
+parked one, where the sentences are being discarded anyway
+([`power-idle-sleep.md`](power-idle-sleep.md), "The T5 S3 Pro: where it may
+sleep").
+
+**Endurance, as an estimate and not a measurement.** At the 91.5 %
+efficiency [`power-bench.md`](power-bench.md) measured and a 3.85 V nominal
+cell, 95.17 mA at VBUS is about 114 mA at a 1500 mAh cell, or **13.2 h**;
+86.43 mA is about 103 mA, or **14.5 h**. An absolute drawn from a VBUS
+reading carries the charger's own draw and an unknown efficiency, so the
+honest form is the pair, not either number. A discharge run is what settles
+it (T-250, T-282 in the parent repo).
+
 ### A ROM-bootloader floor does not exist: it draws *more* than the firmware
 
 **Tried and refuted 2026-12-05.** The obvious way to bound the non-CPU share of
