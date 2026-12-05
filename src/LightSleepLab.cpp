@@ -1,0 +1,297 @@
+#include "LightSleepLab.h"
+
+#if CONFIG_PM_ENABLE
+
+#include <esp_pm.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <soc/usb_serial_jtag_struct.h>
+
+#include <cstdio>
+
+namespace LightSleepLab {
+namespace {
+
+// ---------------------------------------------------------------------------
+// The correction that this file exists in its current shape for.
+//
+// `esp_pm.h` documents the light-sleep entry callback as a veto: "@return
+// ESP_OK allow entry light sleep mode" (pinned ESP-IDF 5.5.2.260206,
+// components/esp_pm/include/esp_pm.h:200-210). **The implementation ignores
+// the return value.** `esp_pm_execute_enter_sleep_callbacks()` calls each
+// callback and, on anything but ESP_OK, logs `has an err` and moves on
+// (pm_impl.c:366-377); its caller `vApplicationSleep()` then sleeps anyway
+// (pm_impl.c:844-870). There is no veto.
+//
+// Measured the hard way on board B, 2026-09-19: a first version of this file
+// put the whole safety story in that callback -- a deadline and a forced-awake
+// duty cycle -- armed sleep, and lost the board. The USB Serial/JTAG link went
+// down with the first sleep and never came back; the hub port sat at
+// `state=addressed`, which is a device that answers no descriptor. Recovery
+// needed a cable.
+//
+// So the only two things that actually stop automatic light sleep are the two
+// the power manager acts on itself:
+//   1. esp_pm_configure() with light_sleep_enable = false;
+//   2. a held ESP_PM_NO_LIGHT_SLEEP lock.
+// Everything below is built on those. The callbacks are kept, but only as
+// instrumentation -- they are still the one way to learn how long the chip
+// actually slept.
+// ---------------------------------------------------------------------------
+
+volatile uint32_t sEntries = 0;
+volatile uint32_t sVetoDeadline = 0;
+volatile uint32_t sVetoWindow = 0;
+volatile uint32_t sVetoUsb = 0;
+volatile uint32_t sWouldEntries = 0;
+volatile uint64_t sWouldSleepUs = 0;
+volatile uint64_t sSleptUs = 0;
+volatile uint32_t sLongestUs = 0;
+volatile int64_t sStatsFromUs = 0;
+
+volatile int64_t sArmedUntilUs = 0;
+volatile uint8_t sMode = static_cast<uint8_t>(ArmMode::Guarded);
+
+// Starts true so the first second of life is the safe answer: a board that has
+// not yet sampled the bus is treated as one with a computer on it.
+volatile bool sUsbHost = true;
+volatile bool sNoSleepHeld = false;
+
+int sMinMhz = 80;
+int sMaxMhz = 240;
+
+esp_pm_lock_handle_t sNoSleep = nullptr;
+
+esp_err_t enterCb(int64_t expectedUs, void*) {
+  // Instrumentation only. This CANNOT refuse the sleep -- see the block above.
+  sWouldEntries++;
+  if (expectedUs > 0) sWouldSleepUs += static_cast<uint64_t>(expectedUs);
+  return ESP_OK;
+}
+
+esp_err_t exitCb(int64_t actualUs, void*) {
+  if (actualUs > 0) {
+    sEntries++;
+    sSleptUs += static_cast<uint64_t>(actualUs);
+    if (actualUs > static_cast<int64_t>(sLongestUs)) sLongestUs = static_cast<uint32_t>(actualUs);
+  }
+  return ESP_OK;
+}
+
+bool applyPm(bool lightSleep) {
+  esp_pm_config_t cfg = {};
+  cfg.max_freq_mhz = sMaxMhz;
+  cfg.min_freq_mhz = sMinMhz;
+  cfg.light_sleep_enable = lightSleep;
+  return esp_pm_configure(&cfg) == ESP_OK;
+}
+
+void holdAwake(bool hold) {
+  if (!sNoSleep) return;
+  if (hold == sNoSleepHeld) return;
+  if (hold) {
+    esp_pm_lock_acquire(sNoSleep);
+  } else {
+    esp_pm_lock_release(sNoSleep);
+  }
+  sNoSleepHeld = hold;
+}
+
+// The guard runs in its own task rather than in loop(). loop() is application
+// code that can block for a whole panel refresh, and the one thing this task
+// must never be late for is putting the board back on USB.
+[[noreturn]] void guardTask(void*) {
+  uint32_t lastSof = 0;
+  uint32_t quietSeconds = 0;
+  for (;;) {
+    const uint32_t sof = USB_SERIAL_JTAG.fram_num.sof_frame_index;
+    const bool ticking = (sof != lastSof);
+    lastSof = sof;
+    sUsbHost = ticking;
+
+    const int64_t now = esp_timer_get_time();
+    const bool armed = sArmedUntilUs != 0;
+    if (armed && now >= sArmedUntilUs) {
+      sArmedUntilUs = 0;
+      applyPm(false);
+      holdAwake(false);
+      sVetoDeadline++;
+      Serial.println("PM:disarm deadline");
+      quietSeconds = 0;
+      lastSof = USB_SERIAL_JTAG.fram_num.sof_frame_index;
+      continue;
+    }
+
+    if (!armed) {
+      holdAwake(false);
+      quietSeconds = 0;
+      continue;
+    }
+
+    const ArmMode mode = static_cast<ArmMode>(sMode);
+    if (mode == ArmMode::Guarded && ticking) {
+      // A computer is on the line: never sleep. This is the guard whose
+      // absence cost a board, and it is a lock rather than a callback because
+      // only the lock is honoured.
+      holdAwake(true);
+      sVetoUsb++;
+      quietSeconds = 0;
+      continue;
+    }
+
+    // Forced-awake window, phase-locked to uptime, so a host always has a slot
+    // within kWindowPeriodMs even while sleep is armed.
+    const uint32_t phaseMs = static_cast<uint32_t>((now / 1000) % kWindowPeriodMs);
+    const bool inWindow = phaseMs < kAwakeWindowMs;
+    holdAwake(inWindow);
+    if (inWindow) {
+      sVetoWindow++;
+      // A host that gave up on this port never retries it; only a fresh attach
+      // does. If nothing has ticked for a while, present ourselves again.
+      if (!ticking && ++quietSeconds >= 8) {
+        quietSeconds = 0;
+        usbReplug(200);
+      }
+    }
+  }
+}
+
+}  // namespace
+
+bool usbHostPresent() { return sUsbHost; }
+
+void usbReplug(uint32_t ms) {
+  // Dropping the D+ pull-up looks to the host exactly like the cable being
+  // pulled and pushed back in, so enumeration starts over against a chip that
+  // is awake now. Same three register fields on the S3 as on the C3
+  // (soc/esp32s3/register/soc/usb_serial_jtag_struct.h:111-117).
+  USB_SERIAL_JTAG.conf0.pad_pull_override = 1;
+  USB_SERIAL_JTAG.conf0.dp_pullup = 0;
+  vTaskDelay(pdMS_TO_TICKS(ms ? ms : 200));
+  USB_SERIAL_JTAG.conf0.dp_pullup = 1;
+  USB_SERIAL_JTAG.conf0.pad_pull_override = 0;
+}
+
+void begin() {
+  static esp_pm_sleep_cbs_register_config_t cbs = {};
+  cbs.enter_cb = &enterCb;
+  cbs.exit_cb = &exitCb;
+  cbs.enter_cb_prior = 1;
+  cbs.exit_cb_prior = 1;
+  const esp_err_t rc = esp_pm_light_sleep_register_cbs(&cbs);
+  esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "pmlab_awake", &sNoSleep);
+  sStatsFromUs = esp_timer_get_time();
+  const bool ok = applyPm(false);
+  // Priority above the application so the return to USB is never queued behind
+  // a panel refresh. Small stack: it reads two registers and prints rarely.
+  xTaskCreate(&guardTask, "pmguard", 3072, nullptr, 5, nullptr);
+  Serial.printf("PM:begin cbs_rc=%d dfs=%d/%d pm_ok=%d guard=1 note=enter_cb_is_not_a_veto\n",
+                static_cast<int>(rc), sMinMhz, sMaxMhz, ok ? 1 : 0);
+}
+
+uint32_t arm(uint32_t seconds, ArmMode mode) {
+  if (seconds > kMaxArmSeconds) seconds = kMaxArmSeconds;
+  if (seconds == 0) {
+    disarm("arm 0");
+    return 0;
+  }
+  sMode = static_cast<uint8_t>(mode);
+  sArmedUntilUs = esp_timer_get_time() + static_cast<int64_t>(seconds) * 1000000LL;
+  applyPm(true);
+  return seconds;
+}
+
+void disarm(const char* why) {
+  sArmedUntilUs = 0;
+  applyPm(false);
+  holdAwake(false);
+  Serial.printf("PM:disarm %s\n", why ? why : "");
+}
+
+void tick() { /* the guard task owns the policy; loop() has nothing to do */ }
+
+bool setDfs(int minMhz, int maxMhz) {
+  if (minMhz <= 0 || maxMhz < minMhz) return false;
+  const int prevMin = sMinMhz, prevMax = sMaxMhz;
+  sMinMhz = minMhz;
+  sMaxMhz = maxMhz;
+  if (applyPm(sArmedUntilUs != 0)) return true;
+  sMinMhz = prevMin;
+  sMaxMhz = prevMax;
+  applyPm(sArmedUntilUs != 0);
+  return false;
+}
+
+Stats stats() {
+  Stats s = {};
+  s.entries = sEntries;
+  s.vetoDeadline = sVetoDeadline;
+  s.vetoWindow = sVetoWindow;
+  s.vetoUsb = sVetoUsb;
+  s.wouldEntries = sWouldEntries;
+  s.wouldSleepUs = sWouldSleepUs;
+  s.usbHost = sUsbHost;
+  s.sleptUs = sSleptUs;
+  s.longestUs = sLongestUs;
+  const int64_t now = esp_timer_get_time();
+  s.windowUs = static_cast<uint64_t>(now - sStatsFromUs);
+  s.armed = sArmedUntilUs != 0;
+  s.armLeftMs = s.armed ? static_cast<uint32_t>((sArmedUntilUs - now) / 1000) : 0;
+  return s;
+}
+
+void resetStats() {
+  sEntries = 0;
+  sVetoDeadline = 0;
+  sVetoWindow = 0;
+  sVetoUsb = 0;
+  sWouldEntries = 0;
+  sWouldSleepUs = 0;
+  sSleptUs = 0;
+  sLongestUs = 0;
+  sStatsFromUs = esp_timer_get_time();
+}
+
+void printStatus(Print& out) {
+  const Stats s = stats();
+  esp_pm_config_t cfg = {};
+  esp_pm_get_configuration(&cfg);
+  const uint32_t permille = s.windowUs ? static_cast<uint32_t>((s.sleptUs * 1000ULL) / s.windowUs) : 0;
+  out.printf(
+      "PM:armed=%d mode=%u left_ms=%lu usbhost=%d nosleep=%d dfs=%d/%d ls_cfg=%d entries=%lu slept_ms=%lu "
+      "window_ms=%lu resid_permille=%lu longest_ms=%lu offers=%lu offered_ms=%lu veto_usb=%lu veto_window=%lu\n",
+      s.armed ? 1 : 0, static_cast<unsigned>(sMode), static_cast<unsigned long>(s.armLeftMs), s.usbHost ? 1 : 0,
+      sNoSleepHeld ? 1 : 0, cfg.min_freq_mhz, cfg.max_freq_mhz, cfg.light_sleep_enable ? 1 : 0,
+      static_cast<unsigned long>(s.entries), static_cast<unsigned long>(s.sleptUs / 1000ULL),
+      static_cast<unsigned long>(s.windowUs / 1000ULL), static_cast<unsigned long>(permille),
+      static_cast<unsigned long>(s.longestUs / 1000UL), static_cast<unsigned long>(s.wouldEntries),
+      static_cast<unsigned long>(s.wouldSleepUs / 1000ULL), static_cast<unsigned long>(s.vetoUsb),
+      static_cast<unsigned long>(s.vetoWindow));
+}
+
+void dumpLocks(Print& out) {
+  out.println("PM:locks follow on stdout");
+  esp_pm_dump_locks(stdout);
+  fflush(stdout);
+}
+
+}  // namespace LightSleepLab
+
+#else  // !CONFIG_PM_ENABLE
+
+namespace LightSleepLab {
+void begin() { Serial.println("PM:begin unavailable (CONFIG_PM_ENABLE off)"); }
+void tick() {}
+uint32_t arm(uint32_t, ArmMode) { return 0; }
+void disarm(const char*) {}
+bool usbHostPresent() { return true; }
+void usbReplug(uint32_t) {}
+bool setDfs(int, int) { return false; }
+Stats stats() { return Stats{}; }
+void resetStats() {}
+void printStatus(Print& out) { out.println("PM:unavailable CONFIG_PM_ENABLE=0"); }
+void dumpLocks(Print& out) { out.println("PM:unavailable CONFIG_PM_ENABLE=0"); }
+}  // namespace LightSleepLab
+
+#endif  // CONFIG_PM_ENABLE

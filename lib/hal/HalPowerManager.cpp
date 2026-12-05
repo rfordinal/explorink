@@ -24,6 +24,26 @@
 #define HAL_HAS_BT_CONTROLLER 0
 #endif
 
+#if CONFIG_PM_ENABLE
+#include <esp_pm.h>
+
+namespace {
+// The two holds a Lock means under the power manager, created on first use so
+// nothing runs before esp_pm is configured. Leaked on purpose: they live as
+// long as the firmware does.
+esp_pm_lock_handle_t& cpuMaxLock() {
+  static esp_pm_lock_handle_t h = nullptr;
+  if (!h) esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "hal_lock_cpu", &h);
+  return h;
+}
+esp_pm_lock_handle_t& noSleepLock() {
+  static esp_pm_lock_handle_t h = nullptr;
+  if (!h) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "hal_lock_awake", &h);
+  return h;
+}
+}  // namespace
+#endif  // CONFIG_PM_ENABLE
+
 HalPowerManager powerManager;  // Singleton instance
 
 int HalPowerManager::lowPowerFloorMhz() {
@@ -53,6 +73,30 @@ void HalPowerManager::begin() {
 }
 
 void HalPowerManager::setPowerSaving(bool enabled) {
+#if CONFIG_PM_ENABLE
+  // Under the power manager this function must do nothing, and "nothing" is
+  // the safe answer rather than a lazy one.
+  //
+  // Arduino's setCpuFrequencyMhz() writes the clock through
+  // rtc_clk_cpu_freq_set_config_fast() and knows nothing about esp_pm
+  // (framework-arduinoespressif32 cores/esp32/esp32-hal-cpu.c:251-273, read on
+  // disk 2026-09-19). Two things then go wrong at once. The manager would
+  // undo the write at its next lock transition, so the throttle is a
+  // coin-flip; and on an S3 the MSPI clock for flash and PSRAM is bound to the
+  // CPU's clock source, so a switch below 80 MHz has to retune MSPI in the
+  // same breath -- which esp_pm does
+  // (components/esp_pm/pm_impl.c:708 ->
+  // esp_clk_utils_mspi_speed_mode_sync_before_cpu_freq_switching) and this
+  // path does not. See the LOW_POWER_FREQ comment in the header.
+  //
+  // Dynamic frequency scaling replaces this throttle wholesale: it is the same
+  // idea done by the component that owns the clock. What is lost is
+  // POWER_TELEMETRY's CPU-frequency buckets, which assume the firmware decides
+  // the clock and knows when it changed; under DFS it does not, and a bucket
+  // filled from here would be fiction. T-2033.
+  (void)enabled;
+  return;
+#else
   if (normalFreq <= 0) {
     return;  // invalid state
   }
@@ -99,6 +143,7 @@ void HalPowerManager::setPowerSaving(bool enabled) {
   }
 
   // Otherwise, no change needed
+#endif  // CONFIG_PM_ENABLE
 }
 
 void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
@@ -213,15 +258,42 @@ HalPowerManager::Lock::Lock() {
   }
   xSemaphoreGive(powerManager.modeMutex);
   if (valid) {
+#if CONFIG_PM_ENABLE
+    // The same promise this Lock has always made -- full speed until it goes
+    // out of scope -- said in the terms the power manager understands, plus
+    // one the old code did not have to make: no light sleep either.
+    //
+    // Both matter at the one call site that renders (ActivityManager.cpp:62).
+    // A panel waveform and its SPI bursts must not straddle a light sleep or
+    // an APB clock change, and under DFS the clock can move at any lock
+    // transition. This is the cheap half of T-2021: it covers the panel and
+    // everything a render pulls in behind it, and leaves the SD and radio
+    // paths that run outside a render still to do.
+    esp_pm_lock_acquire(cpuMaxLock());
+    esp_pm_lock_acquire(noSleepLock());
+#else
     // Immediately restore normal CPU frequency if currently in low-power mode
     powerManager.setPowerSaving(false);
+#endif
   }
 }
 
 HalPowerManager::Lock::~Lock() {
   xSemaphoreTake(powerManager.modeMutex, portMAX_DELAY);
+  const bool release = valid;
   if (valid) {
     powerManager.currentLockMode = None;
   }
   xSemaphoreGive(powerManager.modeMutex);
+#if CONFIG_PM_ENABLE
+  // Released after the mutex, and only when this instance is the one that
+  // took them: a refused Lock (one already held) never acquired anything, and
+  // releasing an unheld esp_pm lock is an error the manager logs.
+  if (release) {
+    esp_pm_lock_release(noSleepLock());
+    esp_pm_lock_release(cpuMaxLock());
+  }
+#else
+  (void)release;
+#endif
 }
