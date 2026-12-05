@@ -28,8 +28,29 @@
 // ESP_PM_NO_LIGHT_SLEEP lock, so the policy is built on those and the
 // callbacks are instrumentation only. LightSleepLab.cpp has the full account.
 //
+// **What light sleep actually does to USB here, which is worse than "gated".**
+// The S3 defines SOC_USB_SERIAL_JTAG_SUPPORTED and does NOT define
+// SOC_USB_SERIAL_JTAG_SUPPORT_LIGHT_SLEEP (pinned ESP-IDF
+// components/soc/esp32s3/include/soc/soc_caps.h:47), so every light sleep
+// takes the branch at components/esp_hw_support/sleep_modes.c:726-729 and
+// calls sleep_console_usj_pad_backup_and_disable(), which turns the USB PHY
+// pad and its bus clock off (sleep_console.c:33-35) and restores them on
+// wake. The host does not see a quiet device: it sees the cable come out and
+// go back in, at whatever rate the chip is sleeping -- and the manager will
+// sleep for any idle gap at or above configEXPECTED_IDLE_TIME_BEFORE_SLEEP,
+// which is milliseconds. That is the `state=addressed` the board died in on
+// 2026-09-19, and it is why the guard has to prevent the sleeps rather than
+// repair the link afterwards.
+//
+// **The hole this leaves in Guarded, measured nowhere and reasoned here**: the
+// guard decides from the host's start-of-frame counter, and a cable plugged in
+// *during* a sleep phase may never get far enough into enumeration to start
+// sending frames before the pad goes away again. Guarded is sound when a host
+// is already on the line at arm time -- the case it exists for -- and is not a
+// promise that a board already sleeping will notice a new cable.
+//
 // **Why the policy runs in its own task.** This board is flashed and driven
-// over the S3's native USB Serial/JTAG, which is gated while the chip sleeps.
+// over the S3's native USB Serial/JTAG, which that sleep path takes away.
 // A board that sleeps with nobody in the room is a board no host can reach --
 // not by console, not by esptool, and there is no external UART bridge here.
 // The guard task must put USB back on time, and `loop()` can block for a whole

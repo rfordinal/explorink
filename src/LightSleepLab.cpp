@@ -40,6 +40,14 @@ namespace {
 // actually slept.
 // ---------------------------------------------------------------------------
 
+// The callbacks run from the idle task inside esp_pm's own critical section,
+// which serialises them against that core only; the guard task and the console
+// task run wherever the scheduler puts them. So every counter and the
+// hold-state flag live under this spinlock rather than under `volatile`, which
+// orders nothing. Cheap: these are a handful of adds per second plus one per
+// sleep.
+portMUX_TYPE sMux = portMUX_INITIALIZER_UNLOCKED;
+
 volatile uint32_t sEntries = 0;
 volatile uint32_t sVetoDeadline = 0;
 volatile uint32_t sVetoWindow = 0;
@@ -57,6 +65,8 @@ volatile uint8_t sMode = static_cast<uint8_t>(ArmMode::Guarded);
 // not yet sampled the bus is treated as one with a computer on it.
 volatile bool sUsbHost = true;
 volatile bool sNoSleepHeld = false;
+// Set once in begin(); read by arm(). False means no guard task exists.
+volatile bool sGuardOk = false;
 
 int sMinMhz = 80;
 int sMaxMhz = 240;
@@ -65,37 +75,72 @@ esp_pm_lock_handle_t sNoSleep = nullptr;
 
 esp_err_t enterCb(int64_t expectedUs, void*) {
   // Instrumentation only. This CANNOT refuse the sleep -- see the block above.
+  portENTER_CRITICAL_SAFE(&sMux);
   sWouldEntries++;
   if (expectedUs > 0) sWouldSleepUs += static_cast<uint64_t>(expectedUs);
+  portEXIT_CRITICAL_SAFE(&sMux);
   return ESP_OK;
 }
 
+// `actualUs` is the wall clock esp_pm spent around esp_light_sleep_start(), and
+// it is measured whether or not that call returned ESP_OK (pinned ESP-IDF
+// pm_impl.c:866-873). So a sleep the chip refused at the last moment still
+// lands here with a small positive number: `entries` is "attempts the manager
+// carried through", not "sleeps the hardware completed", and a few hundred
+// microseconds of them are inside `slept_ms`. Nothing in the callback contract
+// distinguishes the two -- esp_pm_dump_locks' own reject counter needs
+// CONFIG_PM_PROFILING and is not exposed per sleep.
 esp_err_t exitCb(int64_t actualUs, void*) {
   if (actualUs > 0) {
+    portENTER_CRITICAL_SAFE(&sMux);
     sEntries++;
     sSleptUs += static_cast<uint64_t>(actualUs);
     if (actualUs > static_cast<int64_t>(sLongestUs)) sLongestUs = static_cast<uint32_t>(actualUs);
+    portEXIT_CRITICAL_SAFE(&sMux);
   }
   return ESP_OK;
 }
+
+// Both the guard task and the console task reconfigure the manager, and
+// esp_pm_configure() does part of its work (sleep_cpu_configure, retention
+// allocation) outside its own critical section -- pm_impl.c:505-507, before
+// the portENTER_CRITICAL at :508. Nothing documents it as reentrant, so one
+// mutex serialises every call this file makes. A plain mutex, not the
+// spinlock: esp_pm_configure can block.
+SemaphoreHandle_t sConfigMutex = nullptr;
 
 bool applyPm(bool lightSleep) {
   esp_pm_config_t cfg = {};
   cfg.max_freq_mhz = sMaxMhz;
   cfg.min_freq_mhz = sMinMhz;
   cfg.light_sleep_enable = lightSleep;
-  return esp_pm_configure(&cfg) == ESP_OK;
+  if (sConfigMutex) xSemaphoreTake(sConfigMutex, portMAX_DELAY);
+  const bool ok = esp_pm_configure(&cfg) == ESP_OK;
+  if (sConfigMutex) xSemaphoreGive(sConfigMutex);
+  return ok;
 }
 
+// Compare-and-set under the spinlock. Two tasks call this -- the guard every
+// second and the console inside arm()/disarm() -- and a plain check-then-act
+// loses either way round: two acquires leave the lock counted at 2 (esp_pm
+// locks are counted, pm_locks.c:107), so one release never frees it and the
+// board silently never sleeps again while the status line still says
+// nosleep=0.
 void holdAwake(bool hold) {
   if (!sNoSleep) return;
-  if (hold == sNoSleepHeld) return;
+  bool act = false;
+  portENTER_CRITICAL(&sMux);
+  if (hold != sNoSleepHeld) {
+    sNoSleepHeld = hold;
+    act = true;
+  }
+  portEXIT_CRITICAL(&sMux);
+  if (!act) return;
   if (hold) {
     esp_pm_lock_acquire(sNoSleep);
   } else {
     esp_pm_lock_release(sNoSleep);
   }
-  sNoSleepHeld = hold;
 }
 
 // The guard runs in its own task rather than in loop(). loop() is application
@@ -201,17 +246,29 @@ void begin() {
   cbs.enter_cb_prior = 1;
   cbs.exit_cb_prior = 1;
   const esp_err_t rc = esp_pm_light_sleep_register_cbs(&cbs);
-  esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "pmlab_awake", &sNoSleep);
+  sConfigMutex = xSemaphoreCreateMutex();
+  // Both of these are checked, and arm() refuses without them, because either
+  // failure turns Guarded into Force -- the mode that cost board B. Without
+  // the lock, holdAwake() is a no-op and "never sleep while a computer is on
+  // the line" silently stops being true; without the guard task, nothing
+  // disarms, nothing holds the awake window, and nothing puts USB back.
+  const esp_err_t lockRc = esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "pmlab_awake", &sNoSleep);
   sStatsFromUs = esp_timer_get_time();
   const bool ok = applyPm(false);
   // Priority above the application so the return to USB is never queued behind
   // a panel refresh. Small stack: it reads two registers and prints rarely.
-  xTaskCreate(&guardTask, "pmguard", 3072, nullptr, 5, nullptr);
-  Serial.printf("PM:begin cbs_rc=%d dfs=%d/%d pm_ok=%d guard=1 note=enter_cb_is_not_a_veto\n",
-                static_cast<int>(rc), sMinMhz, sMaxMhz, ok ? 1 : 0);
+  sGuardOk = xTaskCreate(&guardTask, "pmguard", 3072, nullptr, 5, nullptr) == pdPASS;
+  Serial.printf("PM:begin cbs_rc=%d lock_rc=%d dfs=%d/%d pm_ok=%d guard=%d note=enter_cb_is_not_a_veto\n",
+                static_cast<int>(rc), static_cast<int>(lockRc), sMinMhz, sMaxMhz, ok ? 1 : 0,
+                sGuardOk ? 1 : 0);
 }
 
 uint32_t arm(uint32_t seconds, ArmMode mode) {
+  // Refuse rather than arm something nothing can stop or disarm. See begin().
+  if (!sNoSleep || !sGuardOk) {
+    Serial.printf("PM:refused arm -- lock=%d guard=%d\n", sNoSleep ? 1 : 0, sGuardOk ? 1 : 0);
+    return 0;
+  }
   if (seconds > kMaxArmSeconds) seconds = kMaxArmSeconds;
   if (seconds == 0) {
     disarm("arm 0");
@@ -267,7 +324,10 @@ Stats stats() {
   const int64_t now = esp_timer_get_time();
   s.windowUs = static_cast<uint64_t>(now - sStatsFromUs);
   s.armed = sArmedUntilUs != 0;
-  s.armLeftMs = s.armed ? static_cast<uint32_t>((sArmedUntilUs - now) / 1000) : 0;
+  // Clamped: between the deadline passing and the guard's next tick the
+  // difference is negative, and the cast printed left_ms as about 4.29e9.
+  const int64_t leftUs = s.armed ? (sArmedUntilUs - now) : 0;
+  s.armLeftMs = leftUs > 0 ? static_cast<uint32_t>(leftUs / 1000) : 0;
   return s;
 }
 
@@ -290,14 +350,15 @@ void printStatus(Print& out) {
   const uint32_t permille = s.windowUs ? static_cast<uint32_t>((s.sleptUs * 1000ULL) / s.windowUs) : 0;
   out.printf(
       "PM:armed=%d mode=%u left_ms=%lu usbhost=%d nosleep=%d dfs=%d/%d ls_cfg=%d entries=%lu slept_ms=%lu "
-      "window_ms=%lu resid_permille=%lu longest_ms=%lu offers=%lu offered_ms=%lu veto_usb=%lu veto_window=%lu\n",
+      "window_ms=%lu resid_permille=%lu longest_ms=%lu offers=%lu offered_ms=%lu veto_usb=%lu veto_window=%lu "
+      "veto_deadline=%lu\n",
       s.armed ? 1 : 0, static_cast<unsigned>(sMode), static_cast<unsigned long>(s.armLeftMs), s.usbHost ? 1 : 0,
       sNoSleepHeld ? 1 : 0, cfg.min_freq_mhz, cfg.max_freq_mhz, cfg.light_sleep_enable ? 1 : 0,
       static_cast<unsigned long>(s.entries), static_cast<unsigned long>(s.sleptUs / 1000ULL),
       static_cast<unsigned long>(s.windowUs / 1000ULL), static_cast<unsigned long>(permille),
       static_cast<unsigned long>(s.longestUs / 1000UL), static_cast<unsigned long>(s.wouldEntries),
       static_cast<unsigned long>(s.wouldSleepUs / 1000ULL), static_cast<unsigned long>(s.vetoUsb),
-      static_cast<unsigned long>(s.vetoWindow));
+      static_cast<unsigned long>(s.vetoWindow), static_cast<unsigned long>(s.vetoDeadline));
 }
 
 void dumpLocks(Print& out) {

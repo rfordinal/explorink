@@ -4043,7 +4043,26 @@ void loop() {
                 "CMD: was being ignored",
                 head, (head >= 32 && head < 127) ? static_cast<char>(head) : '?', pending);
       }
-      logSerial.read();
+      // Drain the whole stuck line, not one byte. One byte per five seconds
+      // is five seconds times however many bytes are wedged, and a torn write
+      // leaves more than one: measured 2026-12-05, after a forced light-sleep
+      // run on a T5 S3 Pro every CMD: was ignored for minutes while the board
+      // was plainly alive and still logging. Light sleep makes that the normal
+      // case rather than a rarity, because each sleep takes the USB
+      // Serial/JTAG pad down mid-transfer (docs/power-management.md, "Light
+      // sleep on the T5 S3 Pro").
+      //
+      // Stops at a newline so a CMD: that arrived behind the garbage survives,
+      // and at 'C' for the same reason. The cap is belt and braces against a
+      // peer that never stops talking.
+      int drained = 0;
+      while (logSerial.available() > 0 && drained < 256) {
+        const int next = logSerial.peek();
+        if (next == 'C') break;
+        logSerial.read();
+        ++drained;
+        if (next == 0x0A) break;  // newline: a CMD: behind the garbage survives
+      }
       lastHead = -1;
       headSince = 0;
     }

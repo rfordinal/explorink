@@ -80,11 +80,17 @@ Three consequences for anybody running this bench:
 - **A serial read can die mid-command**, with
   `device reports readiness to read but returned no data`. `CMD:PM FORCE`
   sleeps before its own reply is finished. Catch it; the command landed.
+- **A forced leg usually comes back with the `CMD:` parser wedged**, which
+  reads exactly like a dead board: the log keeps streaming, the uptime climbs,
+  and every command is ignored. The firmware only consumes serial when the
+  first buffered byte is `C`, and a sleep that takes the USB pad down
+  mid-transfer leaves a partial write at the head. It clears itself -- the
+  stuck-head drain in `main.cpp` fires after 5 s -- so **wait and retry rather
+  than resetting**, and never pulse DTR/RTS on an S3 to "fix" it.
 - **Read the counters before anything resets them.** On 2026-12-05 a
-  `CMD:PM` after a 150 s forced leg answered nothing inside a 2 s window, the
-  next command was `CMD:PM RESET`, and that leg's residency was gone. Retry
-  the read until a `PM:armed=` line actually comes back -- the board answers
-  slowly at a 40 MHz floor.
+  `CMD:PM` after a 150 s forced leg answered nothing inside a 2 s window (the
+  wedge above), the next command was `CMD:PM RESET`, and that leg's residency
+  was gone. Retry until a `PM:armed=` line actually comes back.
 
 ## CMD:BLE
 
@@ -167,23 +173,37 @@ map screen, charging disabled, DFS 40/240, 90 to 240 s per leg.** Light sleep, a
 the console. The full account, the residency numbers and what they mean is
 [`power-management.md`](power-management.md), "Light sleep on the T5 S3 Pro".
 
-| state | VBUS | against its own control |
-|---|---|---|
-| awake, radio down | 87.65 to 88.02 mA | -- |
-| **light sleep, radio down**, 72.6 % residency | 76.68 to 76.89 mA | **-11.0 mA** |
-| awake, advertising | 95.21 mA | **+7.6 mA** for the radio |
-| **light sleep, advertising**, 59.0 % residency | 86.97 mA | **-8.2 mA** |
-| map screen, awake, receiver running | 104.23 to 108.88 mA | -- |
-| **map screen, light sleep**, 67.9 % residency | 88.02 mA | **-16 to -21 mA** |
-| map screen, light sleep, **with the SD power hold** | 91.96 mA | 61.1 % residency |
+Three binaries, named per row because two of the rows pool them: **A** is
+`elf d7d0318a` (light sleep, no crystal flag), **B** adds
+`CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP` (`elf a52ba445`), **C** adds
+the SD power hold (`elf f7320140`).
+
+| state | binary | VBUS | against its own control |
+|---|---|---|---|
+| awake, radio down | A, B | 87.65 to 88.02 mA | -- |
+| **light sleep, radio down**, 72.6 % residency | A, B | 76.68 to 76.89 mA | **about -11 mA** |
+| awake, advertising | B | 95.21 mA | **+7.2 to +7.6 mA** for the radio |
+| **light sleep, advertising**, 59.0 % residency | B | 86.97 mA | **-8.2 mA** |
+| map screen, awake, receiver running | B | 104.23 to 108.88 mA | -- |
+| **map screen, light sleep**, 67.9 % residency | B | 88.02 mA | **-16 to -21 mA** |
+| map screen, light sleep, **with the SD power hold** | C | 91.96 mA | 61.1 % residency |
+
+**The two pooled rows hold one leg from each of A and B.** Within a binary the
+sleep saving is 10.9 mA (A) and 11.2 mA (B) -- the point of pooling them is
+that the crystal flag changes nothing while the radio is down, which is what
+those two legs were run to show.
 
 Controls at one setting agreed to **0.15 mA** across a 240 s sleep leg and to
-**0.37 mA** across a four-leg run, which is what makes an 8 mA answer
-readable. **The map legs are the exception and their row says so**: a map with
+**0.37 mA** across a five-leg run, which is what makes an 8 mA answer
+readable. **The advertising pair is the exception that has no control of its
+own**: that state was metered once, and its row inherits its confidence from
+the radio-down controls around it rather than from a repeat. **The map legs are the exception and their row says so**: a map with
 a receiver acquiring put its two controls **4.65 mA** apart, so that row is a
 range. **The derived figure that matters is not in the table**: with the
 CPU actually asleep the board still draws **72.8 mA**, so light sleep is worth
-about 15 mA of this device's roughly 91 mA idle and the rest is board.
+about **15 mA of the 87.8 mA this binary idles at** and the rest is board. The
+91 mA this project quotes for idle is the 2026-12-04 binary, which has no
+`esp_pm` and a different clock floor -- not the baseline for this saving.
 
 ## What this bench cannot do
 

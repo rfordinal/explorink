@@ -31,14 +31,28 @@ namespace {
 // The two holds a Lock means under the power manager, created on first use so
 // nothing runs before esp_pm is configured. Leaked on purpose: they live as
 // long as the firmware does.
+//
+// A failed create is logged rather than swallowed. It leaves the handle null,
+// esp_pm_lock_acquire(nullptr) answers ESP_ERR_INVALID_ARG (pinned ESP-IDF
+// pm_locks.c:102-104), and the Lock around every render would then protect
+// nothing -- a panel waveform could straddle a clock switch or a light sleep
+// with no sign anywhere. The check-then-act is safe only because
+// HalPowerManager allows one valid Lock at a time (see Lock::Lock below); if
+// that ever changes, these need a mutex.
 esp_pm_lock_handle_t& cpuMaxLock() {
   static esp_pm_lock_handle_t h = nullptr;
-  if (!h) esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "hal_lock_cpu", &h);
+  if (!h) {
+    const esp_err_t rc = esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "hal_lock_cpu", &h);
+    if (rc != ESP_OK) LOG_ERR("PWR", "CPU_FREQ_MAX lock create failed: %d", static_cast<int>(rc));
+  }
   return h;
 }
 esp_pm_lock_handle_t& noSleepLock() {
   static esp_pm_lock_handle_t h = nullptr;
-  if (!h) esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "hal_lock_awake", &h);
+  if (!h) {
+    const esp_err_t rc = esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "hal_lock_awake", &h);
+    if (rc != ESP_OK) LOG_ERR("PWR", "NO_LIGHT_SLEEP lock create failed: %d", static_cast<int>(rc));
+  }
   return h;
 }
 }  // namespace
@@ -147,6 +161,23 @@ void HalPowerManager::setPowerSaving(bool enabled) {
 }
 
 void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
+#if CONFIG_PM_ENABLE
+  // Automatic light sleep arms a timer wake source and leaves it armed.
+  // esp_pm_configure(light_sleep_enable=true) calls
+  // esp_sleep_enable_timer_wakeup(0) (pinned ESP-IDF pm_impl.c:522) and every
+  // sleep re-sets the duration (:862); both land in the same persistent
+  // s_config the deep-sleep path reads, and deep_sleep_start() clears
+  // neither. So a device that deep-sleeps while light sleep is still armed
+  // wakes on that stale timer instead of staying off -- immediately, since
+  // the duration is 0 whenever no light sleep has actually run yet.
+  //
+  // esp_pm_configure(false) does disable the source on its own (:527), so the
+  // hole is only ever open between an arm and its disarm -- which is exactly
+  // where this board's own inactivity sleep can fire, because serial traffic
+  // is not activity. One call closes it for every path into deep sleep.
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+#endif
+
 #ifdef ENABLE_SERIAL_LOG
   // Tear down HWCDC so the host sees a clean disconnect and the peripheral
   // doesn't hold power domains that interfere with USB-powered GPIO wake.

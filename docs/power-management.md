@@ -1393,10 +1393,18 @@ left.
 
 **And the saving is 15 mA, not 91.** Solving
 `76.89 = 0.726 x I_sleep + 0.274 x 87.75` gives **72.8 mA at VBUS with the CPU
-asleep**. So the board with its processor stopped still draws 83 % of what it
-draws with the processor running an idle Home screen. Light sleep is worth
-about **15 mA of the roughly 91 mA** this device idles at, and a realistic duty
-cycle delivers less than that.
+asleep**. So the board with its processor stopped still draws **83 % of what it
+draws with the processor running an idle Home screen**, and light sleep is
+worth about **15 mA of the 87.8 mA this binary idles at** -- 17 % -- with a
+realistic duty cycle delivering less.
+
+**The 91 mA figure this project quotes for idle is a different binary and is
+not the comparison here.** It was measured 2026-12-04 on `gnss-rail-linger`
+(91.29 to 91.53 mA), which has no `esp_pm` at all and idles at the old 80 MHz
+throttle. Nothing in this session idles at 91: Home is 87.7 to 88.0 at DFS
+40/240, 95.6 to 102.8 at 80/240 and 108.0 pinned at 240. Against that older
+binary the saving would be about 14.5 mA, but the two differ in the clock
+floor as well as in sleeping, so the honest statement is the one above.
 
 **That is the finding, and it redirects the campaign.** Every light-sleep plan
 in this repo was written for the X4, where the CPU and its radio are most of
@@ -1406,8 +1414,29 @@ Home screen leaves powered -- is the bigger half and nothing has priced any of
 it. The next lever is the board's floor, not the processor.
 `[open]`: no breakdown of that 72.8 mA exists.
 
-**Every sleep is about 50 ms and that is not the chip's limit.** `longest_ms`
-was 50 in both runs, across thousands of entries. `vApplicationSleep()` sleeps
+**Every sleep is capped at about 50 ms and that is not the chip's limit.**
+`longest_ms` was 50 in every run, across thousands of entries. **The average is
+the cap only with the radio down**: 47.2 ms a sleep on Home with nothing else
+running (174,188 ms over 3,693 entries), but 29.2 ms with the radio
+advertising and 34.9 ms on the map, because both wake the CPU before the cap.
+
+**The other end is 8 ms**, and it is what makes this board's USB behave the
+way it does. The manager sleeps for any idle gap at or above
+`CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP` ticks -- 8, at
+`CONFIG_FREERTOS_HZ=1000` on this env, read off the generated
+`sdkconfig.t5s3pro` -- so during an armed window the chip is entering and
+leaving sleep tens of times a second. **Each one takes the USB Serial/JTAG
+pad down with it**: the S3 defines `SOC_USB_SERIAL_JTAG_SUPPORTED` and not
+`SOC_USB_SERIAL_JTAG_SUPPORT_LIGHT_SLEEP` (`components/soc/esp32s3/include/
+soc/soc_caps.h:47`), so every sleep runs
+`sleep_console_usj_pad_backup_and_disable()`
+(`components/esp_hw_support/sleep_modes.c:726-729`), which turns the PHY pad
+and its bus clock off (`sleep_console.c:33-35`). The host does not see a
+quiet device, it sees the cable coming out and going back in at that rate --
+which is the `state=addressed` a board was lost in on 2026-09-19, and the
+reason the guard has to stop the sleeps rather than repair the link after
+them. This env is also **dual core** (`CONFIG_FREERTOS_NUMBER_OF_CORES=2`),
+which is why the lab's counters sit under a spinlock rather than `volatile`. `vApplicationSleep()` sleeps
 for the smaller of the FreeRTOS idle time and the next `esp_timer` alarm
 (pinned ESP-IDF `components/esp_pm/pm_impl.c:844-857`), so the cap is whatever
 timer this firmware re-arms soonest. Longer sleeps need the loop parked, which
@@ -1447,9 +1476,16 @@ makes the pair readable: the radio-down legs reproduce the previous binary to
 differs by exactly this option.
 
 **A live radio costs about the same asleep as awake.** Advertising costs
-+7.6 mA awake (95.21 against 87.65). Solving the sleep leg the same way as
-above gives **81.2 mA asleep with the radio up** against 72.8 mA with it down,
-so +8.4 mA. The powered crystal the flag pays for is somewhere inside that
+**+7.2 to +7.6 mA awake** -- 95.21 against the radio-down control before it
+(87.65) and the one after it (88.02). Solving the sleep leg the same way as
+above gives about **81 mA asleep with the radio up** against 72.8 mA with it
+down, so roughly +8 mA.
+
+**This pair is the one leg of the session with no control at its own
+setting**, against this bench's own A-B-A rule: awake-advertising was metered
+once, and it is the noisiest Home leg of the day (sample sd 22.4 mA against
+4.7 radio-down). The 0.15 mA agreement quoted elsewhere belongs to the
+radio-down controls and does not license extra precision here. `[open]` The powered crystal the flag pays for is somewhere inside that
 8.4 mA and is not separable from the radio's own draw on this bench. `[open]`
 
 **Residency drops because the radio wakes the CPU, not because sleeps are
@@ -1470,8 +1506,10 @@ receiver running and no fix, 150 s forced arm:
 | **map, forced light sleep** | **88.02 mA** | **67.9 %** |
 
 **67.9 % against Home's 72.6 %**, so the render loop costs about five points of
-residency and no more. Solving the leg the same way gives **79.3 mA asleep on
-the map** against 106.5 mA awake.
+residency and no more. Solving the leg against each control in turn gives
+**78 to 80 mA asleep on the map** against 104 to 109 mA awake -- a range for
+the same reason the saving below is one, and not the single 79.3 mA the
+averaged control would suggest.
 
 **Read the saving as a range, not a number.** The two map controls are
 **4.65 mA apart** -- a map with a receiver acquiring is a noisier state than
@@ -1488,14 +1526,26 @@ measurable.** Same map leg, same screen, two binaries:
 
 | map, 150 s forced arm | residency | VBUS |
 |---|---|---|
-| without the SD hold | 67.9 % | 88.02 mA |
-| **with the SD hold** | **61.1 %** | 91.96 mA |
+| without the SD hold (`elf a52ba445`) | 67.9 % | 88.02 mA |
+| **with the SD hold** (`elf f7320140`) | **61.1 %** | 91.96 mA |
 
 **Read the residency column, not the current one.** A map with a receiver
 acquiring put its awake controls 4.65 mA apart in one run and 5.67 mA in the
 other, so a 4 mA difference between runs is inside the noise. Residency is a
 counter the chip keeps about itself and it is the same leg definition both
-times: **6.8 points**, about a tenth of the sleep the map had.
+times: **6.7 points**, about a tenth of the sleep the map had.
+
+**How strong that is: one uninterleaved pair, 22 minutes apart, no
+replicate.** The two runs differ in more than the binary, and the differences
+all push the same way. The with-hold run was a fresh boot about 35 s before
+its first leg; its awake controls sit 1.3 and 2.4 mA above the other run's;
+its sample scatter is higher in every leg; and its console shows the map in a
+different state (one group marker drawn against none, an extra label pass)
+with the receiver at a different point of acquisition. Residency answers to
+how much work the map is doing, not only to the hold. **So take the direction
+as established and the magnitude as provisional** -- settling it needs legs
+that alternate between the two binaries rather than bracket one with the
+other. `[open]`
 
 So the SD is touched often enough on the map -- tile reads and the writes that
 go with a session -- that the hold is wide in practice. That is the trade:
@@ -1524,9 +1574,11 @@ same panel rails, PSRAM and regulators we do -- so it is an *upper* bound on a
 busy CPU, not a lower bound on the board. **Do not re-run this experiment.**
 T-2138 needs a switch per suspect, or the gauge's own current with USB out.
 
-**One thing it did leave behind: the standard deviation names the state.** A
-firmware leg scatters about 5 mA sample to sample; the bootloader scatters
-0.3 to 0.5 mA. That is how the run above was caught leaving the board in the
+**One thing it did leave behind: the standard deviation names the state.** Our
+firmware scatters 2.9 to 5.7 mA sample to sample on an idle Home screen -- and
+12 to 27 mA on the map or in a sleep leg -- while the bootloader scatters
+**0.3 to 0.5 mA**. The gap to anything of ours is what carries the test, not
+any one figure for "a firmware leg". That is how the run above was caught leaving the board in the
 bootloader when its own reset was supposed to have brought the app back -- the
 "firmware" control leg had the bootloader's signature and two `CMD:` lines got
 no answer.
@@ -1544,9 +1596,15 @@ predicted: below 80 MHz the S3 must retune MSPI for flash and PSRAM, and only
 
 The ladder itself is **not published as a measurement**. In the first pass the
 two legs taken at the same 80/240 setting came out **102.83 mA and 95.62 mA**,
-7.2 mA apart, with nothing intentionally changed between them; the cause was
-not found. A-B-A at one setting is what makes a number here, and the sleep
-table above has it. A DFS ladder needs its own pass with controls between every
+7.2 mA apart. They were the first and the last leg of that run, and the run did
+plenty in between: a guarded arm, a 150 s forced sleep, the radio up, a lock
+dump, a 90 s forced sleep and the radio down again. **The console names a
+candidate nobody has chased**: that last `CMD:BLE OFF` logged
+`advertising restart failed; the activity task will retry every 1000 ms`, so
+the second leg ran with a 1 Hz retry loop in it -- which would raise it, and it
+is the lower of the two. So the drift is unexplained rather than
+uninvestigable. A-B-A at one setting is what makes a number here, and the sleep
+table above has it; a DFS ladder needs its own pass with controls between every
 rung. `[open]`
 
 ## `CONFIG_PM_ENABLE` alone saves nothing while the radio is up
