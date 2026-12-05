@@ -183,9 +183,20 @@ Boards and what they get:
 
 | Board | Portrait screen | Layout |
 |---|---|---|
-| X4, X4 Pro | 480x800 | the X4 arrays, unscaled |
-| X3 | 528x792 | the X3 arrays, unscaled |
-| T5 S3 Pro | 540x960 | X4 arrays scaled x1.125 / x1.2 |
+| X4 | 480x800 | the X4 arrays, unscaled; side boxes stacked on the right |
+| X4 Pro | 480x800 | the X4 front arrays; side boxes **split**, one per edge, centred on y 240 |
+| X3 | 528x792 | the X3 arrays, unscaled; side boxes split, one per edge, at y 155 |
+| T5 S3 Pro | 540x960 | X4 arrays scaled x1.125 / x1.2; side boxes stacked on the right |
+
+**The side boxes follow the side keys, and the X4 Pro's are on opposite edges.**
+`Up` is GPIO0 on the left edge, `Down` is GPIO7 on the right
+(`BoardConfig.h`, `XTEINK_X4_PRO`). Until 2026-12-05 the split layout was gated
+on `deviceIsX3()` alone, so the X4 Pro stacked `+` and `-` on the right like an
+X4, and `+` named a key on the other side of the device. Now
+`HintGeometry::sideBoxesSplit()` covers both boards and
+`HintGeometry::splitSideBoxTopY()` places the box. The X4 Pro's 240 is
+**measured on the glass**, 2026-12-05: a 40 px ruler pushed with
+`CMD:SHOWIMAGE`, both keys centred on y 240 and spanning y 180 to 300.
 
 `BoardConfig::ACTIVE.displayHeight` is the portrait width (the profile stores the
 panel's native landscape size), which is how `HintGeometry` answers without a

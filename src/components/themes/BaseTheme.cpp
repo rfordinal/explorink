@@ -317,10 +317,10 @@ Rect BaseTheme::buttonHintsRect(const GfxRenderer& renderer) const {
 
 Rect BaseTheme::sideButtonHintsFootprint(const GfxRenderer& renderer) const {
   const int screenWidth = renderer.getScreenWidth();
-  if (gpio.deviceIsX3()) {
+  if (HintGeometry::sideBoxesSplit()) {
     // Both sides, so the rect spans the full width -- the two boxes are the left
     // and the right edge of the same band.
-    return Rect{0, kSideHintX3Y, screenWidth, sideHintHeight()};
+    return Rect{0, HintGeometry::splitSideBoxTopY(kSideHintX3Y, sideHintHeight()), screenWidth, sideHintHeight()};
   }
   // Out to the right edge and one margin taller than this theme's own stack,
   // because this method is not virtual and has to cover every theme's boxes,
@@ -359,9 +359,9 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   const int buttonHeight = sideHintHeight();
   const int buttonMargin = sideHintMargin();
 
-  if (gpio.deviceIsX3()) {
-    // X3 layout: Up on left side, Down on right side, positioned higher
-    constexpr int x3ButtonY = kSideHintX3Y;
+  if (HintGeometry::sideBoxesSplit()) {
+    // X3 / X4 Pro layout: Up on left side, Down on right side, beside the keys
+    const int x3ButtonY = HintGeometry::splitSideBoxTopY(kSideHintX3Y, buttonHeight);
 
     // White backing first, same reason as the X4 branch below: drawRect
     // strokes only the outline, so without this the live map shows through.
@@ -524,10 +524,10 @@ bool BaseTheme::sideHintBox(const int index, const int portraitWidth, const int 
   const int screenWidth = portraitWidth;
   const int width = sideHintWidth();
   const int height = sideHintHeight();
-  if (gpio.deviceIsX3()) {
-    // X3 puts one box per side rather than stacking them: top = left edge.
+  if (HintGeometry::sideBoxesSplit()) {
+    // One box per side rather than stacked: top = left edge.
     const int x = (index == 0) ? sideHintMargin() : screenWidth - sideHintMargin() - width;
-    out = Rect{x, kSideHintX3Y, width, height};
+    out = Rect{x, HintGeometry::splitSideBoxTopY(kSideHintX3Y, height), width, height};
     return true;
   }
   out = Rect{screenWidth - sideHintMargin() - width, sideHintX4TopY() + index * height, width, height};
