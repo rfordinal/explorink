@@ -4498,13 +4498,17 @@ bool MapActivity::swapChrome() {
   // Nothing was snapshotted (the screen never drew a full frame, or the heap said
   // no), so there is no map to put back and the caller has to re-render.
   if (!chromeFront_.bits) return false;
+  // Both strips or neither. The side snapshot is taken over the boxes' footprint
+  // in every mode (composeViewport()), so a missing one means the heap refused
+  // it -- and a swap without it would draw the boxes into the framebuffer and
+  // refresh only the front band, which is the "+/- gone from the glass but
+  // present in CMD:SCREENSHOT" bug this replaced.
+  if (!chromeSide_.bits) return false;
   const Rect front = chromeFront_.rect;
   const Rect side = chromeSide_.rect;
 
   if (!restoreRegion(chromeFront_)) return false;
-  // The side boxes exist only in the mode that draws them, so an absent snapshot
-  // here is normal rather than a failure.
-  if (chromeSide_.bits) restoreRegion(chromeSide_);
+  if (!restoreRegion(chromeSide_)) return false;
 
   // Draws whatever the mode wants over the restored map: the boxes, or the
   // padlock, or nothing at all. The snapshots are deliberately kept -- their
@@ -8362,7 +8366,14 @@ void MapActivity::composeViewport(int32_t latE7, int32_t lonE7, uint8_t headingS
     const int chromeBand = UITheme::getInstance().chromeBandHeight();
     captureRegion(chromeFront_,
                   Rect{0, renderer.getScreenHeight() - chromeBand, renderer.getScreenWidth(), chromeBand});
-    captureRegion(chromeSide_, GUI.sideButtonHintsRect(renderer));
+    // The footprint, not sideButtonHintsRect(): that one is empty while the
+    // panel is locked, so a frame composed under the lock (a zoom, a menu close,
+    // a new fix) stored no side snapshot. Unlocking then drew the boxes into the
+    // framebuffer and refreshed only the front band -- the boxes were in
+    // CMD:SCREENSHOT and missing on the glass. Reproduced in the simulator with
+    // CROSSPOINT_SIM_PANEL_WINDOWS=1, 2026-12-05 (docs/touch-modes.md, "The side
+    // snapshot is taken in every mode, locked or not").
+    captureRegion(chromeSide_, GUI.sideButtonHintsFootprint(renderer));
   }
 
   // Composited last, over the map's own bottom-edge pixels rather than into

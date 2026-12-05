@@ -315,16 +315,28 @@ Rect BaseTheme::buttonHintsRect(const GfxRenderer& renderer) const {
   return Rect{0, renderer.getScreenHeight() - height, renderer.getScreenWidth(), height};
 }
 
-Rect BaseTheme::sideButtonHintsRect(const GfxRenderer& renderer) const {
+Rect BaseTheme::sideButtonHintsFootprint(const GfxRenderer& renderer) const {
   const int screenWidth = renderer.getScreenWidth();
-  if (!TouchPolicy::hintsVisible()) return Rect{0, 0, 0, 0};  // drawSideButtonHints() draws nothing then
   if (gpio.deviceIsX3()) {
     // Both sides, so the rect spans the full width -- the two boxes are the left
     // and the right edge of the same band.
     return Rect{0, kSideHintX3Y, screenWidth, sideHintHeight()};
   }
-  return Rect{screenWidth - sideHintMargin() - sideHintWidth(), sideHintX4TopY(), sideHintWidth(),
-              sideHintHeight() * 2};
+  // Out to the right edge and one margin taller than this theme's own stack,
+  // because this method is not virtual and has to cover every theme's boxes,
+  // not only Base's. LyraTheme (the default) draws them flush right, 4 px past
+  // where Base's margin ends, and its two 78 px boxes plus a 5 px gap stand
+  // 161 px tall against Base's 160 (LyraTheme.cpp, sideHintBox()). A rect cut
+  // to Base's numbers left that column and that row out of every refresh and
+  // every snapshot taken with it. Too big costs a few pixels of refreshed map;
+  // too small leaves stale chrome on the glass.
+  const int x = screenWidth - sideHintMargin() - sideHintWidth();
+  return Rect{x, sideHintX4TopY(), screenWidth - x, sideHintHeight() * 2 + sideHintMargin()};
+}
+
+Rect BaseTheme::sideButtonHintsRect(const GfxRenderer& renderer) const {
+  if (!TouchPolicy::hintsVisible()) return Rect{0, 0, 0, 0};  // drawSideButtonHints() draws nothing then
+  return sideButtonHintsFootprint(renderer);
 }
 
 void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn, int fontId,

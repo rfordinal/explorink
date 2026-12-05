@@ -355,6 +355,11 @@ class BaseTheme {
   // aborted the device (measured 2026-08-17, crash_report.txt:
   // Ssd1677Driver::displayWindow -> operator new -> bad_alloc -> terminate).
   Rect sideButtonHintsRect(const GfxRenderer& renderer) const;
+  // Where those boxes sit whenever they are drawn, whether or not they are drawn
+  // right now. sideButtonHintsRect() answers "what is on the glass"; this answers
+  // "what a mode change can put there", which is the question for a snapshot that
+  // has to outlive a touch lock -- see MapActivity::swapChrome().
+  Rect sideButtonHintsFootprint(const GfxRenderer& renderer) const;
   // Where a tap counts as pressing a hardware button, in portrait logical
   // coordinates (the hint boxes are always painted in portrait, whatever the
   // reader is rotated to). `index` is HalGPIO's front-button order, 0 = BTN_BACK

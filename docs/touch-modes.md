@@ -440,9 +440,6 @@ it later, the way the option popup already saves the map under an open dialog:
   everything, so one union wins. Once a window costs in proportion to its area,
   two small far-apart rects beat one union that spans mostly untouched panel --
   revisit `swapChrome()` then rather than assuming it still holds.
-- **Two rectangles, never their union.** The bottom band and the side boxes are
-  far apart; one rect covering both would be 540 x 546 on a T5 S3 Pro, about
-  37 kB, against roughly 4 kB for the pair.
 - **The band is snapshotted at `UITheme::chromeBandHeight()`**, the tallest
   chrome any mode draws, not at the current mode's height. The boxes are taller
   than the padlock strip, so a snapshot sized for the padlock would leave a
@@ -450,6 +447,43 @@ it later, the way the option popup already saves the map under an open dialog:
 - The snapshot obeys the same heap reserve the menu backdrop does. If there is no
   room, or no full frame has been drawn yet, `swapChrome()` returns false and the
   caller falls back to the full render.
+
+### The side snapshot is taken in every mode, locked or not
+
+**Bug, found 2026-12-05 (X4 Pro report, reproduced in the simulator).** The side
+snapshot used to be taken over `sideButtonHintsRect()`, which is empty while the
+panel is locked (`BaseTheme.cpp`, `if (!TouchPolicy::hintsVisible()) return
+Rect{0, 0, 0, 0}`). So:
+
+1. lock (home-key double tap): the boxes go, the padlock comes;
+2. any full frame while locked -- a zoom, a menu close that re-renders, a new
+   fix -- stores **no** side snapshot;
+3. unlock: `swapChrome()` restored the front band only, `drawMapButtonHints()`
+   drew `+`/`-` into the framebuffer, and the window refreshed was the front band
+   alone.
+
+`+`/`-` were then in `CMD:SCREENSHOT` and **missing on the glass** until the next
+full frame. A framebuffer screenshot cannot show this bug; only the glass can.
+Locking and unlocking with no full frame in between did not trigger it, because
+the snapshot from the unlocked frame was still held.
+
+Fix: the side snapshot is taken over `sideButtonHintsFootprint()`, where the
+boxes sit whenever they are drawn, so it survives a lock. `swapChrome()` now
+refuses (full render) when either snapshot is missing, so a heap refusal of the
+side one cannot bring the bug back.
+
+Second defect fixed with it: `sideButtonHintsRect()` was cut to Base's numbers
+(4 px margin, 160 px stack), while Lyra -- the default theme, and what the X4 Pro
+draws -- puts the boxes flush right and 161 px tall. The rect missed Lyra's
+rightmost 4 px column and bottom row in every refresh and snapshot. The
+footprint now runs to the right edge and one margin taller.
+
+**Verified in the simulator** (`SIMULATOR_DEVICE_X4_PRO`, with
+`CROSSPOINT_SIM_PANEL_WINDOWS=1` so a window refresh shows only its rectangle --
+see [`simulator.md`](simulator.md)): lock, zoom, unlock left the side strip
+without boxes before the fix; after it the emulated panel and the framebuffer
+match, 0 differing pixels, for lock-zoom-unlock and lock-menu-unlock.
+**Open: hardware.** The X4 Pro is where it was reported.
 
 One consequence, on purpose: the map keeps the layout it was rendered with. The
 reserved band differs between modes, so after a swap the map's own content still
