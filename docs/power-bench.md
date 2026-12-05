@@ -162,8 +162,8 @@ board at all.** T-250 guessed 10-20 mA for BLE *connected* at a 30 ms interval;
 advertising is the cheaper half of that range's floor. Connected is not measured
 yet and needs a phone in the loop.
 
-**2026-12-05, same board and same meter, `t2137-lightsleep`, home screen,
-charging disabled, DFS 40/240, 180-240 s per leg.** Light sleep, armed from
+**2026-12-05, same board and same meter, `t2137-lightsleep`, home screen and
+map screen, charging disabled, DFS 40/240, 150-240 s per leg.** Light sleep, armed from
 the console. The full account, the residency numbers and what they mean is
 [`power-management.md`](power-management.md), "Light sleep on the T5 S3 Pro".
 
@@ -173,10 +173,14 @@ the console. The full account, the residency numbers and what they mean is
 | **light sleep, radio down**, 72.6 % residency | 76.68 to 76.89 mA | **-11.0 mA** |
 | awake, advertising | 95.21 mA | **+7.6 mA** for the radio |
 | **light sleep, advertising**, 59.0 % residency | 86.97 mA | **-8.2 mA** |
+| map screen, awake, receiver running | 104.23 to 108.88 mA | -- |
+| **map screen, light sleep**, 67.9 % residency | 88.02 mA | **-16 to -21 mA** |
 
 Controls at one setting agreed to **0.15 mA** across a 240 s sleep leg and to
 **0.37 mA** across a four-leg run, which is what makes an 8 mA answer
-readable. **The derived figure that matters is not in the table**: with the
+readable. **The map legs are the exception and their row says so**: a map with
+a receiver acquiring put its two controls **4.65 mA** apart, so that row is a
+range. **The derived figure that matters is not in the table**: with the
 CPU actually asleep the board still draws **72.8 mA**, so light sleep is worth
 about 15 mA of this device's roughly 91 mA idle and the rest is board.
 

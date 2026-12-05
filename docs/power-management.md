@@ -1456,6 +1456,50 @@ refused.** The advertising leg was *offered* 18,939 sleeps and took 3,634; the
 radio-down leg was offered 2,833 and took 2,782. Most of what advertising adds
 is idle gaps too short to be worth entering.
 
+### The map screen sleeps too, which is the only version of this that matters
+
+Home is not a product state. The map runs a render loop, a GNSS rail and a
+receiver, and whether the idle task ever sees a long enough gap *there* is the
+question. **Measured 2026-12-05**, same binary and bench, map screen with the
+receiver running and no fix, 150 s forced arm:
+
+| state | VBUS | residency |
+|---|---|---|
+| map, awake (controls) | 104.23 / 108.88 mA | -- |
+| **map, forced light sleep** | **88.02 mA** | **67.9 %** |
+
+**67.9 % against Home's 72.6 %**, so the render loop costs about five points of
+residency and no more. Solving the leg the same way gives **79.3 mA asleep on
+the map** against 106.5 mA awake.
+
+**Read the saving as a range, not a number.** The two map controls are
+**4.65 mA apart** -- a map with a receiver acquiring is a noisier state than
+Home, where controls agreed to 0.15 mA. So this leg says "16 to 21 mA", and
+anything finer needs legs that alternate rather than bracket.
+
+### A ROM-bootloader floor does not exist: it draws *more* than the firmware
+
+**Tried and refuted 2026-12-05.** The obvious way to bound the non-CPU share of
+the idle draw on an unopened board is to run no firmware at all: hold the chip
+in its ROM download loop and meter that. It gives the wrong kind of number.
+
+| state | VBUS | sample sd |
+|---|---|---|
+| Home, DFS 40/240, firmware idle | 87.18 mA | 5.20 mA |
+| ROM bootloader | **90.45 mA** | 0.50 mA |
+
+The ROM busy-polls at a fixed clock with no DFS and no sleep, and it powers the
+same panel rails, PSRAM and regulators we do -- so it is an *upper* bound on a
+busy CPU, not a lower bound on the board. **Do not re-run this experiment.**
+T-2138 needs a switch per suspect, or the gauge's own current with USB out.
+
+**One thing it did leave behind: the standard deviation names the state.** A
+firmware leg scatters about 5 mA sample to sample; the bootloader scatters
+0.3 to 0.5 mA. That is how the run above was caught leaving the board in the
+bootloader when its own reset was supposed to have brought the app back -- the
+"firmware" control leg had the bootloader's signature and two `CMD:` lines got
+no answer.
+
 ### DFS alone: a 40 MHz floor is legal here, and the 80 MHz rule was about PM
 
 The floor this tree documents as a correctness bound -- "A PSRAM board's floor
