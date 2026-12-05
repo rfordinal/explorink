@@ -105,6 +105,20 @@ void holdAwake(bool hold) {
   uint32_t lastSof = 0;
   uint32_t quietSeconds = 0;
   for (;;) {
+    // One sample per second, and this delay is load-bearing twice over. It is
+    // the first statement in the loop because every `continue` below has to
+    // wait too.
+    //
+    // 1) The SOF index steps once per millisecond, so two reads taken back to
+    //    back are almost always equal -- the guard would answer "no host" with
+    //    a computer plugged in, and Guarded would silently behave as Force.
+    //    That is the mode that cost board B on 2026-09-19.
+    // 2) A priority-5 task that never blocks starves the idle task, and
+    //    tickless idle is an idle-task behaviour (pm_impl.c's
+    //    vApplicationSleep is called from it). A spinning guard makes light
+    //    sleep impossible on that core, which is the thing being measured.
+    vTaskDelay(pdMS_TO_TICKS(1000));
+
     const uint32_t sof = USB_SERIAL_JTAG.fram_num.sof_frame_index;
     const bool ticking = (sof != lastSof);
     lastSof = sof;
@@ -119,6 +133,13 @@ void holdAwake(bool hold) {
       sVetoDeadline++;
       Serial.println("PM:disarm deadline");
       quietSeconds = 0;
+      // The deadline is the last line of defence, so it also has to hand the
+      // board back to whoever was watching. While armed, the forced-awake
+      // window re-presents us every 15 s; after a disarm nothing does, so a
+      // host that gave up during the arm would stay given up with the board
+      // fully awake and apparently dead. One attach is cheap and only happens
+      // when no SOF has been seen.
+      if (!ticking) usbReplug(200);
       lastSof = USB_SERIAL_JTAG.fram_num.sof_frame_index;
       continue;
     }

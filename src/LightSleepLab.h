@@ -68,12 +68,17 @@ inline constexpr uint32_t kWindowPeriodMs = 15000;
 // sleeping again, and the host has already given up by then. The guard that
 // was missing is the one Flowe OS carries, and it is not a deadline, it is
 // "do not sleep at all while a computer is on the line".
+//
+// A third mode was designed and removed, 2026-12-05: a Probe that never slept
+// and counted what the manager WOULD have slept, read off the entry callback.
+// It cannot exist. The entry callbacks run inside `vApplicationSleep()` only
+// after `should_skip_light_sleep()` has already said yes, and that function
+// returns early whenever the mode is not PM_MODE_LIGHT_SLEEP -- which is
+// exactly what a held ESP_PM_NO_LIGHT_SLEEP lock forces (pinned ESP-IDF
+// 5.5.2.260206, pm_impl.c:829-834 and :844-857). A board that is kept awake
+// offers nothing to count. Guarded with a cable attached is the safe mode,
+// and it reports its refusals as `veto_usb` instead.
 enum class ArmMode : uint8_t {
-  // Never actually sleeps. Counts what the power manager WOULD have slept,
-  // from the expected-sleep-time the entry callback is handed. Upper bound on
-  // residency at zero risk, and the only mode that is safe with a cable
-  // attached and nobody in the room.
-  Probe,
   // Real sleep, but the entry callback refuses while a USB host is polling.
   // Safe on a bench: pull the cable and it sleeps, plug it in and it does not.
   Guarded,
