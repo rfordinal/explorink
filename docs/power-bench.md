@@ -46,6 +46,46 @@ load -- 5.249 V at idle against 5.233 V with the frontlight at 100 % -- so a
 milliamp difference quietly mixes in a voltage difference. At these loads it
 changes the answer by under 1 %, and at a panel refresh it would not.
 
+## CMD:PM, and why a sleeping board is hard to meter
+
+The power manager from the console, `env:t5s3pro` only (`-DENABLE_PM_CMD=1`).
+It exists because automatic light sleep is a state the chip enters on its own
+and nothing on the outside says whether it happened: the screen looks
+identical, the console looks identical, and the meter reads a single averaged
+number that mixes asleep and awake.
+
+```
+CMD:PM              ->  the counters, residency included
+CMD:PM ARM <s>      ->  light sleep on, but never while a USB host is polling
+CMD:PM FORCE <s>    ->  light sleep on regardless; this takes the console away
+CMD:PM OFF          ->  disarm now
+CMD:PM DFS <min> <max>
+CMD:PM LOCKS        ->  who is holding the CPU awake, by name
+CMD:PM RESET        ->  zero the counters and restart the window
+CMD:PM REPLUG       ->  drop D+ for 200 ms, so a host re-enumerates
+```
+
+Every arm carries a hard deadline (300 s maximum) and a forced-awake window of
+3 s in every 15 s, because **this board is flashed and driven over the S3's
+native USB Serial/JTAG, and light sleep gates it**. There is no external UART
+bridge here. An unguarded arm cost board B on 2026-09-19: the link went with
+the first sleep, the hub port sat at `state=addressed`, and the recovery was
+the cable.
+
+Three consequences for anybody running this bench:
+
+- **`FORCE` kills the console for the length of the arm.** That is the
+  command working, not a fault. Keep reading the meter; the board comes back
+  on its own at the deadline.
+- **A serial read can die mid-command**, with
+  `device reports readiness to read but returned no data`. `CMD:PM FORCE`
+  sleeps before its own reply is finished. Catch it; the command landed.
+- **Read the counters before anything resets them.** On 2026-12-05 a
+  `CMD:PM` after a 150 s forced leg answered nothing inside a 2 s window, the
+  next command was `CMD:PM RESET`, and that leg's residency was gone. Retry
+  the read until a `PM:armed=` line actually comes back -- the board answers
+  slowly at a 40 MHz floor.
+
 ## CMD:BLE
 
 ```
@@ -121,6 +161,24 @@ the map, the radio and a refresh every minute.
 board at all.** T-250 guessed 10-20 mA for BLE *connected* at a 30 ms interval;
 advertising is the cheaper half of that range's floor. Connected is not measured
 yet and needs a phone in the loop.
+
+**2026-12-05, same board and same meter, `t2137-lightsleep`, home screen,
+charging disabled, DFS 40/240, 180-240 s per leg.** Light sleep, armed from
+the console. The full account, the residency numbers and what they mean is
+[`power-management.md`](power-management.md), "Light sleep on the T5 S3 Pro".
+
+| state | VBUS | against its own control |
+|---|---|---|
+| awake, radio down | 87.65 to 88.02 mA | -- |
+| **light sleep, radio down**, 72.6 % residency | 76.68 to 76.89 mA | **-11.0 mA** |
+| awake, advertising | 95.21 mA | **+7.6 mA** for the radio |
+| **light sleep, advertising**, 59.0 % residency | 86.97 mA | **-8.2 mA** |
+
+Controls at one setting agreed to **0.15 mA** across a 240 s sleep leg and to
+**0.37 mA** across a four-leg run, which is what makes an 8 mA answer
+readable. **The derived figure that matters is not in the table**: with the
+CPU actually asleep the board still draws **72.8 mA**, so light sleep is worth
+about 15 mA of this device's roughly 91 mA idle and the rest is board.
 
 ## What this bench cannot do
 

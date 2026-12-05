@@ -5,7 +5,15 @@ in a tent -- with the map up and tracking nominally running. This is the plan fo
 a parked state that costs almost nothing and comes back **without the rider
 touching the device**.
 
-**Status: design. Nothing here is built.** The measurement campaign it feeds is
+**Status: design, and the X4 half of it is still unbuilt. The T5 S3 Pro is
+not: since 2026-12-05 `env:t5s3pro` ships `CONFIG_PM_ENABLE`, tickless idle
+and a console instrument (`CMD:PM`), and the chip has been measured asleep on
+board B.** What that proved, what it cost and what it did not buy is in
+[`power-management.md`](power-management.md), "Light sleep on the T5 S3 Pro".
+Nothing in the S2/S3 design below is built on any board -- the parked loop,
+the wake contract and the policy are still paper.
+
+The measurement campaign it feeds is
 [`power-plan.md`](power-plan.md); the behaviour findings are in
 [`power-management.md`](power-management.md). This file is the design and the
 implementation order, so it is the one to read first in a session that means to

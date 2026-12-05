@@ -1368,10 +1368,136 @@ the whole ride ("Where the power goes on the map screen"). So 2.3 mA is the floo
 a firmware that has **also** parked its own main loop, which is design work S2 has
 not done yet.
 
+## Light sleep on the T5 S3 Pro: it works, and the CPU is not where the power goes
+
+**Measured on board B 2026-12-05**, branch `t2137-lightsleep`, `env:t5s3pro`,
+`elf_sha256=d7d0318a...`, Home screen, frontlight off, radio down, charging
+disabled with `CMD:CHARGE OFF`, JT-UM120 inline on VBUS. The instrument is
+`CMD:PM` ([`power-bench.md`](power-bench.md)), and the config that makes any
+of it possible is four `custom_sdkconfig` lines on this env only:
+`CONFIG_PM_ENABLE`, `CONFIG_FREERTOS_USE_TICKLESS_IDLE`,
+`CONFIG_PM_LIGHT_SLEEP_CALLBACKS`, `CONFIG_PM_PROFILING`.
+
+| state | VBUS | note |
+|---|---|---|
+| awake, DFS 40/240, control before | 87.82 mA | |
+| **forced light sleep, 240 s** | **76.89 mA** | **residency 72.6 %** |
+| awake, DFS 40/240, control after | 87.67 mA | the two controls agree to **0.15 mA** |
+
+**The chip really sleeps.** 3,693 sleeps in a 240 s arm, 174.2 s of them, off
+the power manager's own exit callback -- which is handed the actual sleep time,
+so this is the chip reporting about itself rather than a number inferred from
+the meter. The ceiling for that arm is about 80 %: the lab holds the board
+awake 3 s in every 15 so a host can get back in, and 72.6 % is most of what is
+left.
+
+**And the saving is 15 mA, not 91.** Solving
+`76.89 = 0.726 x I_sleep + 0.274 x 87.75` gives **72.8 mA at VBUS with the CPU
+asleep**. So the board with its processor stopped still draws 83 % of what it
+draws with the processor running an idle Home screen. Light sleep is worth
+about **15 mA of the roughly 91 mA** this device idles at, and a realistic duty
+cycle delivers less than that.
+
+**That is the finding, and it redirects the campaign.** Every light-sleep plan
+in this repo was written for the X4, where the CPU and its radio are most of
+the budget. On this board they are not: what is left with the CPU asleep --
+panel rails, PSRAM, the regulators, the charger's own draw, whatever else the
+Home screen leaves powered -- is the bigger half and nothing has priced any of
+it. The next lever is the board's floor, not the processor.
+`[open]`: no breakdown of that 72.8 mA exists.
+
+**Every sleep is about 50 ms and that is not the chip's limit.** `longest_ms`
+was 50 in both runs, across thousands of entries. `vApplicationSleep()` sleeps
+for the smaller of the FreeRTOS idle time and the next `esp_timer` alarm
+(pinned ESP-IDF `components/esp_pm/pm_impl.c:844-857`), so the cap is whatever
+timer this firmware re-arms soonest. Longer sleeps need the loop parked, which
+is the unbuilt half of [`power-idle-sleep.md`](power-idle-sleep.md) -- but note
+that the *draw* while asleep is already measured here, and parking the loop
+raises residency toward that 72.8 mA rather than below it.
+
+**Offers are not sleeps.** 3,739 offers produced 3,693 entries. The entry
+callbacks run before the manager checks the sleep is long enough to be worth
+it (`pm_impl.c:856-860`, the `configEXPECTED_IDLE_TIME_BEFORE_SLEEP` test), so
+a gap between `offers` and `entries` is ordinary, not a veto.
+
+### Light sleep with the radio up: the flag buys 59 % residency and 8.2 mA
+
+**Measured on board B 2026-12-05**, second binary, `elf_sha256=a52ba445...`,
+the only difference being `CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y`.
+Same bench, same screen, DFS 40/240, 180 s per sleep leg.
+
+| state | VBUS | residency |
+|---|---|---|
+| awake, radio down (controls) | 87.65 / 88.02 mA | -- |
+| sleep, radio down | 76.68 mA | 72.6 % |
+| awake, advertising | 95.21 mA | -- |
+| **sleep, advertising** | **86.97 mA** | **59.0 %** |
+
+Three things this settles.
+
+**The flag is what makes the map screen's sleep exist.** Without it the same
+arm with the radio up slept zero times ("`CONFIG_PM_ENABLE` alone saves
+nothing", above). With it, 3,634 sleeps and 59 % residency, worth **8.2 mA**
+against its own awake control.
+
+**And it is inert while the controller is down**, which is the control that
+makes the pair readable: the radio-down legs reproduce the previous binary to
+0.2 mA (76.68 against 76.89, residency 72.6 % both times) on a build that
+differs by exactly this option.
+
+**A live radio costs about the same asleep as awake.** Advertising costs
++7.6 mA awake (95.21 against 87.65). Solving the sleep leg the same way as
+above gives **81.2 mA asleep with the radio up** against 72.8 mA with it down,
+so +8.4 mA. The powered crystal the flag pays for is somewhere inside that
+8.4 mA and is not separable from the radio's own draw on this bench. `[open]`
+
+**Residency drops because the radio wakes the CPU, not because sleeps are
+refused.** The advertising leg was *offered* 18,939 sleeps and took 3,634; the
+radio-down leg was offered 2,833 and took 2,782. Most of what advertising adds
+is idle gaps too short to be worth entering.
+
+### DFS alone: a 40 MHz floor is legal here, and the 80 MHz rule was about PM
+
+The floor this tree documents as a correctness bound -- "A PSRAM board's floor
+is 80 MHz too" below -- **was a consequence of `CONFIG_PM_ENABLE` being off,
+not of PSRAM**. With the power manager on, `esp_pm_configure(min=40)` is
+accepted and the board runs: `CMD:PM DFS 40 240` was in force for every leg
+above, panel refreshes completed, the console answered, and two 120 s controls
+agreed to 0.15 mA. That is what the header comment in `HalPowerManager.h`
+predicted: below 80 MHz the S3 must retune MSPI for flash and PSRAM, and only
+`esp_pm` does that.
+
+The ladder itself is **not published as a measurement**. In the first pass the
+two legs taken at the same 80/240 setting came out **102.83 mA and 95.62 mA**,
+7.2 mA apart, with nothing intentionally changed between them; the cause was
+not found. A-B-A at one setting is what makes a number here, and the sleep
+table above has it. A DFS ladder needs its own pass with controls between every
+rung. `[open]`
+
 ## `CONFIG_PM_ENABLE` alone saves nothing while the radio is up
 
-**Read off the pinned ESP-IDF source 2026-08-19. Not yet met on hardware, and the
-point is not to meet it.**
+**Read off the pinned ESP-IDF source 2026-08-19. Met on hardware 2026-12-05,
+on purpose, because a landmine nobody has stepped on is a claim rather than a
+fact.**
+
+**The measurement, board B, `env:t5s3pro` without
+`CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP`:** a 90 s forced arm with the
+radio advertising slept **0 times and was offered 0 sleeps**, minutes after a
+150 s arm on the same binary slept freely with the radio down.
+`esp_pm_dump_locks` named the holder in one line:
+
+```
+Name            Type            Arg    Active    Total_count    Time(us)
+btLS            NO_LIGHT_SLEEP  0      1         1              2967384
+```
+
+`btLS` is the controller's own lock, taken at `esp_bt_controller_enable()` and
+held for as long as Bluetooth is up. So the wrong lesson this section was
+written to prevent -- "light sleep does not help on this chip" -- is exactly
+what a map screen would have taught. **The flag is set on `env:t5s3pro` since
+2026-12-05**; what it costs is in "Light sleep with the radio up" below.
+
+The mechanism, unchanged:
 
 With `CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y` -- what this tree sets
 (`platformio.ini:160`) -- the controller **forbids light sleep for the whole time
@@ -2206,9 +2332,15 @@ inside `#ifdef CONFIG_PM_ENABLE`.** BLE was the first. Treat any future
 
 ### What is not known
 
-- **Not measured: what a sub-80 clock actually does on a PSRAM board.** The
-  reading above predicts a hang or memory corruption rather than a slow device.
-  Nobody has tried it. Do not try it on the reference device without an
+- **Answered 2026-12-05 for the only case that matters: under `esp_pm`.** A
+  40 MHz floor through `esp_pm_configure()` runs on board B -- panels refresh,
+  the console answers, two 120 s controls agree to 0.15 mA ("Light sleep on
+  the T5 S3 Pro" above). That is the reading confirmed rather than refuted:
+  the manager retunes MSPI, so the switch is legal when it owns the clock.
+  **Still not measured, and still not worth trying: a sub-80 clock written
+  behind the manager's back**, which is what `setCpuFrequencyMhz()` does and
+  what this firmware did before `CONFIG_PM_ENABLE`. The prediction there is a
+  hang or memory corruption. Do not try it on the reference device without an
   archived fallback build (`../../docs/firmware-builds/`).
 - **Not measured: what the 80 MHz floor costs on T5 S3 Pro.** Every idle-floor
   number in the scoreboard is X4.
