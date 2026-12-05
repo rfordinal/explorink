@@ -4499,6 +4499,18 @@ bool MapActivity::restoreRegion(const RegionSnapshot& snap) const {
   return true;
 }
 
+void MapActivity::dropChromeSnapshots() {
+  // Only composeViewport() takes them, and they are pictures of that frame. A
+  // waiting, loading or route-overview frame is a different picture, and a lock
+  // toggle on it would paste strips of the last street map into it -- the front
+  // band always could, and since 2026-12-05 the side columns too (review
+  // 2026-12-05). Without snapshots swapChrome() refuses and the caller renders
+  // a full frame, which is correct for these screens.
+  chromeFront_.bits.reset();
+  for (auto& side : chromeSide_) side.bits.reset();
+  chromeSideCount_ = 0;
+}
+
 bool MapActivity::swapChrome(const bool sideChanged) {
   // A compose in flight draws the chrome for whatever mode is current when it
   // reaches that line, and if it started before the mode changed it draws the old
@@ -7153,6 +7165,7 @@ void MapActivity::render(RenderLock&&) {
 
 void MapActivity::composeWaiting() {
   kickFullClock();
+  dropChromeSnapshots();
   // Same reason as renderViewport(): whatever asked for this frame asked for the
   // ordinary map, not the overview.
   overviewShown_ = false;
@@ -7193,6 +7206,7 @@ void MapActivity::composeWaiting() {
 
 void MapActivity::composeLoadingTiles() {
   kickFullClock();
+  dropChromeSnapshots();
   // Same centred logo layout as BootActivity/SleepActivity, not a top-left
   // status line: this is the same kind of "device is busy, wait" screen they
   // are, and should look like one rather than like debug text.
@@ -7791,6 +7805,7 @@ void MapActivity::applyFix(int32_t latE7, int32_t lonE7, uint8_t headingStep, ui
 
 void MapActivity::composeRouteOverview() {
   kickFullClock();
+  dropChromeSnapshots();
   if (!source_ || !route_) {
     composeWaiting();
     return;

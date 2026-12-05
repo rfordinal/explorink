@@ -864,6 +864,8 @@ class MapActivity final : public Activity,
   // `sideChanged`: whether the side boxes appear or disappear with this toggle.
   // False when it could not be done, and the caller re-renders.
   bool swapChrome(bool sideChanged);
+  // Forget the chrome snapshots, so the next swap renders a full frame instead.
+  void dropChromeSnapshots();
   // How far from the left and the right screen edge the side hint boxes reach,
   // whether or not they are drawn now; 0 for an edge with none. What anything
   // placed near an edge has to stay inside.

@@ -333,6 +333,14 @@ protect cannot change, and `swapChrome()` would restore a picture identical to
 what is already on the glass.
 
 Fixed by gating both captures on `TouchPolicy::panelPresent()`.
+
+The table above is the 2026-09 build, and it is kept as the evidence for that
+fix. Since 2026-12-05 the side snapshot is no longer the band: it is one column
+per edge that carries boxes (`BaseTheme::sideButtonHintsFootprints()`,
+`chromeSide_[]`), taken only on a panel board -- two 34 px columns on an X4 Pro,
+one on the right on a T5 S3 Pro, none at all on an X3 or an X4. Those sizes are
+read off the code, not measured (`docs/touch-modes.md`, "The side snapshot is
+taken in every mode, locked or not").
 `swapChrome()` already falls back to a full render when there is no snapshot, so
 nothing changes on those boards except the heap. The S3 boards have PSRAM and
 the touch this guards on, and keep the optimisation.

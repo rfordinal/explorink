@@ -407,7 +407,9 @@ exactly as at 1:1.
 One env per device and panel controller, extending `[env:simulator]`: the base
 env is X4 (800x480 SSD1677 framebuffer, drawn portrait). Upstream's samples add X3, X4 Pro,
 Sticky, PaperMono and the UC8179/UC8279 controller revisions. Only the X4 env is
-wired here so far.
+wired here as an env; any other profile is one build flag away, see
+"Building a non-default device profile needs no new `platformio.ini` env"
+above (`PLATFORMIO_BUILD_FLAGS="-DSIMULATOR_DEVICE_X4_PRO"`).
 
 ## What it is and is not
 

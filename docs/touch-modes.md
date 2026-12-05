@@ -429,8 +429,8 @@ it later, the way the option popup already saves the map under an open dialog:
   snapshot** -- its bits are still a clean picture of the map under that
   rectangle, so the next swap needs no new capture.
 - `swapChrome()` restores the map, calls `drawMapButtonHints()` (which draws the
-  boxes, the padlock, or nothing, per mode) and refreshes **one window over both
-  rects**. A windowed refresh costs the same panel time as a full one whatever
+  boxes, the padlock, or nothing, per mode) and refreshes **one window** over
+  the front band, plus the side columns when the boxes appear or disappear. A windowed refresh costs the same panel time as a full one whatever
   its area -- ~1,081 ms on this panel, measured over a 4h36m walk 2026-09-05
   ([`map-follow.md`](map-follow.md), "A windowed refresh blocks the loop") -- so
   area is free and the *count* is what costs. Two windows would be 2.2 s against
@@ -503,11 +503,24 @@ The fix, in three parts:
   boxes flush against the edge and 161 px tall. The rect missed Lyra's outer
   4 px and bottom row in every refresh and snapshot.
 
+- **Only a map frame keeps snapshots.** `composeViewport()` is the one place
+  that takes them; the waiting, loading-tiles and route-overview frames drop
+  them (`dropChromeSnapshots()`), so a lock toggle there renders a full frame
+  instead of pasting strips of the last street map into a different picture.
+  The front band could already do that before 2026-12-05.
+
+**Known limit, cosmetic:** anything drawn after the capture and inside a column
+is still erased by a BUTTONS-mode toggle until the next full frame. The Follow
+marker cannot get there (it is kept at least `kKeepInSlackPx` from the edge,
+`MapFollow.h`); the Observe fix glyph can, near the left or right edge at the
+boxes' height.
+
 The same columns now also keep the pin edge markers (`pinEdgeArea()`), the
 debug window (`layoutDebugOverlay()`) and the no-data notice clear of the boxes
 on both edges.
 
-**Verified in the simulator** (`SIMULATOR_DEVICE_X4_PRO`, with
+**Verified in the simulator** (built with
+`PLATFORMIO_BUILD_FLAGS="-DSIMULATOR_DEVICE_X4_PRO" pio run -e simulator`, run with
 `CROSSPOINT_SIM_PANEL_WINDOWS=1` so a window refresh shows only its rectangle --
 see [`simulator.md`](simulator.md)). Input script
 `3000:ENTER;5000:HOME:80;5200:HOME:80;7000:UP;10000:HOME:80;10200:HOME:80`,
