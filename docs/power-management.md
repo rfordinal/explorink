@@ -1477,6 +1477,36 @@ the map** against 106.5 mA awake.
 Home, where controls agreed to 0.15 mA. So this leg says "16 to 21 mA", and
 anything finer needs legs that alternate rather than bracket.
 
+### What the SD bus costs once it holds the CPU awake (T-2021)
+
+Arduino's `SPIClass` takes no power-management lock, so with light sleep armed
+the CPU could stop inside an SD command. `HalStorage::StorageLock` now takes an
+`ESP_PM_NO_LIGHT_SLEEP` lock alongside the bus mutex -- the chokepoint every SD
+access in this firmware passes through. **That is not free, and it is
+measurable.** Same map leg, same screen, two binaries:
+
+| map, 150 s forced arm | residency | VBUS |
+|---|---|---|
+| without the SD hold | 67.9 % | 88.02 mA |
+| **with the SD hold** | **61.1 %** | 91.96 mA |
+
+**Read the residency column, not the current one.** A map with a receiver
+acquiring put its awake controls 4.65 mA apart in one run and 5.67 mA in the
+other, so a 4 mA difference between runs is inside the noise. Residency is a
+counter the chip keeps about itself and it is the same leg definition both
+times: **6.8 points**, about a tenth of the sleep the map had.
+
+So the SD is touched often enough on the map -- tile reads and the writes that
+go with a session -- that the hold is wide in practice. That is the trade:
+roughly a tenth of the saving, against a sleep landing in the middle of a card
+command. **The opposite of OpenTrailPaper's problem**, where the hold had to be
+*released* across a seconds-long radio transmission to stop it pinning the CPU
+awake (`src/sd_bus.h`). Ours is already per-call; what would shrink it further
+is fewer SD calls, not a shorter hold.
+
+**RadioLib is still unprotected** and is the other Arduino-SPI user on this
+bus. T-2021 stays open for it.
+
 ### A ROM-bootloader floor does not exist: it draws *more* than the firmware
 
 **Tried and refuted 2026-12-05.** The obvious way to bound the non-CPU share of

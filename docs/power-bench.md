@@ -175,6 +175,7 @@ the console. The full account, the residency numbers and what they mean is
 | **light sleep, advertising**, 59.0 % residency | 86.97 mA | **-8.2 mA** |
 | map screen, awake, receiver running | 104.23 to 108.88 mA | -- |
 | **map screen, light sleep**, 67.9 % residency | 88.02 mA | **-16 to -21 mA** |
+| map screen, light sleep, **with the SD power hold** | 91.96 mA | 61.1 % residency |
 
 Controls at one setting agreed to **0.15 mA** across a 240 s sleep leg and to
 **0.37 mA** across a four-leg run, which is what makes an 8 mA answer
