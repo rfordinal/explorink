@@ -218,6 +218,15 @@ uint32_t arm(uint32_t seconds, ArmMode mode) {
     return 0;
   }
   sMode = static_cast<uint8_t>(mode);
+  // Hold the board awake across the arm itself, and let the guard decide on
+  // its next tick. The guard samples once a second, so between the
+  // esp_pm_configure() below and that tick there is up to a second in which
+  // nothing refuses -- measured on board B 2026-12-05: a 30 s Guarded arm with
+  // a cable attached slept 14 times for 662 ms, all of it inside that first
+  // second, while every one of the 30 later ticks refused. Guarded has to mean
+  // "a computer on the line is never slept through", including the first
+  // second of it.
+  holdAwake(true);
   sArmedUntilUs = esp_timer_get_time() + static_cast<int64_t>(seconds) * 1000000LL;
   applyPm(true);
   return seconds;
