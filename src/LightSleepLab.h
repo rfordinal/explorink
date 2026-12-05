@@ -161,6 +161,24 @@ bool usbHostPresent();
 void usbReplug(uint32_t ms);
 void disarm(const char* why);
 
+// The idle pacing of the Arduino loop task, in milliseconds, and the one
+// number that bounds how long this chip may sleep at a time.
+//
+// `loop()` ends in a delay -- 10 ms normally, 50 ms once nothing has happened
+// for IDLE_POWER_SAVING_MS -- so the loop task asks to be woken 20 times a
+// second and no light sleep can outlast the gap. It shows up in every run as
+// `longest_ms=50`, in every state, on every binary: the cap is ours, not the
+// chip's.
+//
+// Raising it is the parked-state lever. It costs input latency in exactly the
+// same proportion, which on this board is affordable only because its two
+// real keys are GPIOs and the S3 wakes from GPIO -- a parked device can hold
+// a one-second loop and still answer a press at once. That wake path is not
+// built yet, so treat a large value as a bench instrument rather than a
+// setting.
+uint32_t idleLoopDelayMs();
+void setIdleLoopDelayMs(uint32_t ms);
+
 // Dynamic frequency scaling, live. Under CONFIG_PM_ENABLE the power manager
 // owns the clock, so HalPowerManager's setCpuFrequencyMhz path is no longer
 // the thing that decides it -- see the note in HalPowerManager.h about MSPI
