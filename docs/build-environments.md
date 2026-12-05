@@ -111,6 +111,46 @@ on the T5 S3 Pro -- 13.6 kB/s against 3.9 kB/s at MTU 256, same board, same day
 (parent `docs/ble-map-transfer-protocol.md`, "Measured 2026-09-03") --
 regardless of any of this.
 
+### An option that works by a linker mapping does nothing here
+
+**Some ESP-IDF options do not change code. They change where ldgen places
+it**, through a `linker.lf` fragment, and those never reach our link. The core
+rebuild rewrites the `.a` files and `sdkconfig.h`; it does not rewrite the
+package's `<flash_mode>/sections.ld`. So an option that takes effect through a
+`noflash` mapping shows `=y` in `sdkconfig.<env>`, and the code stays in flash.
+
+**Measured on T15, 2026-12-05, `env:x4pro`** (T-2140), two builds of one tree
+that differed only by `CONFIG_PM_SLP_IRAM_OPT=y` and `CONFIG_PM_RTOS_IDLE_OPT=y`:
+
+| | without (`c41aa92f`) | with (`efa90513`) |
+|---|---|---|
+| `esp_light_sleep_start` | `0x4212c708` (flash) | `0x4212c024` (flash) |
+| `vApplicationSleep`, `esp_pm_impl_waiti` | flash | flash (`0x42126068`, `0x4212651c`) |
+| `.iram0.text` | 101,627 B | 103,799 B (**+2,172 B**) |
+| `.flash.text` | | -2,060 B |
+| PlatformIO `RAM:` line | 73,244 B | 73,244 B |
+
+Pinned ESP-IDF `components/esp_pm/linker.lf` maps exactly those functions
+`noflash` under these two options. On the same machine after the rebuild, every
+`framework-arduinoespressif32-libs/esp32s3/<mode>/sections.ld` was still dated
+2026-02-11 and named none of them. Something did move 2.2 kB into IRAM -- code
+placed by an `IRAM_ATTR`-style attribute in the source, which the rebuilt `.a`
+carries on its own -- so **the cost lands and the advertised effect does not**.
+
+Two consequences:
+
+- **The PlatformIO `RAM:` line cannot see an IRAM cost.** It counts DRAM
+  `.data` + `.bss`. Read `objdump -h` for `.iram0.text`, or the heap at runtime.
+- **Before believing a placement option, ask the ELF.** `nm firmware.elf` and
+  check the address range: `0x4037xxxx`-`0x403Dxxxx` is internal IRAM on the
+  S3, `0x42xxxxxx` is flash through the cache.
+
+The ld warnings `orphan section .text.vTaskStepTick` and
+`.text.prvGetExpectedIdleTime` from `libfreertos.a` appear in every build with
+`CONFIG_FREERTOS_USE_TICKLESS_IDLE=y`, with or without the two options; the
+orphans land in flash right after `.flash.text` and run from there. Same cause
+family: the stock linker script predates the config.
+
 ## `gh_release` has no Bluetooth, and that is not a regression
 
 `FREEINK_CAP_BLE_PERIPHERAL=1` and the `h2zero/NimBLE-Arduino` dependency are
