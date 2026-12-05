@@ -1593,6 +1593,104 @@ reading carries the charger's own draw and an unknown efficiency, so the
 honest form is the pair, not either number. A discharge run is what settles
 it (T-250, T-282 in the parent repo).
 
+### The loop's own idle delay is what caps every sleep, and it is worth 7 mA
+
+**`loop()` ends in a delay** -- 10 ms normally, 50 ms once nothing has happened
+for `IDLE_POWER_SAVING_MS` (`src/main.cpp`, the `setPowerSaving(true)` branch)
+-- and the power manager will not sleep past the next task wakeup. That is why
+`longest_ms` reads **50 in every measurement in this document**, on every
+screen and every binary: the cap is ours, not the chip's.
+
+`CMD:PM LOOP <ms>` makes it settable so the trade can be measured. **Board B,
+2026-12-05**, map screen with every radio and the receiver down, DFS 40/240:
+
+| idle loop delay | sleeps in a 150 s arm | residency of the time sleeping was allowed | VBUS asleep |
+|---|---|---|---|
+| 50 ms | 2,255 | 90.2 % | 77.12 mA |
+| 200 ms | 694 | 96.7 % | 71.87 mA |
+| **1000 ms** | **240** | **99.0 %** | **70.21 mA** |
+
+**Residency is not the interesting part -- the arithmetic behind it is.** Three
+legs and two unknowns solve for the pair of currents underneath:
+
+```
+asleep                 69.4 mA
+during a wake         147.9 mA
+predicted 200 ms leg   72.02 mA   against 71.87 measured
+```
+
+A point that did not go into the fit lands 0.15 mA away. So **each wake costs
+about 5.4 ms at roughly 148 mA**, and that is the transition rather than the
+work: on wake the manager goes to CPU_MAX, the cache refills, MSPI retunes and
+the USB pad comes back. Twenty of those a second is 7 mA; one a second is not.
+
+**What the ceiling is.** The forced-awake window this lab holds -- 3 s in every
+15 -- caps residency at about 80 % of wall clock, so every figure above is
+against the 144 s of a 180 s arm in which sleeping was permitted. A shipped
+policy has no such window.
+
+**And the cost is input latency, one for one.** The delay is how long a press
+waits. On this board that is affordable only because two keys are GPIOs and the
+S3 wakes from GPIO; on the Xteink boards every button is an ADC ladder
+(`InputStyle::XteinkAdcLadder`) which cannot interrupt at all, so there the
+delay is the latency with nothing to soften it. Treat a long value as a parked
+state, not a setting.
+
+### Where the clock actually sits, and why it is at 240 half the time
+
+`CMD:PM LOCKS` prints esp_pm's own mode histogram. On this board, cumulative
+since boot with DFS at 40/240:
+
+```
+Mode      CPU_freq    Time(%)
+APB_MIN   40 M        51 %
+APB_MAX   80 M         0 %
+CPU_MAX   240M        43 %
+```
+
+**The 43 % is not ours.** The lock table names it: `rtos0` and `rtos1`, both
+`CPU_FREQ_MAX`, 29 % and 16 %. Those are ESP-IDF's own per-core locks, taken
+whenever a task on that core becomes runnable. So the floor applies to
+genuinely idle time and nothing else -- **the CPU runs work at 240 MHz always**,
+which is what the 147.9 mA wake figure above is measuring.
+
+Two other things that table says, both worth a look of their own:
+
+- **`I2C_0` took a NO_LIGHT_SLEEP lock about 43 times a second** on an idle
+  screen (39,913 to 46,009 acquisitions across 140 s). On this board the second
+  button is behind a PCA9535 expander and the touch controller is a GT911, so
+  an idle screen is polling the bus. That is a candidate for a large share of
+  the 5.4 ms a wake costs.
+- **`i80_bus_lcd` took 117,180** -- the panel bus, per transaction, 1 % of the
+  time. Upstream's own lock, already correct.
+
+### Below the crystal: 20 and 10 MHz both run
+
+**Measured 2026-12-05**, Home screen, every radio down, against the same
+instrument:
+
+| DFS floor | VBUS |
+|---|---|
+| 40 MHz | 86.65 mA |
+| 20 MHz | 84.49 mA |
+| **10 MHz** | **80.81 mA** |
+
+`esp_pm_configure()` accepted all three, the Mode stats table confirmed
+`APB_MIN` really sitting at 20 and then 10 MHz, and a full-panel screenshot
+taken afterwards rendered correctly -- which matters because the framebuffer
+lives in PSRAM, so a corrupt panel is how a broken MSPI timing would show.
+
+**This is the case both this repo and OpenTrailPaper warned against**, and the
+warning does not transfer: theirs is written against the IDF 4.4 their Arduino
+framework pins, where the retune did not exist. Under the pinned 5.5.2,
+`esp_pm` calls `esp_clk_utils_mspi_speed_mode_sync_before_cpu_freq_switching()`
+on every switch (`pm_impl.c:708`, `:715`), which freezes the cache -- the S3
+defines `SOC_CACHE_FREEZE_SUPPORTED` -- and retunes MSPI for octal PSRAM, for
+which `MSPI_TIMING_PSRAM_NEEDS_TUNING` really is set at 80 MHz.
+
+`[open]`: hours of running at a 10 MHz floor, and whether anything that is not
+an idle screen misbehaves there.
+
 ### A ROM-bootloader floor does not exist: it draws *more* than the firmware
 
 **Tried and refuted 2026-12-05.** The obvious way to bound the non-CPU share of

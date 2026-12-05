@@ -6118,6 +6118,7 @@ void loop() {
         //   CMD:PM              -> the counters, residency included
         //   CMD:PM ARM <s>      -> automatic light sleep on, auto-off after <s>
         //   CMD:PM OFF          -> disarm now
+        //   CMD:PM LOOP <ms>    -> the idle loop delay, which caps every sleep
         //   CMD:PM DFS <min> <max>
         //   CMD:PM LOCKS        -> who is holding the CPU awake
         //   CMD:PM RESET        -> zero the counters and restart the window
@@ -6154,6 +6155,13 @@ void loop() {
                            force ? "force" : "guarded",
                            static_cast<unsigned long>(LightSleepLab::kMaxArmSeconds));
           LightSleepLab::printStatus(logSerial);
+        } else if (rest.startsWith("LOOP")) {
+          int ms = 0;
+          if (sscanf(rest.c_str() + 4, "%d", &ms) == 1 && ms > 0) {
+            LightSleepLab::setIdleLoopDelayMs(static_cast<uint32_t>(ms));
+          }
+          logSerial.printf("PM_OK:loop=%lums\n",
+                           static_cast<unsigned long>(LightSleepLab::idleLoopDelayMs()));
         } else if (rest.startsWith("DFS")) {
           int mn = 0, mx = 0;
           if (sscanf(rest.c_str() + 3, "%d %d", &mn, &mx) == 2) {
@@ -6164,7 +6172,7 @@ void loop() {
           }
           LightSleepLab::printStatus(logSerial);
         } else {
-          logSerial.println("PM_ERR:unknown:ARM,FORCE,OFF,DFS,LOCKS,RESET,REPLUG");
+          logSerial.println("PM_ERR:unknown:ARM,FORCE,OFF,DFS,LOOP,LOCKS,RESET,REPLUG");
         }
 #endif  // ENABLE_PM_CMD
 #ifdef ENABLE_SDBUS_CMD
@@ -6458,7 +6466,16 @@ void loop() {
     if (millis() - lastFullClockTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
       // If we've been inactive for a while, increase the delay to save power
       powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
+#ifdef ENABLE_PM_CMD
+      // This delay is what bounds every light sleep on this board: the loop
+      // task asks to be woken when it expires, and the power manager will not
+      // sleep past the next wakeup. 50 ms is why `longest_ms` reads 50 in
+      // every measurement. Settable from the console so the parked-state
+      // trade can be measured rather than argued -- src/LightSleepLab.h.
+      delay(LightSleepLab::idleLoopDelayMs());
+#else
       delay(50);
+#endif
     } else {
       // Short delay to prevent tight loop while still being responsive
       delay(10);

@@ -298,6 +298,16 @@ void disarm(const char* why) {
 
 void tick() { /* the guard task owns the policy; loop() has nothing to do */ }
 
+// Plain uint32_t: written by the console task, read by the loop task, and a
+// torn read would cost one wrong delay and nothing else.
+uint32_t sIdleLoopDelayMs = 50;
+uint32_t idleLoopDelayMs() { return sIdleLoopDelayMs; }
+void setIdleLoopDelayMs(uint32_t ms) {
+  if (ms < 1) ms = 1;
+  if (ms > 5000) ms = 5000;  // a console that cannot be answered is a lost board
+  sIdleLoopDelayMs = ms;
+}
+
 bool setDfs(int minMhz, int maxMhz) {
   if (minMhz <= 0 || maxMhz < minMhz) return false;
   const int prevMin = sMinMhz, prevMax = sMaxMhz;
@@ -374,6 +384,8 @@ void dumpLocks(Print& out) {
 namespace LightSleepLab {
 void begin() { Serial.println("PM:begin unavailable (CONFIG_PM_ENABLE off)"); }
 void tick() {}
+uint32_t idleLoopDelayMs() { return 50; }
+void setIdleLoopDelayMs(uint32_t) {}
 uint32_t arm(uint32_t, ArmMode) { return 0; }
 void disarm(const char*) {}
 bool usbHostPresent() { return true; }
