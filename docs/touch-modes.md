@@ -539,9 +539,11 @@ repo. The final version (per-column snapshots, visibility-gated swap, build
 under the lock, unlock brings both boxes back whole; in ANYWHERE a lock changes
 the bottom band only and leaves the sides and the marker alone. Neither toggle
 logged the `chrome swap union ... unaffordable` fallback, so the swap itself
-ran. **Open:** the T5 S3 Pro (its column changed: flush to the edge, one margin
-taller) and the X3 (pins, the debug window and the no-data notice now keep
-clear of its left box).
+ran. **X3, same day** (`env:default`, build `...-x3-zoom-hints-vanish-3-good`):
+its side boxes are pixel-identical to the previous build's in
+`CMD:SCREENSHOT` (no touch, so no window swap to differ in), and the debug
+window now starts right of the left column. **Open:** the T5 S3 Pro, whose
+column changed (flush to the edge, one margin taller).
 
 One consequence, on purpose: the map keeps the layout it was rendered with. The
 reserved band differs between modes, so after a swap the map's own content still
