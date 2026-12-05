@@ -1564,12 +1564,19 @@ bus. T-2021 stays open for it.
 open, GNSS running with a fix, BLE off. Each sleep leg 180 s, each awake leg
 120 s, DFS 40/240.
 
+**Every residency in this document is `slept_ms` over the duration of the
+arm.** Not the `resid_permille` the board prints: that one's window starts at
+`CMD:PM RESET` and keeps counting through the 25 to 30 s of reconnecting after
+the arm expires, when sleeping was no longer armed at all, so it reads about
+ten points low. Two figures in this section were first published off that
+field and corrected the same day.
+
 | state | VBUS | residency |
 |---|---|---|
 | map, GNSS + LoRa, awake | 101.26 mA | -- |
-| map, GNSS + LoRa, light sleep | 93.91 mA | 52.4 % |
+| map, GNSS + LoRa, light sleep | 93.91 mA | 62.6 % |
 | map, GNSS alone, awake | 99.16 mA | -- |
-| **map, GNSS alone, light sleep** | **86.43 mA** | 56.8 % |
+| **map, GNSS alone, light sleep** | **86.43 mA** | 66.0 % |
 | map, GNSS alone, awake (control) | 95.17 mA | -- |
 
 **LoRa's own cost is not resolvable here.** GNSS+LoRa against GNSS alone is

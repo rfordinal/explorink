@@ -137,6 +137,36 @@ Pinned ESP-IDF `components/esp_pm/linker.lf` maps exactly those functions
 placed by an `IRAM_ATTR`-style attribute in the source, which the rebuilt `.a`
 carries on its own -- so **the cost lands and the advertised effect does not**.
 
+**Which half lands, and why, read off the pinned ESP-IDF.** The option is
+implemented twice over, and only one of the two mechanisms survives this build
+path:
+
+- **By a source attribute, which lands.** `sleep_modes.c:240-244` defines
+  `SLEEP_FN_ATTR` as `FORCE_IRAM_ATTR` when `CONFIG_PM_SLP_IRAM_OPT` is set and
+  as nothing otherwise, and the inner sleep path wears it: `flush_uarts`
+  (`:622`), `light_sleep_uart_prepare` (`:684`), `esp_light_sleep_inner`
+  (`:1324`), `get_power_down_flags` (`:2574`), `get_sleep_flags` (`:2759`).
+  The core rebuild compiles those, so they really do move -- they are the
+  2,172 B, not incidental `IRAM_ATTR` code.
+- **By a `linker.lf` mapping, which does not.**
+  `components/esp_pm/linker.lf:4-26` maps `esp_pm_impl_waiti`,
+  `vApplicationSleep`, `esp_pm_impl_get_cpu_freq`, `esp_light_sleep_start`,
+  `esp_sleep_enable_timer_wakeup` and the `sleep_modem` helpers `noflash`.
+  Those are exactly the symbols that stay in flash.
+
+**Verified a second way, on a different board.** The same pair of symbol sets
+behaves identically on an `env:t5s3pro` build of the same tree
+(`2026-12-05-t5s3pro-b-t2137-loopdelay` against `-iramopt` in
+`docs/firmware-builds/`): the five `SLEEP_FN_ATTR` functions plus
+`idle_hook_cb` move, `esp_light_sleep_start`, `vApplicationSleep` and
+`esp_pm_impl_waiti` stay at `0x4214xxxx` in both. So this is the build path,
+not one board.
+
+So the honest summary is **"the attribute half lands and the mapping half does
+not"**, and an option of this shape is worth exactly the fraction of its work
+that the source carries. Which fraction that is, is a question for `nm`.
+
+
 Two consequences:
 
 - **The PlatformIO `RAM:` line cannot see an IRAM cost.** It counts DRAM
