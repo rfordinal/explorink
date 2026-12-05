@@ -141,8 +141,9 @@ activity's `wasPressed(Button::Confirm)` all work on a box tap unmodified.
 `BTN_BACK`, `BTN_CONFIRM`, `BTN_LEFT`, `BTN_RIGHT` — the same order
 `mapFrontLabels()` hands the labels to `drawButtonHints()`, so the box under a
 label really is the key that label names. A `static_assert` in `hintBoxAt()`
-holds that. Side boxes are `BTN_UP` (top) and `BTN_DOWN` (bottom), which the
-reader's page pair maps onto.
+holds that. Side boxes are `BTN_UP` (index 0: top when stacked, left edge
+when split) and `BTN_DOWN` (index 1: bottom, or right edge), which the reader's
+page pair maps onto.
 
 ### A box with no label is not a button
 
@@ -189,8 +190,9 @@ Boards and what they get:
 | T5 S3 Pro | 540x960 | X4 arrays scaled x1.125 / x1.2; side boxes stacked on the right |
 
 **The side boxes follow the side keys, and the X4 Pro's are on opposite edges.**
-`Up` is GPIO0 on the left edge, `Down` is GPIO7 on the right
-(`BoardConfig.h`, `XTEINK_X4_PRO`). Until 2026-12-05 the split layout was gated
+Its Left key (GPIO0) is wired as `Up` and its Right key (GPIO7) as `Down`
+(`freeink-sdk/libs/hardware/BoardConfig/include/BoardConfig.h`, `XTEINK_X4_PRO`,
+the button row `{..., up=0, down=7, ...}`). Until 2026-12-05 the split layout was gated
 on `deviceIsX3()` alone, so the X4 Pro stacked `+` and `-` on the right like an
 X4, and `+` named a key on the other side of the device. Now
 `HintGeometry::sideBoxesSplit()` covers both boards and
@@ -478,23 +480,49 @@ full frame. A framebuffer screenshot cannot show this bug; only the glass can.
 Locking and unlocking with no full frame in between did not trigger it, because
 the snapshot from the unlocked frame was still held.
 
-Fix: the side snapshot is taken over `sideButtonHintsFootprint()`, where the
-boxes sit whenever they are drawn, so it survives a lock. `swapChrome()` now
-refuses (full render) when either snapshot is missing, so a heap refusal of the
-side one cannot bring the bug back.
+The fix, in three parts:
 
-Second defect fixed with it: `sideButtonHintsRect()` was cut to Base's numbers
-(4 px margin, 160 px stack), while Lyra -- the default theme, and what the X4 Pro
-draws -- puts the boxes flush right and 161 px tall. The rect missed Lyra's
-rightmost 4 px column and bottom row in every refresh and snapshot. The
-footprint now runs to the right edge and one margin taller.
+- **Snapshot per box column, in every mode.**
+  `BaseTheme::sideButtonHintsFootprints()` gives one column per edge that
+  carries boxes -- one on the right when stacked, one per edge on the X3 and the
+  X4 Pro -- whether or not the boxes are drawn now. Each gets its own snapshot
+  (`chromeSide_[]`). **Columns, not the band between them**: a first version
+  snapshotted the X4 Pro's full-width 480 x 80 band, and putting that back on a
+  toggle erased whatever the frame drew there after the capture -- the position
+  marker and the Observe fix glyph are drawn last. Caught in review before it
+  reached a board.
+- **Restore the side columns only when the boxes appear or disappear.** That is
+  BUTTONS mode locking or unlocking. In ANYWHERE and OFF the boxes are hidden on
+  both sides of the toggle; restoring them anyway erased the marker and widened
+  the window from the 480 x 40 front band to most of the panel. When they do
+  change, every side snapshot is required, or `swapChrome()` returns false and
+  the caller renders a full frame -- a heap refusal cannot bring the bug back.
+- **The columns run to the screen edge and one margin taller.**
+  `sideButtonHintsRect()` used to be cut to Base's numbers (4 px margin, 160 px
+  stack), while Lyra -- the default theme, and what the X4 Pro draws -- puts the
+  boxes flush against the edge and 161 px tall. The rect missed Lyra's outer
+  4 px and bottom row in every refresh and snapshot.
+
+The same columns now also keep the pin edge markers (`pinEdgeArea()`), the
+debug window (`layoutDebugOverlay()`) and the no-data notice clear of the boxes
+on both edges.
 
 **Verified in the simulator** (`SIMULATOR_DEVICE_X4_PRO`, with
 `CROSSPOINT_SIM_PANEL_WINDOWS=1` so a window refresh shows only its rectangle --
-see [`simulator.md`](simulator.md)): lock, zoom, unlock left the side strip
-without boxes before the fix; after it the emulated panel and the framebuffer
-match, 0 differing pixels, for lock-zoom-unlock and lock-menu-unlock.
-**Open: hardware.** The X4 Pro is where it was reported.
+see [`simulator.md`](simulator.md)). Input script
+`3000:ENTER;5000:HOME:80;5200:HOME:80;7000:UP;10000:HOME:80;10200:HOME:80`,
+touch mode BUTTONS seeded in `settings.json`, capture at 13.5 s, once with the
+variable and once without, then diff the two BMPs. Before the fix the side strip
+differed (boxes in the framebuffer, not on the panel); after it 0 pixels differ,
+for lock-zoom-unlock and for lock-menu-unlock.
+
+**Verified on hardware, X4 Pro, 2026-12-05**, the maintainer reading the glass:
+lock, a zoom under the lock (a full frame, confirmed in the serial log), unlock
+-- the side boxes come back. Builds
+`docs/firmware-builds/2026-12-05-x4pro-zoom-hints-vanish-{7,b}-*` in the parent
+repo. **Open:** the per-column snapshots and the visibility-gated swap came
+after that pass and have not been on a board; nor has the T5 S3 Pro, whose
+footprint changed too.
 
 One consequence, on purpose: the map keeps the layout it was rendered with. The
 reserved band differs between modes, so after a swap the map's own content still

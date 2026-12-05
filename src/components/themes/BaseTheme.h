@@ -356,9 +356,15 @@ class BaseTheme {
   // Ssd1677Driver::displayWindow -> operator new -> bad_alloc -> terminate).
   Rect sideButtonHintsRect(const GfxRenderer& renderer) const;
   // Where those boxes sit whenever they are drawn, whether or not they are drawn
-  // right now. sideButtonHintsRect() answers "what is on the glass"; this answers
-  // "what a mode change can put there", which is the question for a snapshot that
-  // has to outlive a touch lock -- see MapActivity::swapChrome().
+  // right now: one column per edge that carries boxes, returned in out[0..n-1]
+  // (1 when stacked on the right, 2 when split one per edge). sideButtonHintsRect()
+  // answers "what is on the glass"; this answers "what a mode change can put
+  // there", which is the question for a snapshot that has to outlive a touch
+  // lock -- see MapActivity::swapChrome(). Also what anything placed near an
+  // edge has to stay clear of.
+  int sideButtonHintsFootprints(const GfxRenderer& renderer, Rect out[2]) const;
+  // The bounding rect of those columns. On a split layout that is a full-width
+  // band, mostly map: right for a refresh window, wrong for a snapshot.
   Rect sideButtonHintsFootprint(const GfxRenderer& renderer) const;
   // Where a tap counts as pressing a hardware button, in portrait logical
   // coordinates (the hint boxes are always painted in portrait, whatever the

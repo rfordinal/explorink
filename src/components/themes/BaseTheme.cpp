@@ -315,23 +315,45 @@ Rect BaseTheme::buttonHintsRect(const GfxRenderer& renderer) const {
   return Rect{0, renderer.getScreenHeight() - height, renderer.getScreenWidth(), height};
 }
 
-Rect BaseTheme::sideButtonHintsFootprint(const GfxRenderer& renderer) const {
+int BaseTheme::sideButtonHintsFootprints(const GfxRenderer& renderer, Rect out[2]) const {
   const int screenWidth = renderer.getScreenWidth();
+  // Out to the screen edge, because this method is not virtual and has to cover
+  // every theme's boxes, not only Base's: Base keeps a 4 px margin off the edge,
+  // LyraTheme (the default) draws flush against it. A column cut to Base's
+  // numbers left Lyra's outer 4 px out of every refresh and snapshot taken with
+  // it. Too big costs a few pixels of refreshed map; too small leaves stale
+  // chrome on the glass.
+  const int column = sideHintMargin() + sideHintWidth();
   if (HintGeometry::sideBoxesSplit()) {
-    // Both sides, so the rect spans the full width -- the two boxes are the left
-    // and the right edge of the same band.
-    return Rect{0, HintGeometry::splitSideBoxTopY(kSideHintX3Y, sideHintHeight()), screenWidth, sideHintHeight()};
+    // One column per edge, not the full-width band between them: the band is
+    // mostly map, and a snapshot of it put back on a lock toggle erased whatever
+    // the frame drew there afterwards -- the position marker, in the reported
+    // case (review 2026-12-05). Base's 80 px box at splitSideBoxTopY() also
+    // covers Lyra's 78 px one, which that function centres 1 px lower.
+    const int y = HintGeometry::splitSideBoxTopY(kSideHintX3Y, sideHintHeight());
+    out[0] = Rect{0, y, column, sideHintHeight()};
+    out[1] = Rect{screenWidth - column, y, column, sideHintHeight()};
+    return 2;
   }
-  // Out to the right edge and one margin taller than this theme's own stack,
-  // because this method is not virtual and has to cover every theme's boxes,
-  // not only Base's. LyraTheme (the default) draws them flush right, 4 px past
-  // where Base's margin ends, and its two 78 px boxes plus a 5 px gap stand
-  // 161 px tall against Base's 160 (LyraTheme.cpp, sideHintBox()). A rect cut
-  // to Base's numbers left that column and that row out of every refresh and
-  // every snapshot taken with it. Too big costs a few pixels of refreshed map;
-  // too small leaves stale chrome on the glass.
-  const int x = screenWidth - sideHintMargin() - sideHintWidth();
-  return Rect{x, sideHintX4TopY(), screenWidth - x, sideHintHeight() * 2 + sideHintMargin()};
+  // Stacked on the right. One margin taller than Base's own 2 x 80 because
+  // Lyra's two 78 px boxes plus its 5 px gap stand 161 px (LyraTheme.cpp,
+  // sideHintBox()).
+  out[0] = Rect{screenWidth - column, sideHintX4TopY(), column, sideHintHeight() * 2 + sideHintMargin()};
+  return 1;
+}
+
+Rect BaseTheme::sideButtonHintsFootprint(const GfxRenderer& renderer) const {
+  Rect rects[2];
+  const int n = sideButtonHintsFootprints(renderer, rects);
+  Rect u = rects[0];
+  for (int i = 1; i < n; ++i) {
+    const int x0 = std::min(u.x, rects[i].x);
+    const int y0 = std::min(u.y, rects[i].y);
+    const int x1 = std::max(u.x + u.width, rects[i].x + rects[i].width);
+    const int y1 = std::max(u.y + u.height, rects[i].y + rects[i].height);
+    u = Rect{x0, y0, x1 - x0, y1 - y0};
+  }
+  return u;
 }
 
 Rect BaseTheme::sideButtonHintsRect(const GfxRenderer& renderer) const {
