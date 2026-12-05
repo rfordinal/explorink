@@ -6,6 +6,27 @@
 
 #include <cassert>
 
+#if CONFIG_PM_ENABLE
+#include <esp_pm.h>
+
+namespace {
+// Arduino's SPIClass takes no power-management lock -- unlike ESP-IDF's
+// spi_master, which takes one per transaction. So with automatic light sleep
+// armed, the CPU can stop in the middle of an SD command or a retry and the
+// card is left mid-protocol. Both users of this bus are Arduino-side: SdFat
+// through HalStorage, and RadioLib.
+//
+// OpenTrailPaper hit this first and answers it in the same place, their
+// sd_bus.h: the bus mutex and an ESP_PM_NO_LIGHT_SLEEP lock, taken together.
+// This is that half of T-2021; RadioLib's path is still open.
+//
+// Created once and never destroyed -- it lives as long as the firmware. Note
+// esp_pm locks are counted (components/esp_pm/pm_locks.c), so the recursive
+// StorageLock nesting below cannot release a hold another frame still needs.
+esp_pm_lock_handle_t sdNoSleep = nullptr;
+}  // namespace
+#endif  // CONFIG_PM_ENABLE
+
 #define SDCard SDCardManager::getInstance()
 
 HalStorage HalStorage::instance;
@@ -19,6 +40,13 @@ HalStorage::HalStorage() {
   // recursive mutexes.
   storageMutex = xSemaphoreCreateRecursiveMutex();
   assert(storageMutex != nullptr);
+#if CONFIG_PM_ENABLE
+  // Created here rather than on first use: this runs at static-init time, one
+  // task, so there is no race to lose. A failed create leaves it null and the
+  // lock below becomes a no-op -- the card still works, it is only unprotected
+  // against a sleep, which is what every build before 2026-12-05 did anyway.
+  esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "hal_sd", &sdNoSleep);
+#endif
 }
 
 // begin() and ready() are only called from setup, no need to acquire mutex for them
@@ -31,8 +59,23 @@ bool HalStorage::ready() const { return SDCard.ready(); }
 
 class HalStorage::StorageLock {
  public:
-  StorageLock() { xSemaphoreTakeRecursive(HalStorage::getInstance().storageMutex, portMAX_DELAY); }
-  ~StorageLock() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
+  StorageLock() {
+    xSemaphoreTakeRecursive(HalStorage::getInstance().storageMutex, portMAX_DELAY);
+#if CONFIG_PM_ENABLE
+    // Taken after the mutex and released before it, so the hold is never
+    // wider than the bus is busy. Every method here is one SdFat call, so
+    // these holds are short by construction -- which is the half of
+    // OpenTrailPaper's rule that matters: they release theirs across a
+    // seconds-long radio transmission rather than pin the CPU awake for it.
+    if (sdNoSleep) esp_pm_lock_acquire(sdNoSleep);
+#endif
+  }
+  ~StorageLock() {
+#if CONFIG_PM_ENABLE
+    if (sdNoSleep) esp_pm_lock_release(sdNoSleep);
+#endif
+    xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex);
+  }
 };
 
 #define HAL_STORAGE_WRAPPED_CALL(method, ...) \
