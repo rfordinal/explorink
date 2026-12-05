@@ -534,9 +534,14 @@ for lock-zoom-unlock and for lock-menu-unlock.
 lock, a zoom under the lock (a full frame, confirmed in the serial log), unlock
 -- the side boxes come back. Builds
 `docs/firmware-builds/2026-12-05-x4pro-zoom-hints-vanish-{7,b}-*` in the parent
-repo. **Open:** the per-column snapshots and the visibility-gated swap came
-after that pass and have not been on a board; nor has the T5 S3 Pro, whose
-footprint changed too.
+repo. The final version (per-column snapshots, visibility-gated swap, build
+`...-zoom-hints-vanish-9-good`) passed the same day: in BUTTONS, lock, zoom
+under the lock, unlock brings both boxes back whole; in ANYWHERE a lock changes
+the bottom band only and leaves the sides and the marker alone. Neither toggle
+logged the `chrome swap union ... unaffordable` fallback, so the swap itself
+ran. **Open:** the T5 S3 Pro (its column changed: flush to the edge, one margin
+taller) and the X3 (pins, the debug window and the no-data notice now keep
+clear of its left box).
 
 One consequence, on purpose: the map keeps the layout it was rendered with. The
 reserved band differs between modes, so after a swap the map's own content still
