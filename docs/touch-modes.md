@@ -505,8 +505,9 @@ The fix, in three parts:
 
 - **Only a map frame keeps snapshots.** `composeViewport()` is the one place
   that takes them; the waiting, loading-tiles and route-overview frames drop
-  them (`dropChromeSnapshots()`), so a lock toggle there renders a full frame
-  instead of pasting strips of the last street map into a different picture.
+  them (`dropChromeSnapshots()`), so a lock toggle there redraws that same
+  screen in full -- the route overview stays the route overview -- instead of
+  pasting strips of the last street map into a different picture.
   The front band could already do that before 2026-12-05.
 
 **Known limit, cosmetic:** anything drawn after the capture and inside a column

@@ -3953,7 +3953,16 @@ void MapActivity::loop() {
       if (!swapChrome(sideChanged)) {
         redrawDueMs_ = 0;
         showBusy();  // the old chrome is still up; say the redraw started
-        renderCurrent();
+        // The screen that is up, not renderCurrent(): that request clears
+        // overviewShown_ (requestFrame()), so a lock toggle on the route overview
+        // -- which keeps no chrome snapshots (dropChromeSnapshots()) and always
+        // lands here -- replaced the overview with the street map (review
+        // 2026-12-05).
+        if (overviewShown_) {
+          renderRouteOverview();
+        } else {
+          renderCurrent();
+        }
       }
       return;
     }
