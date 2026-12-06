@@ -299,7 +299,12 @@ and `gh_release_x4pro` on an X4 Pro boot to a Home with no Wallet row, and the
 X3's flag-off receiver took four `tools/blepush.py` pushes (new file, overwrite,
 a push killed at 8 kB, a push after the kill), every one `OK` with a matching
 CRC. `default` on the X3 and `x4pro` on the X4 Pro bring the row back and open
-the wallets already on those boards. Parent repo `docs/PROGRESS.md`, same date.
+the wallets already on those boards. After the review fixes (`6f4b3a0e`) the
+X3 ran `gh_release` again: `blepush.py` to `wallet/ab/<id>.dat`,
+`wallet/index.enc` and `WALLET/x.bin` each got `ERR not a wallet file` in
+0.1 s, and a plain 20 kB push before and after them got `OK` with a matching
+CRC. `default` then opened the same 47-document wallet. Parent repo
+`docs/PROGRESS.md`, same date.
 
 **With the flag off, no transport writes into `wallet/`.** A card moves between
 builds, so a wallet sealed by a dev build can sit in a release device, and a
