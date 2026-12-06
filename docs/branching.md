@@ -290,6 +290,13 @@ only `-DENABLE_WALLET=1` different: the wallet costs **95 kB of flash**
 (3,758,027 B to 3,855,257 B) and **256 B of static RAM** (60,012 B to 60,268 B).
 `nm` counts 13 wallet symbols with the flag off and 380 with it on.
 
+**Verified on hardware, 2026-12-06**, the same binaries: `gh_release` on an X3
+and `gh_release_x4pro` on an X4 Pro boot to a Home with no Wallet row, and the
+X3's flag-off receiver took four `tools/blepush.py` pushes (new file, overwrite,
+a push killed at 8 kB, a push after the kill), every one `OK` with a matching
+CRC. `default` on the X3 and `x4pro` on the X4 Pro bring the row back and open
+the wallets already on those boards. Parent repo `docs/PROGRESS.md`, same date.
+
 **With the flag off, the Bluetooth receiver has no wallet target.** A transfer
 to `wallet/...` is written as a plain file under the tile root, as `develop` did
 before the wallet existed (`MapTransferDecide.h`, `BeginTarget::Plain`). Nothing
