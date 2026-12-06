@@ -14,6 +14,10 @@
 #include "MapTransferDecide.h"
 #include "MapTransferPath.h"
 #include "MapTransferReplace.h"
+// Outside the flag on purpose: relPathTouchesWalletDir() guards the wallet
+// directory in a build that has no wallet too (handleBegin). Pure header, no
+// crypto, no Storage.
+#include "../wallet/WalletAssetIngest.h"
 
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
 #include "../wallet/WalletCryptoDevice.h"
@@ -408,6 +412,13 @@ void MapTransferReceiver::detach(const char* reason) {
   }
 
   if (active_) abandon(reason);
+  // The screen reads status() off the snapshot, not off active_. abandon()
+  // does not publish, so without this a begin frame that published active=true
+  // just before the detach stays "active" in the snapshot -- and the map's
+  // Observe switch (MapActivity, "radio off") reads that as a transfer in
+  // flight and brings the radio back up at full clock until another frame or a
+  // screen exit. The gate is closed here, so the host task cannot race it.
+  publish();
 }
 
 void MapTransferReceiver::frameTrampoline(void* ctx, const uint8_t* data, size_t len) {
@@ -548,6 +559,16 @@ void MapTransferReceiver::handleBegin(const uint8_t* body, size_t len) {
   } else if (wallet::relPathTouchesWalletDir(rel)) {
     target = maptransfer::BeginTarget::WalletForeign;
   }
+#else
+  // **No wallet in this build, and still no writes into its directory.** A card
+  // moves between builds: one sealed by a dev build can sit in a release X3,
+  // and a plain write of `wallet/index.enc` from an unpaired phone would replace
+  // the sealed file with one the next flag-on build refuses to open -- the
+  // wallet gone. Wi-Fi and WebDAV refuse that directory in every build
+  // (WalletWebGate.h); this is the same door on the Bluetooth side. Develop had
+  // it closed while ENABLE_WALLET sat in `base`; moving the flag out opened it,
+  // and the pre-merge review of 2026-12-06 caught it.
+  if (wallet::relPathTouchesWalletDir(rel)) target = maptransfer::BeginTarget::WalletForeign;
 #endif
 
   maptransfer::BeginGateFacts facts;

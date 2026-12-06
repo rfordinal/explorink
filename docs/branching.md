@@ -280,15 +280,19 @@ has three conditions:
   ```
 
   Expected leftovers, all deliberate: `wallet::webPathReachesWallet` and its
-  helpers (the Wi-Fi gate refuses wallet paths whatever the flag says),
-  `wallet::Sha256` (the web server's file hash uses it) and `WalletIcon` (the
-  theme's icon table). No `WalletStore`, no crypto, no activity.
+  helpers plus the two `refuseWalletWrite` / `davWalletWrite` callers (the
+  Wi-Fi gate refuses wallet paths whatever the flag says) and `WalletIcon` (the
+  theme's icon table). No `Sha256`, no `WalletStore`, no crypto, no activity.
+  The Bluetooth side's `relPathTouchesWalletDir()` is inlined and leaves no
+  symbol.
 
 **Measured 2026-12-06**, branch `wallet-flag` (`wallet-viewer` at `69431ba1`
 plus `develop` at `d3663c11`), `env:gh_release`, two builds on one laptop with
 only `-DENABLE_WALLET=1` different: the wallet costs **95 kB of flash**
 (3,758,027 B to 3,855,257 B) and **256 B of static RAM** (60,012 B to 60,268 B).
-`nm` counts 13 wallet symbols with the flag off and 380 with it on.
+`nm` counts 13 wallet symbols with the flag off and 380 with it on. The
+pre-merge review fixes the same day took `/api/hash` out of the flag-off build:
+`gh_release` went to 3,756,249 B and 8 wallet symbols.
 
 **Verified on hardware, 2026-12-06**, the same binaries: `gh_release` on an X3
 and `gh_release_x4pro` on an X4 Pro boot to a Home with no Wallet row, and the
@@ -297,10 +301,18 @@ a push killed at 8 kB, a push after the kill), every one `OK` with a matching
 CRC. `default` on the X3 and `x4pro` on the X4 Pro bring the row back and open
 the wallets already on those boards. Parent repo `docs/PROGRESS.md`, same date.
 
-**With the flag off, the Bluetooth receiver has no wallet target.** A transfer
-to `wallet/...` is written as a plain file under the tile root, as `develop` did
-before the wallet existed (`MapTransferDecide.h`, `BeginTarget::Plain`). Nothing
-reads it on such a build. Wi-Fi refuses the same path whatever the flag says.
+**With the flag off, no transport writes into `wallet/`.** A card moves between
+builds, so a wallet sealed by a dev build can sit in a release device, and a
+plain write of `wallet/index.enc` there would replace the sealed file with one
+the next flag-on build refuses. Wi-Fi and WebDAV refuse the path in every build
+(`WalletWebGate.h`). The Bluetooth receiver refuses it with `not a wallet file`
+(`relPathTouchesWalletDir()`, outside the `#if` in `MapTransferReceiver.cpp`,
+`BeginTarget::WalletForeign`). The first flag-off build wrote it as a plain
+file; the pre-merge review of 2026-12-06 caught that before the merge.
+
+**`/api/hash` is a wallet endpoint and is flag-gated.** Only wallet sync asks
+for it. It feeds the task watchdog every 16 kB, because a multi-MB file takes
+longer than the 5 s timeout, and it refuses the same names `/download` does.
 
 Turning the flag on in a release env is a separate decision, and T-2098 (the
 paired channel) comes before it: until then documents cross the air unpaired

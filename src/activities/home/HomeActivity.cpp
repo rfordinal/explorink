@@ -107,7 +107,7 @@ const HomeActivity::Row* HomeActivity::rows() {
       // (../../../docs/home-screen.md, "Dimmed rows, removed 2026-10-25").
       // Above Sync for the same reason Group is: the top of the list is what a
       // rider reaches for before walking out, and papers are that. Off in
-      // env:simulator, which has no NVS and no mbedtls (platformio.ini).
+      // every release env and in env:simulator (platformio.ini [base]).
       {HomeMenuItem::WALLET, StrId::STR_HOME_WALLET, &icon_wallet},
 #endif
       {HomeMenuItem::TILE_SYNC, StrId::STR_HOME_SYNC, &icon_sync},

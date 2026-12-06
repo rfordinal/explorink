@@ -14,7 +14,9 @@
 
 #include "CrossPointSettings.h"
 #include "WebDAVHandler.h"
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
 #include "activities/wallet/WalletSha256.h"
+#endif
 #include "activities/wallet/WalletWebGate.h"
 #include "html/FilesPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
@@ -158,7 +160,12 @@ void CrossPointWebServer::begin() {
   // CRC32s it before renaming (MapTransferReceiver.cpp). Wallet sync may only
   // call an asset "on device" after a checksum (brief 28), so the phone needs a
   // way to ask what the card actually holds.
+  //
+  // Wallet builds only: nothing but wallet sync asks for it, and a release
+  // build has no wallet (ENABLE_WALLET, platformio.ini [base]).
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
   server->on("/api/hash", HTTP_GET, [this] { handleHash(); });
+#endif
   server->on("/download", HTTP_GET, [this] { handleDownload(); });
 
   // Upload endpoint with special handling for multipart form data
@@ -536,6 +543,7 @@ void CrossPointWebServer::handleFileListData() const {
   LOG_DBG("WEB", "Served file listing page for path: %s", currentPath.c_str());
 }
 
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
 void CrossPointWebServer::handleHash() const {
   if (!server->hasArg("path")) {
     server->send(400, "text/plain", "Missing path");
@@ -548,6 +556,19 @@ void CrossPointWebServer::handleHash() const {
   }
   if (!itemPath.startsWith("/")) {
     itemPath = "/" + itemPath;
+  }
+  // The same name refusal as handleDownload(): a hash confirms a guess of a
+  // file's contents, so it may not reach what a download may not.
+  const String itemName = itemPath.substring(itemPath.lastIndexOf('/') + 1);
+  if (itemName.startsWith(".")) {
+    server->send(403, "text/plain", "Cannot access system files");
+    return;
+  }
+  for (const auto* item : HIDDEN_ITEMS) {
+    if (itemName.equals(item)) {
+      server->send(403, "text/plain", "Cannot access protected items");
+      return;
+    }
   }
   if (!Storage.exists(itemPath.c_str())) {
     server->send(404, "text/plain", "Item not found");
@@ -569,11 +590,23 @@ void CrossPointWebServer::handleHash() const {
   wallet::Sha256 sha;
   uint8_t buf[1024];
   size_t total = 0;
+  // The task watchdog (5 s, panic on, sdkconfig.defaults) watches this task
+  // since begin(), and it watches the idle task too -- on the C3 the only core.
+  // A multi-MB file takes longer than 5 s, so both are fed: the reset for this
+  // task, the yield so the idle task runs. Every 16 KB, about what the other
+  // long handlers here cover between resets.
+  size_t sinceFeed = 0;
   while (true) {
     const int got = file.read(buf, sizeof(buf));
     if (got <= 0) break;
     sha.update(buf, static_cast<size_t>(got));
     total += static_cast<size_t>(got);
+    sinceFeed += static_cast<size_t>(got);
+    if (sinceFeed >= 16 * 1024) {
+      sinceFeed = 0;
+      resetTaskWatchdogIfSubscribed();
+      vTaskDelay(1);
+    }
   }
   uint8_t digest[wallet::kSha256Bytes];
   sha.finish(digest);
@@ -586,6 +619,7 @@ void CrossPointWebServer::handleHash() const {
   snprintf(body, sizeof(body), "{\"size\":%u,\"sha256\":\"%s\"}", static_cast<unsigned>(total), hex);
   server->send(200, "application/json", body);
 }
+#endif
 
 void CrossPointWebServer::handleDownload() const {
   if (!server->hasArg("path")) {

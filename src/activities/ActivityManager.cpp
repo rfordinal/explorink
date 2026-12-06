@@ -295,8 +295,8 @@ void ActivityManager::goToWallet(const int itemIndex, const int codeIndex) {
   }
   replaceActivity(std::make_unique<WalletActivity>(renderer, mappedInput, itemIndex, codeIndex));
 #else
-  // No wallet in this build -- env:simulator, which has neither NVS nor mbedtls.
-  // Home has no row for it either, so this is only reachable through a stale
+  // No wallet in this build -- every release env and env:simulator leave
+  // ENABLE_WALLET unset (platformio.ini [base]). Home has no row for it either, so this is only reachable through a stale
   // HomeMenuItem::WALLET, exactly like goToPreview() below.
   (void)itemIndex;
   (void)codeIndex;

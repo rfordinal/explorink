@@ -36,8 +36,9 @@ enum class HomeMenuItem {
   // inside the map's own popup, and the value stays here for when it gets a
   // real entry point (../../docs/home-screen.md).
   //
-  // WALLET is listed above with the other destinations rather than here: on
-  // this branch its activity exists and HomeActivity enables its row.
+  // WALLET is listed above with the other destinations rather than here: in a
+  // build with ENABLE_WALLET its activity exists and HomeActivity enables its
+  // row. Without the flag the value stays and nothing reaches it.
   TRIPS,
   PINS
 };
