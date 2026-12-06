@@ -1192,23 +1192,21 @@ void MapActivity::drawNoDataNotice(uint32_t missingMask, const MapViewport::Tile
   // Clear of the side hints, which are painted AFTER this box in the same frame
   // (drawMapButtonHints(), further down composeViewport). So the hints would
   // survive an unclamped box; what would not is the chrome snapshot taken
-  // between the two -- captureRegion(chromeSide_, ...) would store the notice's
+  // between the two -- captureRegion(chromeSide_[i], ...) would store the notice's
   // white fill as if it were map pixels, and the next swapChrome() on a
   // touch-lock toggle would paint that box back into the hint band.
   //
-  // Taken from BaseTheme's own rect rather than kSideHintReservedPx, which was
+  // Taken from the theme's box columns rather than kSideHintReservedPx, which was
   // read off an X4 screenshot and does not follow `sideButtonHintsWidth` when a
-  // panel scales it -- 1 px of overlap on the T5 S3 Pro at the clamp limit. Two
-  // cases keep the constant: the X3 draws one box per side as a full-width
-  // band, whose rect says nothing about horizontal clearance, and hidden hints
-  // report an empty rect. `sideButtonHintsRect()` is not virtual, so a theme
-  // that draws its boxes elsewhere (LyraTheme, flush right) is described by the
-  // base rect rather than by its own -- it over-reserves there, which is the
-  // safe direction.
-  const Rect sideHintRect = GUI.sideButtonHintsRect(renderer);
+  // panel scales it -- 1 px of overlap on the T5 S3 Pro at the clamp limit. The
+  // columns describe both layouts (stacked right, or one per edge on the X3 and
+  // the X4 Pro) and are there whether or not the boxes are drawn, so the notice
+  // keeps one width across a lock toggle. The box is centred, so the wider edge
+  // decides; the constant stays as a floor.
+  int insetLeft = 0, insetRight = 0;
+  sideHintEdgeInsets(insetLeft, insetRight);
   const int screenW = renderer.getScreenWidth();
-  const int sideReserved =
-      (sideHintRect.width > 0 && sideHintRect.width < screenW) ? screenW - sideHintRect.x : kSideHintReservedPx;
+  const int sideReserved = std::max(kSideHintReservedPx, std::max(insetLeft, insetRight));
   const int maxBoxW = screenW - 2 * (sideReserved + 4);
   const int maxTextW = maxBoxW - 2 * kPadX;
 
@@ -3124,7 +3122,16 @@ void MapActivity::layoutDebugOverlay() {
   // arguing with them for the same pixels. Nothing reserves that many rows
   // today; this is the guarantee, not the expectation.
   const int bottomLimit = renderer.getScreenHeight() - kScaleMarginBottom;
-  debug_.setLayout(UI_10_FONT_ID, kTextX, top, compassHaloLeft - kDebugGapBeforeCompass, bottomLimit);
+  // Clear of a side box on the left edge (X3, X4 Pro), whether or not it is drawn
+  // now: the window repaints on its own, without the hints, so a box it covered
+  // stayed white on the glass until the next full frame (review 2026-12-05).
+  // insetLeft + kTextX: the same gap from the box that the text keeps from the
+  // screen edge, which is what keeps the window's 3 px pad (MapDebugOverlay.cpp,
+  // kPad) off the box.
+  int insetLeft = 0, insetRight = 0;
+  sideHintEdgeInsets(insetLeft, insetRight);
+  const int textLeft = std::max(kTextX, insetLeft + kTextX);
+  debug_.setLayout(UI_10_FONT_ID, textLeft, top, compassHaloLeft - kDebugGapBeforeCompass, bottomLimit);
 }
 
 // Keeps the debug window current between full frames. Same polled, windowed
@@ -3953,16 +3960,28 @@ void MapActivity::loop() {
   const uint8_t effectiveTouchMode = static_cast<uint8_t>(TouchPolicy::mode());
   if (drawnTouchMode_ != effectiveTouchMode) {
     const bool firstFrame = drawnTouchMode_ == 0xFF;
+    // TouchPolicy::hintsVisible() on a panel board, for the old and the new mode.
+    constexpr uint8_t kButtons = CrossPointSettings::TOUCH_BUTTONS_ONLY;
+    const bool sideChanged = (drawnTouchMode_ == kButtons) != (effectiveTouchMode == kButtons);
     drawnTouchMode_ = effectiveTouchMode;
     if (!firstFrame) {
       // Two strips of chrome changed, not the map. swapChrome() puts the
       // snapshotted map back and refreshes only those strips; the full render is
       // the fallback for when there is no snapshot to work from (no full frame
       // yet, or the heap refused one).
-      if (!swapChrome()) {
+      if (!swapChrome(sideChanged)) {
         redrawDueMs_ = 0;
         showBusy();  // the old chrome is still up; say the redraw started
-        renderCurrent();
+        // The screen that is up, not renderCurrent(): that request clears
+        // overviewShown_ (requestFrame()), so a lock toggle on the route overview
+        // -- which keeps no chrome snapshots (dropChromeSnapshots()) and always
+        // lands here -- replaced the overview with the street map (review
+        // 2026-12-05).
+        if (overviewShown_) {
+          renderRouteOverview();
+        } else {
+          renderCurrent();
+        }
       }
       return;
     }
@@ -4537,7 +4556,19 @@ bool MapActivity::restoreRegion(const RegionSnapshot& snap) const {
   return true;
 }
 
-bool MapActivity::swapChrome() {
+void MapActivity::dropChromeSnapshots() {
+  // Only composeViewport() takes them, and they are pictures of that frame. A
+  // waiting, loading or route-overview frame is a different picture, and a lock
+  // toggle on it would paste strips of the last street map into it -- the front
+  // band always could, and since 2026-12-05 the side columns too (review
+  // 2026-12-05). Without snapshots swapChrome() refuses and the caller renders
+  // a full frame, which is correct for these screens.
+  chromeFront_.bits.reset();
+  for (auto& side : chromeSide_) side.bits.reset();
+  chromeSideCount_ = 0;
+}
+
+bool MapActivity::swapChrome(const bool sideChanged) {
   // A compose in flight draws the chrome for whatever mode is current when it
   // reaches that line, and if it started before the mode changed it draws the old
   // one. This shortcut cannot tell which, so it refuses and the caller renders a
@@ -4546,13 +4577,31 @@ bool MapActivity::swapChrome() {
   // Nothing was snapshotted (the screen never drew a full frame, or the heap said
   // no), so there is no map to put back and the caller has to re-render.
   if (!chromeFront_.bits) return false;
+  // The side boxes only when they actually appear or disappear -- BUTTONS mode
+  // locking or unlocking. In ANYWHERE or OFF they are hidden on both sides of
+  // the toggle, and restoring their columns anyway would erase anything drawn
+  // there after the capture (the marker) and widen the window from the front
+  // band to most of the panel for nothing (review 2026-12-05).
+  //
+  // When they do change, every side snapshot is required. They are taken over
+  // the boxes' footprints in every mode (composeViewport()), so a missing one
+  // means the heap refused it -- and a swap without it would draw the boxes
+  // into the framebuffer and refresh only the front band, which is the "+/-
+  // gone from the glass but present in CMD:SCREENSHOT" bug this replaced.
+  if (sideChanged) {
+    if (chromeSideCount_ == 0) return false;
+    for (uint8_t i = 0; i < chromeSideCount_; ++i) {
+      if (!chromeSide_[i].bits) return false;
+    }
+  }
   const Rect front = chromeFront_.rect;
-  const Rect side = chromeSide_.rect;
 
   if (!restoreRegion(chromeFront_)) return false;
-  // The side boxes exist only in the mode that draws them, so an absent snapshot
-  // here is normal rather than a failure.
-  if (chromeSide_.bits) restoreRegion(chromeSide_);
+  if (sideChanged) {
+    for (uint8_t i = 0; i < chromeSideCount_; ++i) {
+      if (!restoreRegion(chromeSide_[i])) return false;
+    }
+  }
 
   // Draws whatever the mode wants over the restored map: the boxes, or the
   // padlock, or nothing at all. The snapshots are deliberately kept -- their
@@ -4578,11 +4627,12 @@ bool MapActivity::swapChrome() {
   // Ssd1677Driver::displayWindow -> operator new -> bad_alloc). Hence the
   // affordability test, and hence the fallback below rather than a bigger try.
   Rect window = front;
-  if (side.width > 0) {
-    const int x0 = std::min(front.x, side.x);
-    const int y0 = std::min(front.y, side.y);
-    const int x1 = std::max(front.x + front.width, side.x + side.width);
-    const int y1 = std::max(front.y + front.height, side.y + side.height);
+  for (uint8_t i = 0; sideChanged && i < chromeSideCount_; ++i) {
+    const Rect side = chromeSide_[i].rect;
+    const int x0 = std::min(window.x, side.x);
+    const int y0 = std::min(window.y, side.y);
+    const int x1 = std::max(window.x + window.width, side.x + side.width);
+    const int y1 = std::max(window.y + window.height, side.y + side.height);
     window = Rect{x0, y0, x1 - x0, y1 - y0};
   }
   if (!windowRefreshAffordable(window.width, window.height)) {
@@ -4750,12 +4800,14 @@ void MapActivity::openMapMenu() {
   // an empty value is a plain action.
   std::vector<std::string> options;
   std::vector<std::string> values;
-  // 13, not 11: the ladder is Observe/Follow, two zoom rows, Whole route,
-  // Pins, Nearby, Mode, three toggles, Refresh and Debug info. A route loaded
-  // in Observe reaches all of them, and a reserve that is one short reallocates
-  // both vectors on the last push (CLAUDE.md, Resource Protocol 7).
-  options.reserve(13);
-  values.reserve(13);
+  // 14: the ladder is Observe/Follow, two zoom rows, Whole route, Pins, Group,
+  // Mode, three toggles, Nearby, Refresh, LoRa and Debug info. Group and LoRa
+  // are build-flag rows, and env:t5s3pro sets both, so a route loaded in
+  // Observe there reaches all fourteen. A reserve that is one short reallocates
+  // both vectors on the last push (CLAUDE.md, Resource Protocol 7); counting
+  // only the rows every build has is how this was 13 until 2026-12-03.
+  options.reserve(14);
+  values.reserve(14);
   // Only once a fix has actually drawn a frame -- same "no row that cannot do
   // anything" rule as Whole route below. A rider with nothing on screen yet
   // has nothing to look around in.
@@ -4871,7 +4923,6 @@ void MapActivity::openMapMenu() {
   const int reloadIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_REFRESH));
   values.emplace_back();
-  const int debugInfoIdx = static_cast<int>(options.size());
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
   // The radio, flipped from the ride rather than from a bench screen. It is
   // the same CrossPointSettings field the LoRa node list and the Settings
@@ -4885,6 +4936,12 @@ void MapActivity::openMapMenu() {
   options.push_back(tr(STR_MAP_LORA));
   values.push_back(I18N.get(loraPresenceStatus().meshRunning ? StrId::STR_LORA_RADIO_ON : StrId::STR_LORA_RADIO_OFF));
 #endif
+  // Taken here, right before its own push, and never above a conditional row:
+  // read before the LoRa block, it equalled loraIdx on every build with
+  // ENABLE_LORA_MESH (env:t5s3pro), so the LoRa branch caught the pick and the
+  // real "Debug info" row matched nothing -- the overlay could not be switched
+  // off from this menu (found 2026-12-03 on a T5 S3 Pro).
+  const int debugInfoIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_MAP_DEBUG_INFO));
   values.push_back(I18N.get(SETTINGS.mapDebugInfo ? StrId::STR_STATE_ON : StrId::STR_STATE_OFF));
   optionPopup_.showWithValues(
@@ -5689,7 +5746,7 @@ void MapActivity::openPinsMenu() {
 
   // How many pins would put a marker on the edge, out of how many are saved. The
   // row is here rather than in the map menu because it belongs to the pins, and the
-  // map menu is already eleven rows long.
+  // map menu is already up to fourteen rows long (docs/map-menu.md).
   const int offscreenIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_PIN_OFFSCREEN));
   {
@@ -5980,6 +6037,21 @@ bool clipExitPoint(double ox, double oy, double px, double py, double left, doub
 
 }  // namespace
 
+void MapActivity::sideHintEdgeInsets(int& left, int& right) const {
+  left = 0;
+  right = 0;
+  Rect rects[2];
+  const int screenW = renderer.getScreenWidth();
+  const int n = GUI.sideButtonHintsFootprints(renderer, rects);
+  for (int i = 0; i < n; ++i) {
+    if (rects[i].x + rects[i].width / 2 >= screenW / 2) {
+      right = std::max(right, screenW - rects[i].x);
+    } else {
+      left = std::max(left, rects[i].x + rects[i].width);
+    }
+  }
+}
+
 Rect MapActivity::pinEdgeArea() const {
   // Where an edge marker may land. Everything this screen draws over the map has a
   // fixed place, and a marker that lands under one of them is invisible -- measured
@@ -5994,17 +6066,20 @@ Rect MapActivity::pinEdgeArea() const {
   int top = kPinEdgeMargin;
   int bottom = screenH - kPinEdgeMargin;
   int right = screenW - kPinEdgeMargin;
-  const int left = kPinEdgeMargin;
+  int left = kPinEdgeMargin;
 
   const Rect bottomHints = GUI.buttonHintsRect(renderer);
   if (bottomHints.height > 0) bottom = bottomHints.y - kPinEdgeMargin / 2;
 
-  const Rect sideHints = GUI.sideButtonHintsRect(renderer);
-  // X4 stacks them on the right edge; X3 puts one on each side, which is a band
-  // across the full width and cannot be avoided by narrowing -- not special-cased
-  // yet, and there is no X3 here to try it on.
-  if (sideHints.width > 0 && sideHints.width < screenW && sideHints.x > screenW / 2) {
-    right = sideHints.x - kPinEdgeMargin / 2;
+  // Only while the boxes are drawn (sideButtonHintsRect() is empty otherwise),
+  // and per edge: the X4 stacks both on the right, the X3 and the X4 Pro put one
+  // on each side. Narrowing by the whole band's rect, as before, could not
+  // express "one per side" and clamped neither edge there.
+  if (GUI.sideButtonHintsRect(renderer).width > 0) {
+    int insetLeft = 0, insetRight = 0;
+    sideHintEdgeInsets(insetLeft, insetRight);
+    if (insetRight > 0) right = std::min(right, screenW - insetRight - kPinEdgeMargin / 2);
+    if (insetLeft > 0) left = std::max(left, insetLeft + kPinEdgeMargin / 2);
   }
 
   // The compass sits top-right and the header row above it; clear both by taking
@@ -7147,6 +7222,7 @@ void MapActivity::render(RenderLock&&) {
 
 void MapActivity::composeWaiting() {
   kickFullClock();
+  dropChromeSnapshots();
   // Same reason as renderViewport(): whatever asked for this frame asked for the
   // ordinary map, not the overview.
   overviewShown_ = false;
@@ -7187,6 +7263,7 @@ void MapActivity::composeWaiting() {
 
 void MapActivity::composeLoadingTiles() {
   kickFullClock();
+  dropChromeSnapshots();
   // Same centred logo layout as BootActivity/SleepActivity, not a top-left
   // status line: this is the same kind of "device is busy, wait" screen they
   // are, and should look like one rather than like debug text.
@@ -7785,6 +7862,7 @@ void MapActivity::applyFix(int32_t latE7, int32_t lonE7, uint8_t headingStep, ui
 
 void MapActivity::composeRouteOverview() {
   kickFullClock();
+  dropChromeSnapshots();
   if (!source_ || !route_) {
     composeWaiting();
     return;
@@ -8403,7 +8481,22 @@ void MapActivity::composeViewport(int32_t latE7, int32_t lonE7, uint8_t headingS
     const int chromeBand = UITheme::getInstance().chromeBandHeight();
     captureRegion(chromeFront_,
                   Rect{0, renderer.getScreenHeight() - chromeBand, renderer.getScreenWidth(), chromeBand});
-    captureRegion(chromeSide_, GUI.sideButtonHintsRect(renderer));
+    // The footprints, not sideButtonHintsRect(): that one is empty while the
+    // panel is locked, so a frame composed under the lock (a zoom, a menu close,
+    // a new fix) stored no side snapshot. Unlocking then drew the boxes into the
+    // framebuffer and refreshed only the front band -- the boxes were in
+    // CMD:SCREENSHOT and missing on the glass. Reproduced in the simulator with
+    // CROSSPOINT_SIM_PANEL_WINDOWS=1, 2026-12-05 (docs/touch-modes.md, "The side
+    // snapshot is taken in every mode, locked or not").
+    Rect sideRects[2];
+    chromeSideCount_ = static_cast<uint8_t>(GUI.sideButtonHintsFootprints(renderer, sideRects));
+    for (uint8_t i = 0; i < 2; ++i) {
+      if (i < chromeSideCount_) {
+        captureRegion(chromeSide_[i], sideRects[i]);
+      } else {
+        chromeSide_[i].bits.reset();
+      }
+    }
   }
 
   // Composited last, over the map's own bottom-edge pixels rather than into

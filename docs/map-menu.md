@@ -1,13 +1,16 @@
 # The map's CONFIRM menu: layout, and closing it without a redraw
 
 The map screen's CONFIRM button opens one flat popup, in this order: Look
-around / Follow mode, Zoom in, Zoom out, Whole route, Pins, Mode, Rotation,
-Heading mode, Zoom, Reload map, Debug info (`MapActivity::openMapMenu()`,
-`MapActivity.cpp:2432`). Look around and Whole route are conditional rows --
-they only show once a fix has drawn a frame, or once a route is loaded. Zoom
-in / Zoom out are conditional too: observation mode only, and each hides at its
-end of the ladder (`docs/map-observation-mode.md`, "Zoom while observing"),
-which is what makes the list eleven rows at most. This file covers three things
+around / Follow mode, Zoom in, Zoom out, Whole trip, Pins, Group, Mode,
+Rotation, Heading mode, Zoom, Useful places, Reload map, LoRa radio, Debug info
+(`MapActivity::openMapMenu()`). Look around and Whole trip are conditional
+rows -- they only show once a fix has drawn a frame, or once a route is loaded.
+Zoom in / Zoom out are conditional too: observation mode only, and each hides at
+its end of the ladder (`docs/map-observation-mode.md`, "Zoom while observing").
+Two rows exist only in some builds: Group with `ENABLE_GROUP_MARKERS`
+(`env:x4pro`, `env:t5s3pro`, `env:simulator`) and LoRa radio with
+`ENABLE_LORA_MESH` (`env:t5s3pro` only). So the list is fourteen rows at most on
+a T5 S3 Pro, thirteen on an X4 Pro, twelve on an X3. This file covers three things
 changed 2026-08-12: how the rows are laid out, how closing the menu got
 cheap, and why the button hint says "Options".
 
@@ -15,12 +18,32 @@ Status: **flashed and looked at on the panel 2026-08-12 -- layout, boxed value
 and the fast close all read correctly.** Numbers (backdrop size, refresh time)
 are still unmeasured; those are called out per section.
 
+## A row's index is taken right before its own push
+
+Each row's index is `options.size()` read on the line just before that row's
+`options.push_back()`. The pick callback matches the index only, so an index
+read early equals the next row's index and the pick lands in the wrong branch.
+
+Paid once. `debugInfoIdx` was read above the `ENABLE_LORA_MESH` block, so on
+`env:t5s3pro` it equalled `loraIdx`: the LoRa row worked, and "Debug info"
+matched no branch and did nothing. The overlay could not be switched off from
+the map menu on a T5 S3 Pro (found 2026-12-03, since `22a9722c`). Settings ->
+Map -> Debug info writes the same field and kept working. The bug existed only
+in builds with that flag, so a fix to a conditional row is tested on a board
+whose env sets the flag.
+
+The robust shape exists in-tree: `HomeActivity::rows()` keeps its rows in one
+table and `static_assert`s the count (`HomeActivity.cpp`, "kRowCount must
+match the table"), so an index cannot drift from its row. The map menu still
+counts by hand because its rows are runtime-conditional too; a new conditional
+row there takes its index on the line above its own push.
+
 ## Rows: label left, value boxed on the right
 
 Rows used to be one string, `"Mode: Ride"`, centred. They are two columns now:
 `OptionPopup::showWithValues()` (`OptionPopup.h:63`) takes `options` and a
 parallel `values`, and `MapActivity::openMapMenu()` fills both. An empty value
-means the row is a plain action (Reload map, Whole route, Look around).
+means the row is a plain action (Reload map, Whole trip, Look around).
 
 `BaseTheme::drawOptionPopup()` (`BaseTheme.cpp:963`) draws it:
 
@@ -174,10 +197,12 @@ boxed value) instead of being measured and padded. Horizontal padding is
 untouched -- it costs one column, not one per row.
 
 Numbers for the map menu, computed from the Lyra metrics (not measured): row
-height 48 -> 36, dialog height 529 -> ~306 px, width ~289 -> ~233 px. The
-eight rows still exist; six are on screen. The Pins row and observation mode's
-two zoom rows (both 2026-08-17) make it eleven at most, still six on screen --
-the window scrolls, the dialog does not grow.
+height 48 -> 36, dialog height 529 -> ~306 px, width ~289 -> ~233 px. Rows
+added since (the row list at the top of this file has the current maximum) do
+not grow the dialog either: the window scrolls. How many rows are on screen at
+once depends on the board's box ("Two fixed boxes, defined per board"); a
+T5 S3 Pro showed eight and an X4 Pro six on 2026-12-03 (screenshots, map menu
+open).
 
 Both caps apply to every popup in the firmware, not just the map's. Nothing
 else builds a list long enough to hit them today, except the font-family

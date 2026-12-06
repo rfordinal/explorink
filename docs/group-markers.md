@@ -40,9 +40,9 @@ same allowlist, write the same row and move the same marker.
 
 That is the decision the parent repo's `docs/lora.md` made before any radio
 existed ("What can be built today, with no hardware"): the source of other
-riders' positions is an abstraction, not "LoRa". **No transport is
-implemented.** Today the only caller is the devel console, which is enough to
-put markers on a panel and judge them.
+riders' positions is an abstraction, not "LoRa". **Two callers exist today**:
+the MeshCore advert queue drained in `src/main.cpp` (`ENABLE_LORA_MESH`, so the
+T5 S3 Pro only) and the devel console. The BLE relay is not built.
 
 ## A stranger is not a member
 
@@ -479,9 +479,17 @@ Two flags, and both are off by default:
 - `-DENABLE_GROUP_CMD=1` -- the console commands. Needs the first one, and says
   so with an `#error` if it does not get it.
 
-On in `env:x4pro`, `env:t5s3pro` and `env:simulator`. **Off everywhere else**,
-including every release environment and every C3 build -- the X4 and the X3
-share one binary, and the X3 is the device that cannot afford the DRAM.
+On in `env:t5s3pro` and `env:simulator`. **Off everywhere else**, including
+every release environment and every C3 build -- the X4 and the X3 share one
+binary, and the X3 is the device that cannot afford the DRAM.
+
+**A board carries the layer only if something on it feeds the layer.** Today
+that is LoRa, so the T5 S3 Pro. `env:x4pro` had both flags from the 2026-09-16
+bench until 2026-12-05 and dropped them: the X4 Pro has no radio for this, and
+the only markers it drew were last-known positions rebuilt from an old black box
+on its card at boot -- riders that device could never hear. A BLE relay through
+the phone would be a reason to turn it back on for a radio-less board; it is not
+designed (see "What is open").
 
 ### What it costs
 
@@ -510,7 +518,7 @@ four bytes rather than eight, so the roster is 48 B smaller there, about
 not been read off a device** -- a `heap` figure with the map open, flags on and
 off, is the half of T-2020 that remains.
 
-`env:x4pro` with both flags on links at 3,908,118 B flash (59.6 %) and 69,780 B
+`env:x4pro` with both flags on linked at 3,908,118 B flash (59.6 %) and 69,780 B
 static RAM (21.3 %), clean, no warnings from any of the new files.
 
 ## The compose runs on the render task, so the writes take the lock

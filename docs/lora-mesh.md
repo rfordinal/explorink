@@ -255,6 +255,43 @@ Two consequences a reader should expect rather than report as bugs:
   same window. On a ride that is the normal state; sitting at a table with the
   device on Home, both are silent, by design.
 
+### Reading `LORA_STATE` off those two screens
+
+`CMD:LORA` reports the radio's live state, never the rider's switch. `mesh=` is
+`gMeshRunning` and `hold=` is the holder bitmask (`src/main.cpp:4514`, the
+`LORA_STATE:` printf and its argument list).
+
+So **`mesh=0 hold=0x0 listening=0` is the correct resting answer** on Home, in
+settings, in the browser, anywhere but the map and the LoRa list. It says the
+radio is parked, which is the rule above working. It says nothing at all about
+`loraMeshOn`.
+
+**And the console cannot read `loraMeshOn`.** `CMD:SETTING` knows six keys and
+that is not one of them: `mapAutoSyncTiles`, `mapTileFreshnessMode`,
+`mapDebugInfo`, `mapPinsOffscreen`, plus `mapGnssPosition` and `mapGnssLog`
+under `ENABLE_GNSS_CMD` (`src/main.cpp:4145-4159`). Every other name answers
+`SETTING_ERR:unknown` -- `uiTheme` and `fadingFix` included, and both are
+certainly in the build. **An `unknown` is therefore not evidence that a feature
+was compiled out.** The switch is read on the device: Settings, Group tab, or
+the Group screen's Radio row.
+
+**Measured 2026-12-04**, `t5s3pro-b` on
+`explorink-t5s3pro-v0.2.3-418-g69431ba1`. A session read `mesh=0 hold=0x0
+want=0` after a reset, with no radio-holding screen open (`hold=0x0` is the
+only evidence of that -- the panel was never looked at), read
+`SETTING_ERR:unknown`
+for `loraMeshOn`, and told the maintainer the group radio was off and had to be
+switched on. It had been on all along. With the map open the same command
+answered `mesh=1 hold=0x1 listening=1 sent_ago=566s why=first`, and
+`CMD:LORA PEERS` answered `count=0 rejected=0 mesh=1`.
+
+**Read `hold=` before concluding anything about the switch.** A snapshot of a
+deliberately gated radio looks exactly like a disabled feature, and the rule
+that explains it is in the section above -- which is the point: the instrument
+answered correctly and the reader still got the product wrong
+(`../../docs/research-rules.md`, "An instrument that answers
+correctly can still answer the wrong question").
+
 ## No clock, no position -- but still a pairing advert
 
 **The rule, since 2026-10-30.** An advert that carries a position needs a real

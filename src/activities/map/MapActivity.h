@@ -861,8 +861,15 @@ class MapActivity final : public Activity,
   bool restoreRegion(const RegionSnapshot& snap) const;
   // Swap the chrome for whatever the current touch mode wants -- the hint boxes,
   // the padlock, or nothing -- using the snapshots rather than a re-render.
+  // `sideChanged`: whether the side boxes appear or disappear with this toggle.
   // False when it could not be done, and the caller re-renders.
-  bool swapChrome();
+  bool swapChrome(bool sideChanged);
+  // Forget the chrome snapshots, so the next swap renders a full frame instead.
+  void dropChromeSnapshots();
+  // How far from the left and the right screen edge the side hint boxes reach,
+  // whether or not they are drawn now; 0 for an edge with none. What anything
+  // placed near an edge has to stay inside.
+  void sideHintEdgeInsets(int& left, int& right) const;
   bool captureMenuBackdrop();
   // Heap that must survive taking the backdrop. Everything that runs while the
   // menu is up -- BLE tile transfers, the console, a settings write -- draws
@@ -1706,11 +1713,15 @@ class MapActivity final : public Activity,
   // it without a redraw.
   uint8_t drawnTouchMode_ = 0xFF;
   // The map under the chrome, taken on every full frame before the chrome covers
-  // it. Two rectangles, never their union: the bottom band and the side boxes
-  // are far apart, and one rect spanning both would be most of the panel (540 x
-  // 546 on a T5 S3 Pro, ~37 kB) against ~4 kB for the pair.
+  // it. Separate rectangles, never their union: the bottom band and the side
+  // boxes are far apart, and one rect spanning them would be most of the panel
+  // (540 x 546 on a T5 S3 Pro, ~37 kB) -- and putting that back on a lock toggle
+  // would erase whatever the frame drew after the capture, the position marker
+  // first. One side snapshot per edge that carries boxes
+  // (BaseTheme::sideButtonHintsFootprints()); chromeSideCount_ says how many.
   RegionSnapshot chromeFront_;
-  RegionSnapshot chromeSide_;
+  RegionSnapshot chromeSide_[2];
+  uint8_t chromeSideCount_ = 0;
   // Until when Observe's clock shows the exact minute. Set by any button press:
   // a rider who pressed something is looking at the screen, and the saving only
   // exists during the hours nobody is. 0 = never set, i.e. coarse.

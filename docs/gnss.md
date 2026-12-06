@@ -1362,9 +1362,12 @@ are invented**, not a recorded fix -- this repo is public and a real one would b
 the maintainer's address. See Privacy, below.)
 
 **`used`, `inview` and `tracked` are three different counts, and the gaps
-between them are the diagnosis.** `inview` comes from the almanac -- what the
-receiver believes is above the horizon, which it will happily report from
-indoors. `tracked` counts satellites reporting a non-zero C/N0, so it is what
+between them are the diagnosis.** `inview` is what the receiver believes is
+above the horizon, which it will happily report from indoors. **What it computes
+that belief from is not established** -- this file said "the almanac" for months
+and a 2026-12-04 run contradicted that (a complete almanac with `inview` still
+equal to `tracked`), while the whole-file statistics contradict the replacement
+too. See "What gates `inview`, and why neither answer is proven". `tracked` counts satellites reporting a non-zero C/N0, so it is what
 the antenna can actually hear. `used` is what went into the solution. Under a
 ceiling `inview` stays healthy while `tracked` collapses and `bestsnr` sits in
 the teens; that pair, not the absence of a fix, is what says "no sky".
@@ -1477,7 +1480,9 @@ one row at a time closes it.
 | placement | satellites used | HDOP | cold fix | measured? |
 |---|---|---|---|---|
 | car dashboard, inside | **3 to 5** | **3.0 to 4.2** | **526 s** (upper bound, from boot) | measured 2026-09-02, one ride, T5 S3 Pro |
+| car dashboard, inside, **after ~2 h of trying** | **6 to 8** | **1.6 to 2.5** (median 2.5) | **114 of 115 per-minute samples across 6,849 s had the receiver running and no fix**; `ttff` said 732 s and describes one session only | measured 2026-12-04, second ride, T5 S3 Pro board B |
 | indoors, on a desk, stationary | **8 to 9** | **1.4 to 1.8** | not measured | measured 2026-09-01, two runs, T5 S3 Pro |
+| office window, vertical glass, from a confirmed-empty module | **6** | **4.2** | **3,646 s** (`ttff`, one unbroken session) | measured 2026-12-04, T5 S3 Pro board B |
 | open sky, stationary outdoors | `[open]` | `[open]` | `[open]` | **never measured** |
 | handlebar, moving, open sky | `[open]` | `[open]` | `[open]` | **never measured** |
 | rucksack strap, walking | `[open]` | `[open]` | `[open]` | **never measured** |
@@ -1553,6 +1558,439 @@ does it cost to never power it down**, and is there any acceptable middle.
 sample, the sky was whatever it was that morning, and the receiver's state
 before the ride is not known with certainty. The next rides should each record
 what the fix cost, which `gnss.csv` now makes possible.
+
+#### The second ride, 2026-12-04: two hours of samples with no fix, and `inview` was never the problem
+
+**Same placement as the 526 s ride -- a car dashboard, inside, a short urban
+drive -- but the receiver had been running for a long time before the car, and
+part of the wait was outdoors on foot.** T5 S3 Pro board B,
+`explorink-t5s3pro-v0.2.3-418-g69431ba1`. Sky fully overcast.
+
+**The headline: nearly two hours of per-minute samples, every one with the
+receiver running and no fix.** Between device uptime 3,428 s and the first
+`q=1` at 10,277 s, `power.csv` holds **115 samples. All 115 have
+`gnss_run=1`. 114 of them have `q=0`** (the 115th is the fix itself). The
+longest unbroken stretch reporting `inview=0` is **22 samples**, from 6,613 s,
+broken by a single sample seeing one satellite and followed by fourteen more at
+zero.
+
+**What this does not say, and the first draft of this section said it anyway:
+that the receiver ran continuously for 6,849 s.** `PowerLog` writes one row per
+60 s, so **a stop and a restart inside one of those gaps is invisible** -- and
+we know map exits stop the receiver (see the correction below). So this is a
+statement about 115 samples, not about one session.
+
+**`ttff` is a per-session number and the placement table reads it as the wait.**
+`CMD:GNSS` reported `ttff=731850` after this ride, which reads as 732 s. It
+belongs to whichever session was running at the moment of the read -- a real
+`end()` then `begin()` resets it, while a repeat `begin()` on a running receiver
+is a no-op that resets nothing (`lib/Gnss/include/Gnss.h`, the comment on
+`begin()`). A rider who opens and closes the map several times therefore gets a
+`ttff` describing the last attempt and nothing about the hour before it.
+**Cross-check it against `gnss_run` and `gnss_q` in `power.csv` before quoting
+it anywhere.**
+
+After the fix arrived the receiver held a clean 1 Hz for about seven minutes,
+lost it for 8.5 minutes, got it back for two, and lost it for good. Out of
+3,018 s of the final session, **554 s carried a position -- 18 %**.
+
+The fixes themselves were good. 554 rows in `gnss.csv`, **every one
+`quality=1`**, median gap between them 1 s, p90 2 s, HDOP 1.6 to 2.5, six to
+eight satellites used, speeds to 49.5 km/h. When this receiver has a fix, the
+fix is not the weak part.
+
+**What the per-minute counters show, and it is the finding.** `power.csv` logs
+`gnss_inview`, `gnss_tracked`, `gnss_bestsnr` and `gnss_q` every 60 s whether or
+not a fix exists, which is the only reason this is visible at all:
+
+| session uptime | inview | tracked | bestsnr | q |
+|---|---|---|---|---|
+| 9015-9496 | 0-2 | 0-2 | 15-23 | 0 |
+| 9556-10217 | 5 to 12 | **equal to inview** | 26-**33** | 0 |
+| **10277** | 16 | 15 | 26 | **1** -- first fix |
+| 10277-10638 | 15 | 15 to 8 | 32 to 17 | 1 |
+| 10698-11118 | 12 | **0** to 5 | 0 to 25 | 0 |
+| 11178-11299 | 13 | 7 | 25 | 1 |
+| 11360-12503 | 13 | 6 to **2** | 19-24 | 0 |
+
+**`inview` sits at 12 to 14 for the whole second half while `tracked` collapses
+from 15 to 2.** The receiver knows where the satellites are and cannot hear
+them. `bestsnr` -- the best single satellite, not an average -- spends that
+whole stretch at 19 to 24 dB-Hz.
+
+**And the acquisition happened in the one window where `bestsnr` touched 31 and
+33.** Reading ephemeris off the air needs roughly that, and the receiver spent
+eleven minutes hovering just under it. That is the mechanism this file already
+suspected when it wrote that this antenna "sits between the two" -- enough
+signal to track, not reliably enough to decode.
+
+**Three candidates ruled out by measurement in the same pass, so they do not
+need chasing again:**
+
+- **Not the serial link.** Two `bytes=` samples 40.022 s apart at `inview=13`
+  gave 23,360 B, **583.7 B/s against the 960 B/s a 9600 8N1 line carries** --
+  61 %, with `cserr`, `ferr`, `rxfull`, `ovf` and `fifoovf` all zero for the
+  whole session. The full sentence set (GGA, GLL, three GSA, three GSV, RMC,
+  VTG, ZDA, TXT at 1 Hz) is not saturating anything.
+- **Not repeated seeding.** A bench capture the same day entered and left the
+  map four times: **four `aiding sent:` lines, exactly one per entry.** The
+  acquire screen adds no second seed.
+- **Not a missing clock.** The module reports correct UTC in `$GNZDA` with
+  `inview=0`, so its backup domain holds time across a power-off, and the device
+  had already latched UTC earlier in the same boot. `[open]`: the ride's own
+  serial log was not captured, so the `time included` line for *this* seed is
+  inferred from the absence of a reboot in `power.csv`, not read.
+
+**Two things about the conditions, and only one of them matters.** The sky over
+Bratislava was fully overcast. Cloud is not a meaningful attenuator at L band
+and does not explain 22 dB-Hz -- `[open]`, stated from general RF knowledge and
+not cited to a primary source here. **A car windscreen is a different story**:
+an athermic (metallised) screen is documented to cost GNSS signal, and modern
+cars mostly have one. Which car and which screen is not recorded for either
+ride.
+
+**And the windscreen does not carry this one either, because part of the wait
+was outdoors on foot.** The rider walked to the car for several minutes with the
+device on and the receiver running. That is the 9,556 to 10,217 s window, where
+`inview` climbs 5 to 12, `tracked` equals `inview` throughout, and `bestsnr`
+reaches 31 and 33 -- and `q` stays 0 for another eleven minutes. **A receiver
+hearing nine to twelve satellites at over 30 dB-Hz should fix in well under a
+minute if it holds ephemeris, and in tens of seconds to a couple of minutes if
+it has to decode one.** Eleven minutes at that signal is not a signal story.
+
+So the open question is no longer "is the antenna deaf". It is **why a receiver
+with adequate signal, a position seed and almost certainly a time seed takes
+this long to produce a fix**. Candidates nobody has separated: the seed itself
+being harmful rather than useless, the `$PCAS04,7` three-constellation request
+at every start, and the module sitting in a state these counters do not show.
+`NAV-STATUS` (`0x01 0x00`) reports per-satellite ephemeris validity and needs no
+sky -- it is the instrument that would say whether the module holds ephemeris at
+all, and it was not read during or after this ride.
+
+**The cheap test, still not run**: the same board and build, standing outside
+under open sky with no glass, reading `bestsnr`, `NAV-STATUS` and the time from
+rail-up to `q=1` -- not from `ttff`. The open-sky row of the table above is
+still empty, and it is the row the product actually lives in.
+
+#### The module holds no almanac and no ephemeris, and that is the cause
+
+**Read 2026-12-04, about forty minutes after the ride above, with the board on a
+desk.** `NAV-STATUS` enabled the documented way -- `CFG-MSG` with payload
+`01 00 01 00`, which came back `ACK-ACK` -- and 25 frames decoded:
+
+```
+GPS      ephemeris NONE   almanac NONE
+GLONASS  ephemeris NONE   almanac NONE
+BDS      ephemeris NONE   almanac NONE
+gpsUtcionFlag 0x20        UTC expired, ionospheric missing
+```
+
+**Empty. Every constellation, both halves.**
+
+**It had them hours earlier and lost them.** The same board produced 554 fixes
+that afternoon with six to eight satellites *used*, and a position solution
+cannot be computed without ephemeris. Between then and this read sit map exits,
+which stop the receiver (see the correction below), and one reboot. This file
+already measured that ephemeris survives a rail drop of 180 s and not 300 s.
+
+**The almanac is the expensive half, and this is why the waits are hours rather
+than minutes.** An ephemeris is one satellite's precise orbit and is worth hours;
+an almanac is the coarse map of the whole constellation, is worth weeks, and is
+what lets a receiver search *for named satellites* instead of blind. Collecting
+one off the air is conventionally quoted at about 12.5 minutes of continuous
+clean reception -- `[open]` in this file, textbook and not cited to a primary
+source -- and under a window or a windscreen it may simply never complete.
+
+**The per-minute log carries an independent confirmation, and it is a clean
+binary switch.** Across the 2026-12-04 session, counting only samples with the
+receiver running and `inview` non-zero:
+
+| phase | samples | `inview == tracked` | `inview > tracked` |
+|---|---|---|---|
+| office window, before the first fix | 50 | **50** | 0 |
+| outdoors on foot, before the first fix | 12 | **12** | 0 |
+| from the first fix onward | 38 | 0 | **38** |
+
+**Before the first fix, `inview` never once exceeded `tracked`. After it, it
+always did.** The switch lands exactly at the first fix.
+
+**And the almanac is not what flips it.** The first version of this paragraph
+said the receiver gains almanac entries and can then predict. **A measurement
+the same evening refutes that**: with a GLONASS almanac complete at 24 of 24 and
+GPS at 20 of 32, `inview` still equalled `tracked` in every sample, because
+there was still no fix (the table below). An almanac says where the satellites
+are in the sky; **only a solved position says which of them are above you.** So
+`inview > tracked` is a statement about having a position, not about having
+orbital data, and `inview == tracked` on a receiver that is still searching is
+the normal state however much almanac it holds.
+
+**So `inview` does not mean "satellites overhead" on a cold module -- it means
+"satellites I have found so far".** That is how the `v` field of the map's debug
+row and the `satellites used` column of the placement table above have to be
+read while the module is empty, and it is the opposite of the natural reading.
+
+**What this makes of the office-window phase, stated carefully.** That phase
+*is* the cold start rather than an aggravating circumstance on top of one, and
+the log pins the moment: a bench run ended at device uptime 3,427,791 ms with a
+`CMD:GOTO_MAP`, `gnss_run` goes 0 to 1 at the 3,428 s sample, and the rider put
+the board against the window glass, high up, at that same moment. So the
+receiver started from empty and the best available indoor placement started
+together. What follows is **102 samples with the receiver running, 52 of them
+reporting `inview=0`, and not one reporting a predicted satellite** -- which is
+one claim about how long a cold start takes behind glass, not a second claim
+that a good placement failed on its own.
+
+**The lever is ours, and this file already named it.** The rail follows the map,
+so every map exit empties the module and the next session starts from nothing.
+"The design choice this branch made deliberately -- no silent power drain, rail
+follows the map -- bought the wrong thing" is written above about TTFF; this
+measurement is what it costs, in a currency the earlier text could only guess
+at. **The other lever is not ours yet**: `V_BCKP` is what normally keeps almanac
+and ephemeris alive across a power cut, `BoardT5S3Pins.h` exposes no backup rail,
+and whether the board wires one at all is a schematic question for LilyGo.
+
+#### Watching the module refill from empty, 2026-12-04 evening
+
+**The first time anyone has watched this module rebuild.** Board B on a suction
+mount against an office window, high up, map open, receiver running
+continuously; `NAV-STATUS` at 1 Hz, sampled every 95 s. Counts are entries
+flagged **effective** (nibble value 3); in every sample the effective and
+non-zero counts were identical, so nothing was held as unhealthy or expired.
+
+| session elapsed | tracked | bestsnr | GPS eph/alm | GLONASS eph/alm | BDS |
+|---|---|---|---|---|---|
+| start | 0 | -- | 0/0 | 0/0 | 0/0 |
+| ~105 s | 2 | 32 | 0/0 | 0/0 | 0/0 |
+| ~225 s | 3 | 31 | 1/4 | 0/0 | 0/0 |
+| ~320 s | 3 | 31 | 1/7 | 0/3 | 0/0 |
+| ~510 s | 3 | 30 | 1/8 | 0/5 | 0/0 |
+| +9 s (re-sampled) | 2 | 29 | 1/11 | 0/5 | 0/0 |
+| +198 s | 2 | 31 | 1/16 | 1/12 | 0/0 |
+| +293 s | 3 | 30 | 1/19 | **1/24** | 0/0 |
+| +388 s to +672 s | 3 | 28 to 25 | 1/**20** | 1/24 | 0/0 |
+
+**Three things it settles.**
+
+- **The module is not broken and the almanac is not the bottleneck.** It
+  rebuilds from nothing at roughly the pace the textbook 12.5-minute almanac
+  cycle implies: GLONASS complete at 24 of 24 inside five minutes of the
+  watcher, GPS to 20 of 32 and then flat.
+- **Ephemeris is the bottleneck, and the ceiling is how many satellites are
+  actually heard.** For the first twenty minutes it held **one GPS and one
+  GLONASS ephemeris** and gained nothing. An ephemeris can only be decoded from
+  a satellite the receiver is tracking, and that part of the run gave it two to
+  three. **It did get there in the end -- see below -- and the arithmetic held
+  exactly.**
+- **A vertical window is the wrong kind of sky, not merely less of it.** It
+  passes the low-elevation band, where signals cross the most atmosphere and the
+  most neighbouring building; the high-elevation satellites, which are the strong
+  ones, are behind the ceiling. "Against the glass and high up" is good for a
+  person looking out and bad for a receiver.
+- **BeiDou contributed nothing at all** -- zero almanac, zero ephemeris, and
+  `$BDGSV,1,1,00` every second -- while `$PCAS04,7` asks for it at every start
+  and pays for it in line bytes. `[open]`: whether that is this module, this
+  antenna or this sky is not established.
+
+#### It fixed at the fourth ephemeris, 61 minutes from empty, behind the window
+
+**The run above kept going, and it is the first time this module has been timed
+from a confirmed-empty state to a fix.** Same board, same window, map open, one
+unbroken receiver session -- no `CMD:GNSS ON` was re-sent and entering the map
+does not re-seed a running receiver, so `ttff` here is the whole wait and not a
+per-session fragment.
+
+```
+ttff    = 3,645,773 ms  = 60.8 minutes
+uptime  = 3,768,632 ms
+q=1  used=6  inview=21  tracked=6  bestsnr=31  hdop=4.20
+```
+
+**The two samples around the fix are the measurement.**
+
+| sample | tracked | GPS eph | GLONASS eph | total eph | q | inview |
+|---|---|---|---|---|---|---|
+| one before | 6 | 1 | 2 | **3** | 0 | 6 |
+| the fix | 6 | 2 | 2 | **4** | **1** | **21** |
+
+**The fix and the fourth ephemeris land in the same sample.** That is as much
+as this log can say, and an earlier version of this section said more. The
+sampler runs every ~95 s, so **which came first inside that window is not
+recoverable**, and one event is not a threshold.
+**The geometry also does not support the round number here.** Two GPS plus two
+GLONASS ephemerides is four measurements against five unknowns for a combined
+3D fix, because each constellation carries its own clock bias. So this `q=1`
+was an aided or height-held solution rather than a clean four-satellite fix,
+which the `hdop=9.40` on it agrees with. **Done properly** this needs
+`NAV-STATUS` streaming at 1 Hz with the raw serial captured, so ephemeris
+transitions and the first `q=1` sit on one timeline, and it needs repeating.
+
+**And `inview` jumped from 6 to 21 in that same sample**, with the almanac
+already complete for half an hour. That is one clean observation against the
+almanac being what gates the field -- and it is not enough to name the
+replacement. See "What gates `inview`, and why neither answer is proven".
+
+**So the window is survivable and the number is an hour.** Earlier text in this
+file said a receiver that hears two or three satellites will not fix however
+long it waits; that is true of two or three, and this run shows the same
+placement climbing to six over the hour and then fixing. **What the window costs
+is not possibility, it is time** -- 61 minutes from empty here, against the
+roughly eleven minutes of open-sky walking that carried the same board to a fix
+earlier the same day.
+
+**Which is the whole product problem in one pair of numbers**, because the
+module is emptied on every map exit and this clock restarts from zero each time.
+
+**`[open]`, and it moved all day**: `ferr` climbed from 0 that morning to 373 by
+the end of this run, with `cserr`, `rxfull`, `ovf` and `fifoovf` all still zero
+and nothing else degrading. Framing errors on the link to the module with a
+clean checksum count is not a shape anybody here has explained.
+
+#### What gates `inview`, and why neither answer is proven
+
+**Two mechanisms have been written into this file and the evidence refuses
+both.** Written 2026-12-04 after an adversarial review of the same day's
+claims.
+
+- **"`inview` comes from the almanac"** stood here for months. Refuted by one
+  clean run: on 2026-12-04 the module held a complete effective GPS almanac
+  (32 of 32) and GLONASS (24 of 24) for half an hour with `inview` equal to
+  `tracked` in every sample, then `inview` jumped 6 to 21 in the sample the
+  first fix landed in.
+- **"`inview > tracked` means the receiver has a position"** replaced it the
+  same day and does not survive the file it was drawn from. In the last boot of
+  `power.csv`, counting samples with the receiver running and `inview` non-zero,
+  the split is clean: **62 of 62 equal before the first fix, 38 of 38 greater
+  after it.** Across all 376 boots in the same file, parsed with each boot's own
+  header, there are **2,967 samples with no fix and `inview > tracked`** out of
+  3,867 -- two whole boots (2,078 and 703 samples) run that way without ever
+  fixing.
+
+A retained position in the module's RAM would reconcile them, and **`power.csv`
+cannot see a retained position**, which makes that rescue unfalsifiable from
+this evidence. So the honest state is: the almanac is not sufficient, the
+one-boot transition is real and striking, and the mechanism is unnamed.
+
+**What would settle it in one sitting**: after a fix, send the binary cold start
+that wipes position and almanac and watch `inview` in the same second, against
+`StartMode` 1, which wipes neither. If `inview` collapses only when the position
+goes, the gate is isolated.
+
+#### The grow lights: not established, and the experiment cannot carry it
+
+The room's LED grow lights were suspected of desensitising the receiver and then
+cleared on 2026-12-04. **That clearance does not stand.** The two windows ran
+back to back rather than interleaved, one toggle, no A/B/A and no reference
+receiver; the module's own state improved *inside* the first window (GPS almanac
+24 to 32, `gpsUtcionFlag` 0x20 to 0x33), so the lights-on run started better
+aided, which predicts equal-or-better tracking even if the lights do add noise;
+the only signal metric logged was `bestsnr`, the single loudest satellite, which
+is the least sensitive instrument available for a noise-floor question while
+per-satellite C/N0 sat unused in `GSV`; and the sky moved for half an hour under
+both. **A real test** toggles every five minutes for half an hour on a settled
+module and logs per-satellite C/N0.
+
+#### The fix: the rail outlives the receiver by a bounded window
+
+**Measured on board B, 2026-12-04, firmware `gnss-rail-linger`
+(`explorink-t5s3pro-v0.2.3-131-g9`).** `gnssPowerEnable(false)` now hands the
+rail to a third user, `kRailUserGnssLinger`, instead of releasing it. The mask
+therefore does not cross zero, `t5s3RailHold()` leaves the expander pin alone,
+and the module keeps running -- **the same effect the LoRa holder already
+produced by accident, with a timer in place of a radio.** No new power code.
+
+**Retention across a map exit, measured:**
+
+| step | what the board said |
+|---|---|
+| fresh boot | `GNSS_LINGER:300s held=0 left=0s` |
+| 7 min on the map | `NAV-STATUS run=1694146ms GPS 3/32 GLO 2/24 utcion=0x33` |
+| **map exit** | `CMD:LORA` -> **`rail=1`** (it was `rail=0` before this change) |
+| +14 s | `GNSS_LINGER:300s held=1 left=275s` |
+| +2 min | `rail=1`, `left=133s` |
+| **back on the map** | `NAV-STATUS run=1904935ms GPS 3/32 GLO 2/24 utcion=0x33` |
+
+Nothing was lost and the module's own run timer never reset. The *driver's*
+session did restart (`uptime=20538`), which is the cheap half: restarting the
+driver costs seconds, restarting the module cost 61 minutes the same evening.
+
+**And the window expires on its own, which is the half that makes it
+acceptable:**
+
+| step | what the board said |
+|---|---|
+| map exit | `held=1 left=286s` |
+| halfway | `held=1 left=125s` |
+| after 300 s | `held=0 left=0s` |
+| rail | **`rail=0`** |
+| receiver | `GNSS_OFF` |
+
+**The constraint this was built under** (maintainer, 2026-12-04): a bounded
+keep-alive after a map exit is fine, **a permanent one is not**. So the window
+expires in the main loop and says `rail linger expired` when it does, and
+`CMD:GNSS LINGER <s>` is deliberately not persisted -- a bench value cannot
+quietly become the product.
+
+**What the window costs, measured 2026-12-04.** JT-UM120 inline on VBUS,
+charging disabled with `CMD:CHARGE OFF` so the cell is out of the path, both
+legs on the Home screen with nothing else changing -- the rail is the only
+difference, so "equal work on both sides" holds by construction rather than by
+assertion.
+
+| legs | rail held | rail down | difference |
+|---|---|---|---|
+| module tracking **1** satellite | 97.44 mA | 91.53 mA | **5.91 mA** |
+| module tracking **8** satellites | 98.50 mA | 91.29 mA | **7.21 mA** |
+
+**So a 300 s window costs about 0.5 to 0.6 mAh at VBUS**, or roughly 7 mA at
+the cell at the 91.5 % converter efficiency measured on this board. Against the
+3,000 mAh design capacity that is two hundredths of a percent per map exit.
+
+**For scale, from the same meter on the same board** (`power-bench.md`, What
+has been priced, 2026-09-12): BLE advertising costs **+11.7 mA** and the
+frontlight at 40 % costs **+29.7 mA**. Holding the GNSS rail is about half of
+advertising.
+
+**Two things this measurement is honest about.**
+
+- **The draw scales with satellite count, and that is a measurement**: 1.30 mA
+  more for seven more tracked satellites, about 0.19 mA each. The two rail-down
+  baselines landed 0.24 mA apart, so the signal is some five times the
+  baseline's stability.
+- **It does not explain the datasheet.** Table 2 gives acquisition and tracking
+  both at 29 mA. Extrapolating 0.19 mA per satellite to a full sky reaches
+  about 9.5 mA, still far below that even before the converter is accounted
+  for. **`[open]`** -- and the first thing to rule out is whether the PCA9535
+  pin powers the whole module or only part of it, which is a schematic question
+  for LilyGo and belongs with T-2135.
+
+`CMD:GNSS LINGER <s>` stays a bench knob so a different window can be priced
+without a reflash.
+
+**Also found, and it matters for testing**: the module survived a firmware
+reflash. The PCA9535 holds its output across an ESP32 reset, so the rail stays
+up through a reboot and the module keeps its orbital data -- at the first map
+entry after the flash it reported `run=1248592ms` with ephemeris already held.
+A reflash is therefore not a way to start a receiver from empty; dropping the
+rail is.
+
+#### Correction: "every map entry is a cold start" is too strong
+
+The section above says the rail drops on map exit so "with no power it keeps no
+ephemeris and no almanac". **Measured 2026-12-04, both halves of that:**
+
+- **The rail really does drop.** `CMD:BUTTON back` off the map answers
+  `GNSS_OFF`, and a session that had run 2,650,756 ms with 1,071,260 bytes
+  received restarts at zero on the next entry.
+- **But the module keeps more than this file credited it with.** It holds the
+  correct UTC across a power-off, and "Ephemeris survives a rail drop of 180 s
+  and not 300 s" in this same file says the retention window is a window, not
+  zero. `inview` was back to 11 within twelve seconds of a re-entry in two of
+  four bench cycles, and still 0 in the other two.
+
+So a map exit costs the whole session's tracking state, and whether it costs the
+ephemeris depends on how long the map stays closed. **What a map exit costs in
+time-to-fix on re-entry is still not measured**, and that number is what any
+decision about keeping the rail up has to rest on.
 
 #### The log confirms it: 526 s, and the fix landed at 65 km/h
 

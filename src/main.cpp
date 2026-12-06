@@ -502,11 +502,37 @@ void t5s3DeselectLoraRadio() {
 // The users are a bitmask rather than a counter on purpose -- a counter gets
 // out of step the first time a caller asks twice, and Gnss::begin() treats a
 // second call as a no-op by design, so double calls are normal here.
+//
+// **The third user is a timer, not a subsystem.** Cutting this rail restarts
+// the receiver from nothing: measured 2026-12-04 on board B, a 400 s drop took
+// `NAV-STATUS` from 12 ephemerides, a complete almanac and valid UTC to all
+// zeroes with the module's own run timer back at 15 s, while a 360 s stop with
+// the rail *held* left it running and still collecting
+// (`docs/gnss.md`, "The module holds no almanac and no ephemeris"). Rebuilding
+// that cost 61 minutes behind a window the same evening. So a map exit that
+// lasts a minute must not pay for a rebuild, and `kRailUserGnssLinger` is what
+// holds the rail open across one.
 enum RailUser : uint8_t {
   kRailUserGnss = 1 << 0,
   kRailUserLora = 1 << 1,
+  kRailUserGnssLinger = 1 << 2,
 };
 static uint8_t t5s3RailUsers = 0;
+
+// How long the rail stays up after the receiver stops. Default 300 s: the
+// module's own retention across a dead rail is 180 s and gone by 300
+// (`docs/gnss.md`, "Ephemeris survives a rail drop of 180 s and not 300 s"),
+// so this covers the exits that retention does not, and the two together cover
+// about eight minutes of being away from the map.
+//
+// **It is a knob because the counter-argument is current and nobody has
+// measured it on this board.** A tracking L76K is 29 mA by datasheet against
+// 20 uA in standby, and five minutes of that after every map exit is a real
+// number a rider pays. `CMD:GNSS LINGER <seconds>` changes it without a
+// reflash so the cost can be measured, 0 restores the old behaviour.
+static constexpr uint32_t kGnssRailLingerDefaultMs = 300000;
+static uint32_t gGnssRailLingerMs = kGnssRailLingerDefaultMs;
+static uint32_t gGnssRailLingerSinceMs = 0;
 
 static bool t5s3RailHold(uint8_t user, bool on) {
   if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) return false;
@@ -556,7 +582,32 @@ Gnss gnss;
 
 // The shape Gnss wants for its power hook: one bool, no idea who else is on the
 // rail. Everything that knows about sharing stays above this line.
-static bool gnssPowerEnable(bool on) { return t5s3RailHold(kRailUserGnss, on); }
+// Gnss::begin()/end() call this. On the way down it hands the rail to the
+// linger timer instead of releasing it, so the mask does not cross zero and
+// t5s3RailHold() leaves the expander pin alone -- which is the whole mechanism,
+// and the reason this needs no new power code.
+static bool gnssPowerEnable(bool on) {
+  if (on) {
+    // Coming back inside the window: the timer's claim is over, the receiver
+    // owns the rail again.
+    t5s3RailHold(kRailUserGnssLinger, false);
+    return t5s3RailHold(kRailUserGnss, on);
+  }
+  if (gGnssRailLingerMs != 0) {
+    gGnssRailLingerSinceMs = millis();
+    t5s3RailHold(kRailUserGnssLinger, true);
+  }
+  return t5s3RailHold(kRailUserGnss, false);
+}
+
+// Called once per main loop. Releases the rail when the window has passed.
+static void gnssRailLingerTick() {
+  if ((t5s3RailUsers & kRailUserGnssLinger) == 0) return;
+  if (millis() - gGnssRailLingerSinceMs < gGnssRailLingerMs) return;
+  t5s3RailHold(kRailUserGnssLinger, false);
+  LOG_INF("GNSS", "rail linger expired after %lu ms, receiver powered down",
+          static_cast<unsigned long>(gGnssRailLingerMs));
+}
 
 // The device's wall clock. Defined just past the GNSS region, because its
 // GNSS branch needs `gnss` and that instance lives inside it; declared here
@@ -5672,6 +5723,9 @@ void loop() {
         //   CMD:GNSS EPH       ->  dead on the L76K, LT= is always 0 (use NAV-STATUS)
         //   CMD:GNSS PROBE     ->  GNSS_PROBE:...  (run first, on a cold boot)
         //   CMD:GNSS RELEASE   ->  GNSS_RELEASE:... (writes the rail pin, step 2a)
+        //   CMD:GNSS LINGER [s] ->  GNSS_LINGER:<s>s held=<0|1> left=<s>s
+        //                      (how long the rail stays up after the receiver
+        //                       stops; 0 cuts it at once, as before 2026-12-04)
         //   CMD:GNSS LOG       ->  GNSS_LOG:...    (sizes of the fix log, never its rows)
         //   CMD:GNSS SKY 12    ->  GNSS_OK:sky=12 heard=9 best=45  (a synthetic
         //                          sky for the wait screen -- GnssFakeSky.h)
@@ -5722,6 +5776,35 @@ void loop() {
           } else {
             logSerial.printf("GNSS_ERR:power rail or expander unavailable\n");
           }
+        } else if (argument == "LINGER" || argument.startsWith("LINGER ")) {
+          // How long the rail stays up after the receiver stops, in seconds.
+          // 0 restores the pre-2026-12-04 behaviour of cutting it at once.
+          //
+          //   CMD:GNSS LINGER       ->  GNSS_LINGER:300s held=0 left=0
+          //   CMD:GNSS LINGER 60    ->  GNSS_LINGER:60s held=0 left=0
+          //
+          // A bench instrument: the window's battery cost has never been
+          // measured on this board, and changing it without a reflash is what
+          // makes measuring it cheap. Not persisted -- a reboot returns to the
+          // compiled default, so no experiment can quietly become the product.
+          String rest = argument.length() > 6 ? argument.substring(7) : String("");
+          rest.trim();
+          if (!rest.isEmpty()) {
+            const long seconds = rest.toInt();
+            if (seconds < 0 || seconds > 3600) {
+              logSerial.printf("GNSS_ERR:LINGER wants 0..3600 seconds\n");
+              rest = "";
+            } else {
+              gGnssRailLingerMs = static_cast<uint32_t>(seconds) * 1000UL;
+              if (gGnssRailLingerMs == 0) t5s3RailHold(kRailUserGnssLinger, false);
+            }
+          }
+          const bool held = (t5s3RailUsers & kRailUserGnssLinger) != 0;
+          const uint32_t elapsed = millis() - gGnssRailLingerSinceMs;
+          const uint32_t left = (held && elapsed < gGnssRailLingerMs) ? (gGnssRailLingerMs - elapsed) / 1000UL : 0;
+          logSerial.printf("GNSS_LINGER:%lus held=%d left=%lus\n",
+                           static_cast<unsigned long>(gGnssRailLingerMs / 1000UL), held ? 1 : 0,
+                           static_cast<unsigned long>(left));
         } else if (argument == "LOG") {
           // "Did the ride record?" -- a question with a wrong answer available,
           // which is the point. Sizes only, never rows: the file is the rider's
@@ -6994,6 +7077,12 @@ void loop() {
   // checked on hardware rather than argued from the code.
   POWER_TELEMETRY.onLoop(static_cast<uint32_t>(loopDuration));
   // At most one CSV row per minute; a no-op on every other iteration.
+#ifdef ENABLE_GNSS_CMD
+  // Guarded because gnssPowerEnable() and the rail mask are: env:simulator and
+  // env:default build this file without them, and an unguarded call here
+  // compiles everywhere else and breaks only there (docs/build-environments.md).
+  gnssRailLingerTick();
+#endif
   PowerLog::tick();
   if (loopDuration > maxLoopDuration) {
     maxLoopDuration = loopDuration;

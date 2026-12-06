@@ -454,9 +454,10 @@ bool LyraTheme::sideHintBox(const int index, const int portraitWidth, const int 
   const int screenWidth = portraitWidth;
   const int width = UITheme::getInstance().getMetrics().sideButtonHintsWidth;
   const int height = HintGeometry::scaleMetricY(kSideBoxHeight);
-  if (gpio.deviceIsX3()) {
-    // X3 puts one box per side rather than stacking them: top = left edge.
-    out = Rect{(index == 0) ? 0 : screenWidth - width, kSideBoxX3Y, width, height};
+  if (HintGeometry::sideBoxesSplit()) {
+    // One box per side rather than stacked: top = left edge.
+    out = Rect{(index == 0) ? 0 : screenWidth - width, HintGeometry::splitSideBoxTopY(kSideBoxX3Y, height), width,
+               height};
     return true;
   }
   out = Rect{screenWidth - width, HintGeometry::scaleMetricY(topHintButtonY) + index * (height + kSideBoxGap), width,
@@ -482,9 +483,9 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   const bool hasTop = topBtn != nullptr && topBtn[0] != '\0';
   const bool hasBottom = bottomBtn != nullptr && bottomBtn[0] != '\0';
 
-  if (gpio.deviceIsX3()) {
-    // X3 layout: Up on left side, Down on right side, positioned higher
-    constexpr int x3ButtonY = kSideBoxX3Y;
+  if (HintGeometry::sideBoxesSplit()) {
+    // X3 / X4 Pro layout: Up on left side, Down on right side, beside the keys
+    const int x3ButtonY = HintGeometry::splitSideBoxTopY(kSideBoxX3Y, buttonHeight);
 
     // White backing first, same reason as the X4 branch below: drawRoundedRect
     // strokes only the outline, so without this the live map shows through.
