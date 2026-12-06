@@ -51,7 +51,7 @@ Four facts kill the obvious designs before they start.
   on the main-crystal column. **[primary]**, **[repo]**
 - **Today's deep sleep is a power-off, not a sleep.** `startDeepSleep()` drives
   GPIO13 -- the battery latch MOSFET -- LOW and holds it
-  (`lib/hal/HalPowerManager.cpp:100-109`), which disconnects the MCU from the
+  (`lib/hal/HalPowerManager.cpp`, `startDeepSleep()`), which disconnects the MCU from the
   battery. So there is no RTC-timer wake on battery today, and the wake is the
   button bridging the rail. **[repo]**
 
@@ -176,7 +176,7 @@ Measured on board B, DFS 40/240, charging off, each against its own control:
 |---|---|---|---|
 | any screen that is not the map -- Home, Settings, Trips, Wallet, a waiting sync | the CPU | **-11 mA** | 72.6 % |
 | advertising, waiting for a phone, no GNSS | the CPU | -8.2 mA | 59.0 % |
-| the map with the receiver deliberately off | the CPU, and the GNSS rail with it | -11 mA, plus the rail's 5.9 to 7.2 mA ([`gnss.md`](gnss.md)) | 72.6 % |
+| the map with the receiver deliberately off | the CPU, and the GNSS rail with it | **-9.6 to -10.2 mA**, plus the rail's 5.9 to 7.2 mA ([`gnss.md`](gnss.md)) | 71.8 % |
 
 **This is most of the wall clock on a walk**: the device is in a pocket
 between looks, and the panel holds its image for nothing while it is there. No
@@ -186,9 +186,10 @@ known.
 ### The map with the receiver running: what the damage actually costs
 
 **Light sleep corrupts NMEA.** Measured over two 180 s forced-sleep legs with
-a fix held: the sentence rate halves, 7 to 10 % of what arrives fails its
-checksum and 15 to 21 % has a framing error, against zero and 0.1 % on three
-awake control legs either side. Every UART overflow counter stayed at zero
+a fix held: once the unarmed tail inside each counter window is subtracted,
+the sentence rate falls to about a quarter, roughly a fifth of what arrives
+fails its checksum and about a third has a framing error, against zero and
+0.1 % on three awake control legs either side. Every UART overflow counter stayed at zero
 throughout, which is the signature OpenTrailPaper recorded as well
 (`../../docs/prior-art-opentrailpaper.md`): not a full FIFO, but the receive
 path losing its clock mid-byte.
@@ -207,14 +208,14 @@ pub is in:
 > again.
 
 **The rail stays up on purpose.** Dropping it is worth another 5.9 to 7.2 mA
-and costs the acquisition: this module holds ephemeris for under 180 s across
-a rail drop, and a cold fix behind glass was measured at **61 minutes**
+and costs the acquisition: this module keeps ephemeris across a rail drop of 180 s
+and has lost it by 300 s, and a cold fix behind glass was measured at **61 minutes**
 ([`gnss.md`](gnss.md), and T-2132/T-2136 in the parent repo). Keeping the rail
 while the CPU sleeps is the cheap half; dropping it is a decision for the
 rider, not a default.
 
 Budget for a stop, from the measured map figures: about 95 mA awake becomes
-about 86 mA with the CPU sleeping, which is roughly **12.4 h against 14.5 h**
+about 86 mA with the CPU sleeping, which is roughly **13.2 h against 14.5 h**
 on the 1500 mAh cell at the efficiency [`power-bench.md`](power-bench.md)
 measures. Treat those hours as an estimate off a VBUS reading rather than as
 endurance -- only a discharge run answers that (T-250, T-282).

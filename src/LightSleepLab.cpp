@@ -42,10 +42,15 @@ namespace {
 
 // The callbacks run from the idle task inside esp_pm's own critical section,
 // which serialises them against that core only; the guard task and the console
-// task run wherever the scheduler puts them. So every counter and the
-// hold-state flag live under this spinlock rather than under `volatile`, which
-// orders nothing. Cheap: these are a handful of adds per second plus one per
-// sleep.
+// task run wherever the scheduler puts them.
+//
+// **What is actually under this spinlock**: the four counters the callbacks
+// write (sEntries, sSleptUs, sLongestUs, sWouldEntries/sWouldSleepUs) and the
+// compare-and-set in holdAwake(). Those are the ones with two writers.
+// sVetoUsb, sVetoWindow and sVetoDeadline are written by the guard task
+// alone and read by whoever asks for stats, so they stay plain `volatile`:
+// a torn read costs one wrong number in one printout. If a second writer
+// ever appears they belong under the lock too.
 portMUX_TYPE sMux = portMUX_INITIALIZER_UNLOCKED;
 
 volatile uint32_t sEntries = 0;
@@ -128,19 +133,29 @@ bool applyPm(bool lightSleep) {
 // nosleep=0.
 void holdAwake(bool hold) {
   if (!sNoSleep) return;
-  bool act = false;
+  // The lock call is INSIDE the critical section, not after it. With the flag
+  // guarded and the lock left outside, two tasks on two cores can interleave
+  // between the two -- the console flips the flag to true and is preempted
+  // before acquiring, the guard flips it back to false and releases a lock
+  // whose count is 0, then the console acquires -- and the board ends up
+  // holding a lock it believes it released, or counted at 2 with one release
+  // owing. Either way it never light-sleeps again while printStatus says
+  // nosleep=0, which is the exact failure this function exists to prevent.
+  //
+  // Nesting is legal: esp_pm_lock_acquire/release are IRAM_ATTR and take
+  // their own spinlock with portENTER_CRITICAL_SAFE (pinned ESP-IDF
+  // pm_locks.c:96-133), so calling them with interrupts already disabled is
+  // what that variant is for.
   portENTER_CRITICAL(&sMux);
   if (hold != sNoSleepHeld) {
     sNoSleepHeld = hold;
-    act = true;
+    if (hold) {
+      esp_pm_lock_acquire(sNoSleep);
+    } else {
+      esp_pm_lock_release(sNoSleep);
+    }
   }
   portEXIT_CRITICAL(&sMux);
-  if (!act) return;
-  if (hold) {
-    esp_pm_lock_acquire(sNoSleep);
-  } else {
-    esp_pm_lock_release(sNoSleep);
-  }
 }
 
 // The guard runs in its own task rather than in loop(). loop() is application
@@ -279,12 +294,20 @@ uint32_t arm(uint32_t seconds, ArmMode mode) {
   // its next tick. The guard samples once a second, so between the
   // esp_pm_configure() below and that tick there is up to a second in which
   // nothing refuses -- measured on board B 2026-12-05: a 30 s Guarded arm with
-  // a cable attached slept 14 times for 662 ms, all of it inside that first
-  // second, while every one of the 30 later ticks refused. Guarded has to mean
+  // a cable attached slept 14 times for 662 ms while every one of the 30 later
+  // ticks refused. That the 14 fall inside that first second is a reading of
+  // this code rather than an observation -- nothing timestamps an entry -- but
+  // it is what 662 ms of 47 ms sleeps against one veto a second fits. Guarded
+  // has to mean
   // "a computer on the line is never slept through", including the first
   // second of it.
-  holdAwake(true);
+  // Order matters, and this order is the fixed one: armed first, then held,
+  // then sleeping enabled. With the hold taken before sArmedUntilUs is set, a
+  // guard tick landing between the two reads armed == false, takes its
+  // not-armed branch and calls holdAwake(false) -- dropping the hold that was
+  // just taken, and reopening the first-second hole this whole block closes.
   sArmedUntilUs = esp_timer_get_time() + static_cast<int64_t>(seconds) * 1000000LL;
+  holdAwake(true);
   applyPm(true);
   return seconds;
 }

@@ -49,7 +49,7 @@ tight their error bars look.
 **`batt_pct` is not a second opinion.** X4 carries no fuel gauge
 (`BoardConfig.h`, `NO_GAUGE`), so `getBatteryPercentage()` falls to the
 voltage-derived path and then smooths it with a 9/10-weighted EMA
-(`lib/hal/HalPowerManager.cpp:150-176`) **[repo]**. It is the same ADC reading,
+(`lib/hal/HalPowerManager.cpp`, `getBatteryPercentage()`) **[repo]**. It is the same ADC reading,
 transformed and lagged -- agreement between percent-derived and slope-derived mA
 confirms the curve, not the measurement.
 
@@ -1401,8 +1401,8 @@ realistic duty cycle delivering less.
 **The 91 mA figure this project quotes for idle is a different binary and is
 not the comparison here.** It was measured 2026-12-04 on `gnss-rail-linger`
 (91.29 to 91.53 mA), which has no `esp_pm` at all and idles at the old 80 MHz
-throttle. Nothing in this session idles at 91: Home is 87.7 to 88.0 at DFS
-40/240, 95.6 to 102.8 at 80/240 and 108.0 pinned at 240. Against that older
+throttle. Nothing in this session idles at 91: Home is 86.6 to 88.0 at DFS
+40/240 across the session's five such legs, 95.6 to 102.8 at 80/240 and 108.0 pinned at 240. Against that older
 binary the saving would be about 14.5 mA, but the two differ in the clock
 floor as well as in sleeping, so the honest statement is the one above.
 
@@ -1436,7 +1436,8 @@ quiet device, it sees the cable coming out and going back in at that rate --
 which is the `state=addressed` a board was lost in on 2026-09-19, and the
 reason the guard has to stop the sleeps rather than repair the link after
 them. This env is also **dual core** (`CONFIG_FREERTOS_NUMBER_OF_CORES=2`),
-which is why the lab's counters sit under a spinlock rather than `volatile`. `vApplicationSleep()` sleeps
+which is why the counters two tasks write sit under a spinlock rather than
+`volatile` -- the guard task's own veto counters have one writer and do not. `vApplicationSleep()` sleeps
 for the smaller of the FreeRTOS idle time and the next `esp_timer` alarm
 (pinned ESP-IDF `components/esp_pm/pm_impl.c:844-857`), so the cap is whatever
 timer this firmware re-arms soonest. Longer sleeps need the loop parked, which
@@ -1533,7 +1534,8 @@ measurable.** Same map leg, same screen, two binaries:
 acquiring put its awake controls 4.65 mA apart in one run and 5.67 mA in the
 other, so a 4 mA difference between runs is inside the noise. Residency is a
 counter the chip keeps about itself and it is the same leg definition both
-times: **6.7 points**, about a tenth of the sleep the map had.
+times: 67.86 % against 61.14 %, so **6.7 points**, about a tenth of the
+sleep the map had.
 
 **How strong that is: one uninterleaved pair, 22 minutes apart, no
 replicate.** The two runs differ in more than the binary, and the differences
@@ -1564,20 +1566,30 @@ bus. T-2021 stays open for it.
 open, GNSS running with a fix, BLE off. Each sleep leg 180 s, each awake leg
 120 s, DFS 40/240.
 
-**Every residency in this document is `slept_ms` over the duration of the
-arm.** Not the `resid_permille` the board prints: that one's window starts at
-`CMD:PM RESET` and keeps counting through the 25 to 30 s of reconnecting after
-the arm expires, when sleeping was no longer armed at all, so it reads about
-ten points low. Two figures in this section were first published off that
-field and corrected the same day.
+**No residency in this document is the `resid_permille` the board prints.**
+That field's window starts at `CMD:PM RESET` and keeps counting through the 25
+to 30 s of reconnecting after the arm expires, when sleeping was no longer
+armed at all, so it reads about ten points low; two figures in this section
+were first published off it and corrected the same day. The figures here are
+`slept_ms` over **the arm**, except the loop-delay table below, whose column
+says so: those are over the **time sleeping was permitted**, which is the arm
+less the forced-awake windows. The two differ by a factor of 0.8 and are not
+interchangeable.
 
 | state | VBUS | residency |
 |---|---|---|
 | map, GNSS + LoRa, awake | 101.26 mA | -- |
-| map, GNSS + LoRa, light sleep | 93.91 mA | 62.6 % |
+| map, GNSS + LoRa, light sleep | 93.91 mA (drifting, see below) | 62.6 % |
 | map, GNSS alone, awake | 99.16 mA | -- |
 | **map, GNSS alone, light sleep** | **86.43 mA** | 66.0 % |
 | map, GNSS alone, awake (control) | 95.17 mA | -- |
+
+**Do not read the sleep rows to better than about five milliamps.** The
+GNSS+LoRa sleep leg is grossly non-stationary -- 89.1 mA over its first half
+against 98.7 over its second -- and the three awake controls fall monotonically
+101.3, 99.2, 95.2 as the receiver finishes acquiring. The saving below is
+stated as a range for that reason; the individual means are not state
+currents.
 
 **LoRa's own cost is not resolvable here.** GNSS+LoRa against GNSS alone is
 2.10 mA, and the two awake controls of the same state are **3.99 mA** apart.
@@ -1585,7 +1597,8 @@ A number for the radio needs legs that alternate it rather than bracket it.
 `[open]`
 
 **And the saving is not free.** Over those sleep legs the receiver's sentence
-rate halved and 7 to 10 % of what arrived failed its checksum
+rate fell to about a quarter and roughly a fifth of what arrived failed its
+checksum
 ([`gnss.md`](gnss.md), "Light sleep corrupts the stream"). So the 9 to 13 mA
 this row shows is **not a saving the tracking state may take** -- only a
 parked one, where the sentences are being discarded anyway
@@ -1605,8 +1618,9 @@ it (T-250, T-282 in the parent repo).
 **`loop()` ends in a delay** -- 10 ms normally, 50 ms once nothing has happened
 for `IDLE_POWER_SAVING_MS` (`src/main.cpp`, the `setPowerSaving(true)` branch)
 -- and the power manager will not sleep past the next task wakeup. That is why
-`longest_ms` reads **50 in every measurement in this document**, on every
-screen and every binary: the cap is ours, not the chip's.
+`longest_ms` reads **50 in every measurement taken at the default delay**, on
+every screen and every binary: the cap is ours, not the chip's. The table below
+is the proof, because raising the delay raises it in step -- 200 and then 900.
 
 `CMD:PM LOOP <ms>` makes it settable so the trade can be measured. **Board B,
 2026-12-05**, map screen with every radio and the receiver down, DFS 40/240:
@@ -1617,36 +1631,62 @@ screen and every binary: the cap is ours, not the chip's.
 | 200 ms | 694 | 96.7 % | 71.87 mA |
 | **1000 ms** | **240** | **99.0 %** | **70.21 mA** |
 
-**Residency is not the interesting part -- the arithmetic behind it is.** Three
-legs and two unknowns solve for the pair of currents underneath:
+**Residency is not the interesting part -- the arithmetic behind it is.** Each
+leg is three things, not two: time asleep, time awake between sleeps, and the
+30 s in every 150 s that the lab forces awake. Billing that third part at the
+leg's own measured awake current and solving the rest,
 
 ```
-asleep                 69.4 mA
-during a wake         147.9 mA
-predicted 200 ms leg   72.02 mA   against 71.87 measured
+I_leg x 150 = slept x I_sleep + (120 - slept) x I_wake + 30 x I_awake(leg)
 ```
 
-A point that did not go into the fit lands 0.15 mA away. So **each wake costs
-about 5.4 ms at roughly 148 mA**, and that is the transition rather than the
-work: on wake the manager goes to CPU_MAX, the cache refills, MSPI retunes and
-the USB pad comes back. Twenty of those a second is 7 mA; one a second is not.
+gives, across all three choices of two legs to fit:
+
+| fitted on | asleep | during a wake | predicts the third leg |
+|---|---|---|---|
+| 50 + 200 ms | 65.8 mA | 154.4 mA | 70.12 against 70.21 |
+| 50 + 1000 ms | 65.9 mA | 153.2 mA | 71.94 against 71.87 |
+| 200 + 1000 ms | 66.0 mA | 149.5 mA | 76.86 against 77.12 |
+
+**Asleep is 66 mA**, steady to 0.2 mA however the fit is taken. The wake figure
+is softer -- 150 to 154 mA, and x = 0 is a tenfold extrapolation off a range of
+0.90 to 0.99 -- so read it as "about 150", not as a measurement.
+
+So **each wake costs about 5.4 ms at roughly 150 mA**. That is the transition
+plus the loop body, which this data cannot separate: on wake the manager goes
+to CPU_MAX, the cache refills, MSPI retunes, the USB pad comes back, and then
+`loop()` runs. Twenty of those a second is 7 mA; one a second is not.
+
+**An earlier version of this section published 69.4 and 147.9 mA**, from a
+two-term fit that charged the forced-awake window at the sleeping current. The
+69.4 is that duty-bias, about +3.5 mA.
 
 **What the ceiling is.** The forced-awake window this lab holds -- 3 s in every
 15 -- caps residency at about 80 % of wall clock, so every figure above is
-against the 144 s of a 180 s arm in which sleeping was permitted. A shipped
+against the 120 s of a 150 s arm in which sleeping was permitted. A shipped
 policy has no such window.
 
 **And the cost is input latency, one for one.** The delay is how long a press
 waits. On this board that is affordable only because two keys are GPIOs and the
-S3 wakes from GPIO; on the Xteink boards every button is an ADC ladder
-(`InputStyle::XteinkAdcLadder`) which cannot interrupt at all, so there the
-delay is the latency with nothing to soften it. Treat a long value as a parked
-state, not a setting.
+S3 wakes from GPIO. **It is per board, and not the simple split it first looks
+like**: the X4 and the X3 put every button on an ADC resistor ladder
+(`InputStyle::XteinkAdcLadder`), which cannot raise an interrupt at all, so
+there the delay is the latency with nothing to soften it; the X4 Pro is
+`InputStyle::DigitalButtons` -- "confirmed on hardware: plain active-low GPIO
+buttons, not the OEM ADC ladder" (`BoardConfig.h`, `XTEINK_X4_PRO`) -- so its
+Up, Down and Power keys could wake the chip, while back and confirm come from
+a GT911 over I2C and are polled like everything else. Treat a long value as a
+parked state, not a setting.
 
 ### Where the clock actually sits, and why it is at 240 half the time
 
-`CMD:PM LOCKS` prints esp_pm's own mode histogram. On this board, cumulative
-since boot with DFS at 40/240:
+`CMD:PM LOCKS` prints esp_pm's own mode histogram. **These counters are
+cumulative over the whole boot**, and the boot they were read on contains the
+entire loop-delay sweep -- three sleep arms and ten legs -- so the percentages
+below are that history, **not a picture of an idle screen**. Differencing two
+dumps does give a window figure, and the two windows available disagree with
+each other (44 % and 65 % at CPU_MAX) because each contains a screenshot and a
+clock change as well. So take the mechanism from this and not the numbers:
 
 ```
 Mode      CPU_freq    Time(%)
@@ -1673,14 +1713,22 @@ Two other things that table says, both worth a look of their own:
 
 ### Below the crystal: 20 and 10 MHz both run
 
-**Measured 2026-12-05**, Home screen, every radio down, against the same
-instrument:
+**Measured 2026-12-05**, the **map** screen with every radio and the receiver
+down -- the run continued the boot the loop-delay sweep had left on the map,
+which its console log shows throughout -- against the same instrument:
 
 | DFS floor | VBUS |
 |---|---|
 | 40 MHz | 86.65 mA |
 | 20 MHz | 84.49 mA |
 | **10 MHz** | **80.81 mA** |
+
+**Each row is one 90 s leg of a single descending pass, with no bracketing
+control**, which is less than this bench's own rule asks for: same-state 40/240
+legs that day spread 2.2 mA, so the 40 to 20 step is exactly the size of the
+drift and is **not resolved**. What the data carries is that both floors run,
+and that the whole 40 to 10 step, 5.8 mA, is bigger than the drift -- direction
+real, magnitude plus or minus 2 mA. `[open]`
 
 `esp_pm_configure()` accepted all three, the Mode stats table confirmed
 `APB_MIN` really sitting at 20 and then 10 MHz, and a full-panel screenshot
@@ -1697,6 +1745,21 @@ which `MSPI_TIMING_PSRAM_NEEDS_TUNING` really is set at 80 MHz.
 
 `[open]`: hours of running at a 10 MHz floor, and whether anything that is not
 an idle screen misbehaves there.
+
+### The map with everything down costs about what Home does
+
+**Measured 2026-12-05**, one binary, one boot: Home awake 90.78 mA, map awake
+86.81 and 86.20, and with the CPU sleeping 77.07 against 76.63 -- within
+0.44 mA of each other. **The sleeping figures are the readable pair**: once the
+CPU stops, which screen is up stops mattering, because what is left is the
+board.
+
+**The awake pair is not readable and the first version of this section read it
+anyway.** That Home leg steps from 88.1 mA over its first half to 93.5 over its
+second and scatters 15 mA, where every other Home leg that day sat at 87.7 to
+88.0 and the map legs scatter 6. Against the bench's own 2.2 mA drift the two
+states overlap, so "the map is cheaper than Home" is not something this run
+established. What it establishes is that they are close.
 
 ### A ROM-bootloader floor does not exist: it draws *more* than the firmware
 
@@ -1715,10 +1778,12 @@ busy CPU, not a lower bound on the board. **Do not re-run this experiment.**
 T-2138 needs a switch per suspect, or the gauge's own current with USB out.
 
 **One thing it did leave behind: the standard deviation names the state.** Our
-firmware scatters 2.9 to 5.7 mA sample to sample on an idle Home screen -- and
-12 to 27 mA on the map or in a sleep leg -- while the bootloader scatters
-**0.3 to 0.5 mA**. The gap to anything of ours is what carries the test, not
-any one figure for "a firmware leg". That is how the run above was caught leaving the board in the
+firmware scatters **at least 2.9 mA** sample to sample in every state measured
+this session, and up to 27 in a sleep leg, while the bootloader scatters
+**0.3 to 0.5 mA**. The gap to anything of ours is what carries the test. **Do
+not read the scatter as naming which screen is up**: an idle Home leg came out
+at 15.05 mA the same day that idle map legs sat at 3.5 to 6.6, so the bands
+overlap in both directions. That is how the run above was caught leaving the board in the
 bootloader when its own reset was supposed to have brought the app back -- the
 "firmware" control leg had the bootloader's signature and two `CMD:` lines got
 no answer.
@@ -1923,7 +1988,7 @@ comment at its call site in `lib/hal/HalPowerManager.cpp`).
 So in any state that keeps the battery latch closed, the SD card, the battery
 divider, the regulator's quiescent current and the panel controller stay powered.
 Today's "off" measures near zero only because cutting the latch
-(`lib/hal/HalPowerManager.cpp:100-109`) removes the whole board from the battery.
+(`lib/hal/HalPowerManager.cpp`, `startDeepSleep()`) removes the whole board from the battery.
 
 **Consequence for every number in this file.** If that floor is 1 mA or more, the
 SoC's 5 uA deep sleep is irrelevant, and on X4 it is the only term left to argue
@@ -2520,7 +2585,7 @@ battery: `HalPowerManager::LOW_POWER_FREQ` is **10 MHz** on X4 (80 MHz on a
 PSRAM board, for a reason that is not the radio -- see "A PSRAM board's floor
 is 80 MHz too"), and the threshold is
 `HalPowerManager::IDLE_POWER_SAVING_MS`, **3 seconds**
-(`lib/hal/HalPowerManager.h:29-33`). Confirmed on real hardware via `LOG_DBG`
+(`lib/hal/HalPowerManager.h`, `LOW_POWER_FREQ`). Confirmed on real hardware via `LOG_DBG`
 output: `[PWR] Going to low-power mode`, ~3 s after the last input.
 
 `main.cpp:555` restores full speed (`setPowerSaving(false)`) whenever
@@ -2544,9 +2609,9 @@ The two rules:
 
 1. `HalPowerManager::lowPowerFloorMhz()` returns `BLE_SAFE_FREQ` = 80 while
    `esp_bt_controller_get_status()` says enabled, otherwise `LOW_POWER_FREQ`
-   (`lib/hal/HalPowerManager.cpp:18-27`). That is the BLE rule, above.
+   (`lib/hal/HalPowerManager.cpp`, `lowPowerFloorMhz()`). That is the BLE rule, above.
 2. `LOW_POWER_FREQ` itself is **80 where `BOARD_HAS_PSRAM`, 10 where not**
-   (`lib/hal/HalPowerManager.h:29-33`). That is the PSRAM rule, and it does not
+   (`lib/hal/HalPowerManager.h`, `LOW_POWER_FREQ`). That is the PSRAM rule, and it does not
    ask about the radio at all.
 
 The T5 S3 Pro build is a PSRAM build: `[env:t5s3pro]` sets `board =
@@ -2587,7 +2652,8 @@ ESP-IDF and compiles out of this firmware. Read off the pinned tree,
 3. **Its only callers are in `esp_pm`**: `components/esp_pm/pm_impl.c:708` and
    `:715`, plus `pm_c5_flash_freq_limit.c:66,74`. And `esp_pm_configure()`
    returns `ESP_ERR_NOT_SUPPORTED` outright without `CONFIG_PM_ENABLE`
-   (`pm_impl.c:435-439`), which this firmware does not set -- same reason the
+   (`pm_impl.c:435-439`), which only `env:t5s3pro` and `env:x4pro` set, and
+   only since 2026-12-05 -- same reason the
    BLE controller's `ESP_PM_APB_FREQ_MAX` lock is absent.
 4. Arduino's `setCpuFrequencyMhz()`, which is what `setPowerSaving()` actually
    calls, goes straight to `rtc_clk_cpu_freq_set_config_fast()`

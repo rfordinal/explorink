@@ -86,14 +86,25 @@ part, GPS + GLONASS + BeiDou, NMEA over UART.
 forced on and a fix held, against three awake control legs either side
 (`power-management.md`, "Light sleep on the T5 S3 Pro").
 
-| leg | sentences | per second | `cserr` | `ferr` |
-|---|---|---|---|---|
-| awake | 1,985 / 2,116 / 2,057 | 16.0 to 16.6 | 0 | 1 to 2 |
-| **asleep, receiver + LoRa** | 1,502 | **8.3** | **157** | **319** |
-| **asleep, receiver alone** | 1,371 | **7.6** | **101** | **203** |
+| leg | sentences | window | per second | `cserr` | `ferr` |
+|---|---|---|---|---|---|
+| awake | 1,985 / 2,116 / 2,057 | 124 / 128 / 124 s | 16.0 to 16.6 | 0 | 1 to 2 |
+| **asleep, receiver + LoRa** | 1,502 | 223 s | **6.7** | **157** | **319** |
+| **asleep, receiver alone** | 1,371 | 217 s | **6.3** | **101** | **203** |
 
-So the stream halves and 7 to 10 % of what survives fails its checksum, with
-15 to 21 % carrying a framing error -- against essentially zero awake.
+**Read the window column.** The counters are read before and after each leg,
+and those reads bracket more than the arm: about 43 s of the first window and
+37 s of the second are awake time, before the arm begins and while USB comes
+back after it. That tail runs at the awake rate, so it contributes roughly 690
+and 610 clean sentences to the counts above.
+
+**Subtracting it, the armed period produced about 4.4 and 4.2 sentences a
+second against 16 awake** -- the stream fell to roughly a **quarter**, not a
+half. By the same correction the error rates inside the armed window are about
+**20 % and 13 % bad checksums** and **40 % and 27 % framing errors**, not the
+10 and 21 the whole-window arithmetic gives. The finding is stronger than it
+first read, and every per-second figure published before 2026-12-05 evening
+divided a 223 s count by a 180 s arm.
 
 **`rxfull`, `ovf` and `fifoovf` stayed at 0 the whole time.** That rules out
 the obvious explanation: the 128-byte hardware FIFO fills in about 133 ms at

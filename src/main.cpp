@@ -3883,9 +3883,10 @@ void loop() {
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
 #ifdef ENABLE_PM_CMD
-  // Only disarms an expired arm. The enforcing half is the enter callback, on
-  // purpose: see LightSleepLab.h for why a policy that lives here protects
-  // nothing when this function is what stopped running.
+  // Deliberately empty. The guard task owns the whole policy, because the
+  // enter callback cannot refuse a sleep in the pinned ESP-IDF and loop()
+  // can block for a panel refresh -- LightSleepLab.h has both reasons. Kept
+  // as a call site for a future policy that does belong here.
   LightSleepLab::tick();
 #endif
 

@@ -174,7 +174,24 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio) const {
   // esp_pm_configure(false) does disable the source on its own (:527), so the
   // hole is only ever open between an arm and its disarm -- which is exactly
   // where this board's own inactivity sleep can fire, because serial traffic
-  // is not activity. One call closes it for every path into deep sleep.
+  // is not activity.
+  //
+  // **Disabling the source alone is not enough, and that was this fix's first
+  // version.** Everything below here still runs with light sleep enabled, and
+  // freeink::PowerManager::deepSleepUntilPowerButton() waits for the button to
+  // be released in a `while (pressed) delay(50);` loop -- which blocks the
+  // task, lets the idle task run, and re-arms the timer on the way into every
+  // light sleep (pm_impl.c, esp_sleep_enable_timer_wakeup before the sleep).
+  // The rider is holding the button at that moment, so that loop is the normal
+  // path, not a rare one. So turn light sleep off first and then clear the
+  // source: after this, nothing can arm it again before esp_deep_sleep_start().
+  {
+    esp_pm_config_t cfg = {};
+    if (esp_pm_get_configuration(&cfg) == ESP_OK && cfg.light_sleep_enable) {
+      cfg.light_sleep_enable = false;
+      esp_pm_configure(&cfg);
+    }
+  }
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
 #endif
 
