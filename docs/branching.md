@@ -305,7 +305,9 @@ X3 ran `gh_release` again: `blepush.py` to `wallet/ab/<id>.dat`,
 0.1 s, and a plain 20 kB push before and after them got `OK` with a matching
 CRC. `default` then opened the same 47-document wallet. The X4 Pro gave the
 same answers on `gh_release_x4pro`, and `x4pro` then opened its wallet with the
-pattern walk. Parent repo
+pattern walk. A T5 S3 Pro (board B) ran `t5s3pro` the same night: the wallet
+unlocked, listed and opened a document, and the map held a phone over Bluetooth
+at 100 kB free; no release env targets that board. Parent repo
 `docs/PROGRESS.md`, same date.
 
 **With the flag off, no transport writes into `wallet/`.** A card moves between
