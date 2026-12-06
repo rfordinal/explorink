@@ -200,6 +200,16 @@ X4, and `+` named a key on the other side of the device. Now
 **measured on the glass**, 2026-12-05: a 40 px ruler pushed with
 `CMD:SHOWIMAGE`, both keys centred on y 240 and spanning y 180 to 300.
 
+The number pickers follow the same split (`IntervalSelectionActivity`, which
+sets frontlight brightness and colour temperature, and
+`EpubReaderPercentSelectionActivity`): on the X3 and the X4 Pro the left side
+key takes the large step down and the right one up, matching the `-` left /
+`+` right front hints. The X4 Pro went the other way until T-2139, maintainer's
+call 2026-12-06. The map is the exception on purpose: there the left key is
+`+`, zoom in, because the map's side boxes say so. Verified on the X4 Pro
+2026-12-06: frontlight picker 10 % -> right key 30 % -> left key 10 %, by
+`press.py` and by thumb.
+
 `BoardConfig::ACTIVE.displayHeight` is the portrait width (the profile stores the
 panel's native landscape size), which is how `HintGeometry` answers without a
 renderer — `ThemeMetrics` is a singleton with nothing to ask.
