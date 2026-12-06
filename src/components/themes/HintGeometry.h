@@ -14,6 +14,27 @@
 // that for any panel size and keeps one set of numbers to maintain.
 namespace HintGeometry {
 
+// Boards whose two side keys sit on opposite edges get one side box per edge,
+// beside the key it names: Up on the left, Down on the right. The X4 stacks
+// both keys on the right edge, so it stacks both boxes there.
+//
+// The X4 Pro has one key on each side -- GPIO0 is Up on the left edge, GPIO7 is
+// Down on the right (BoardConfig.h, XTEINK_X4_PRO's button row) -- and until
+// 2026-12-05 it fell through to the X4's stacked layout: "+" and "-" both on
+// the right, the "+" naming a key on the other edge of the device.
+inline bool sideBoxesSplit() { return gpio.deviceIsX3() || BoardConfig::isX4Pro(); }
+
+// Centre of both X4 Pro side keys in portrait pixels. Measured on the glass
+// 2026-12-05: a 40 px ruler pushed with CMD:SHOWIMAGE, both keys centred on
+// mark 6 (y 240) and spanning 4.5 to 7.5 (y 180 to 300), left and right alike.
+constexpr int kX4ProSideKeyCenterY = 240;
+
+// Top edge of a split side box of `boxHeight`. The X3 keeps its theme's own
+// hand-tuned number; the X4 Pro centres the box on its measured keys.
+inline int splitSideBoxTopY(int x3TopY, int boxHeight) {
+  return gpio.deviceIsX3() ? x3TopY : kX4ProSideKeyCenterY - boxHeight / 2;
+}
+
 // The X4's portrait screen, the reference every scaled layout comes from.
 constexpr int kRefWidth = 480;
 constexpr int kRefHeight = 800;

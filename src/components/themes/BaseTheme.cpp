@@ -315,16 +315,50 @@ Rect BaseTheme::buttonHintsRect(const GfxRenderer& renderer) const {
   return Rect{0, renderer.getScreenHeight() - height, renderer.getScreenWidth(), height};
 }
 
-Rect BaseTheme::sideButtonHintsRect(const GfxRenderer& renderer) const {
+int BaseTheme::sideButtonHintsFootprints(const GfxRenderer& renderer, Rect out[2]) const {
   const int screenWidth = renderer.getScreenWidth();
-  if (!TouchPolicy::hintsVisible()) return Rect{0, 0, 0, 0};  // drawSideButtonHints() draws nothing then
-  if (gpio.deviceIsX3()) {
-    // Both sides, so the rect spans the full width -- the two boxes are the left
-    // and the right edge of the same band.
-    return Rect{0, kSideHintX3Y, screenWidth, sideHintHeight()};
+  // Out to the screen edge, because this method is not virtual and has to cover
+  // every theme's boxes, not only Base's: Base keeps a 4 px margin off the edge,
+  // LyraTheme (the default) draws flush against it. A column cut to Base's
+  // numbers left Lyra's outer 4 px out of every refresh and snapshot taken with
+  // it. Too big costs a few pixels of refreshed map; too small leaves stale
+  // chrome on the glass.
+  const int column = sideHintMargin() + sideHintWidth();
+  if (HintGeometry::sideBoxesSplit()) {
+    // One column per edge, not the full-width band between them: the band is
+    // mostly map, and a snapshot of it put back on a lock toggle erased whatever
+    // the frame drew there afterwards -- the position marker, in the reported
+    // case (review 2026-12-05). Base's 80 px box at splitSideBoxTopY() also
+    // covers Lyra's 78 px one, which that function centres 1 px lower.
+    const int y = HintGeometry::splitSideBoxTopY(kSideHintX3Y, sideHintHeight());
+    out[0] = Rect{0, y, column, sideHintHeight()};
+    out[1] = Rect{screenWidth - column, y, column, sideHintHeight()};
+    return 2;
   }
-  return Rect{screenWidth - sideHintMargin() - sideHintWidth(), sideHintX4TopY(), sideHintWidth(),
-              sideHintHeight() * 2};
+  // Stacked on the right. One margin taller than Base's own 2 x 80 because
+  // Lyra's two 78 px boxes plus its 5 px gap stand 161 px (LyraTheme.cpp,
+  // sideHintBox()).
+  out[0] = Rect{screenWidth - column, sideHintX4TopY(), column, sideHintHeight() * 2 + sideHintMargin()};
+  return 1;
+}
+
+Rect BaseTheme::sideButtonHintsFootprint(const GfxRenderer& renderer) const {
+  Rect rects[2];
+  const int n = sideButtonHintsFootprints(renderer, rects);
+  Rect u = rects[0];
+  for (int i = 1; i < n; ++i) {
+    const int x0 = std::min(u.x, rects[i].x);
+    const int y0 = std::min(u.y, rects[i].y);
+    const int x1 = std::max(u.x + u.width, rects[i].x + rects[i].width);
+    const int y1 = std::max(u.y + u.height, rects[i].y + rects[i].height);
+    u = Rect{x0, y0, x1 - x0, y1 - y0};
+  }
+  return u;
+}
+
+Rect BaseTheme::sideButtonHintsRect(const GfxRenderer& renderer) const {
+  if (!TouchPolicy::hintsVisible()) return Rect{0, 0, 0, 0};  // drawSideButtonHints() draws nothing then
+  return sideButtonHintsFootprint(renderer);
 }
 
 void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn, int fontId,
@@ -347,9 +381,9 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   const int buttonHeight = sideHintHeight();
   const int buttonMargin = sideHintMargin();
 
-  if (gpio.deviceIsX3()) {
-    // X3 layout: Up on left side, Down on right side, positioned higher
-    constexpr int x3ButtonY = kSideHintX3Y;
+  if (HintGeometry::sideBoxesSplit()) {
+    // X3 / X4 Pro layout: Up on left side, Down on right side, beside the keys
+    const int x3ButtonY = HintGeometry::splitSideBoxTopY(kSideHintX3Y, buttonHeight);
 
     // White backing first, same reason as the X4 branch below: drawRect
     // strokes only the outline, so without this the live map shows through.
@@ -512,10 +546,10 @@ bool BaseTheme::sideHintBox(const int index, const int portraitWidth, const int 
   const int screenWidth = portraitWidth;
   const int width = sideHintWidth();
   const int height = sideHintHeight();
-  if (gpio.deviceIsX3()) {
-    // X3 puts one box per side rather than stacking them: top = left edge.
+  if (HintGeometry::sideBoxesSplit()) {
+    // One box per side rather than stacked: top = left edge.
     const int x = (index == 0) ? sideHintMargin() : screenWidth - sideHintMargin() - width;
-    out = Rect{x, kSideHintX3Y, width, height};
+    out = Rect{x, HintGeometry::splitSideBoxTopY(kSideHintX3Y, height), width, height};
     return true;
   }
   out = Rect{screenWidth - sideHintMargin() - width, sideHintX4TopY() + index * height, width, height};

@@ -407,7 +407,9 @@ exactly as at 1:1.
 One env per device and panel controller, extending `[env:simulator]`: the base
 env is X4 (800x480 SSD1677 framebuffer, drawn portrait). Upstream's samples add X3, X4 Pro,
 Sticky, PaperMono and the UC8179/UC8279 controller revisions. Only the X4 env is
-wired here so far.
+wired here as an env; any other profile is one build flag away, see
+"Building a non-default device profile needs no new `platformio.ini` env"
+above (`PLATFORMIO_BUILD_FLAGS="-DSIMULATOR_DEVICE_X4_PRO"`).
 
 ## What it is and is not
 
@@ -420,6 +422,17 @@ grayscale second pass, no memory pressure — heap reads a flat 1 MiB. So it
 answers layout, geometry, labels and logic questions, and cannot answer a
 dither, tone, or "does this fit in 380 KB" question. Those still need the
 device (`docs/eink-grayscale.md`).
+
+**A window refresh repaints the whole picture by default.** `displayWindow()`
+converts the entire framebuffer, so the simulator shows what is in memory, not
+what a windowed refresh actually pushed to the glass. A "drawn, never refreshed"
+bug is invisible that way. Set `CROSSPOINT_SIM_PANEL_WINDOWS=1` and only the
+window's rectangle reaches the picture, as on the device. A screenshot is then
+the emulated panel; run once without it for the framebuffer, and diff the two.
+That is how the touch-lock side-hint bug was reproduced, 2026-12-05
+([`touch-modes.md`](touch-modes.md), "The side snapshot is taken in every mode,
+locked or not"). Needs the simulator's `panel-windows` branch until it is merged
+into `explorink` there.
 
 Also missing: serial input, and wolfSSL (`SecureNet` is in `lib_ignore`). BLE
 used to be on that list and is not any more -- see "BLE" below for what the
