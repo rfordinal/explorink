@@ -522,13 +522,20 @@ The fix, in three parts:
 
 **Known limit, cosmetic:** anything drawn after the capture and inside a column
 is still erased by a BUTTONS-mode toggle until the next full frame. The Follow
-marker cannot get there (it is kept at least `kKeepInSlackPx` from the edge,
-`MapFollow.h`); the Observe fix glyph can, near the left or right edge at the
-boxes' height.
+marker cannot get there: its centre must stay `ring + kKeepInSlackPx` from every
+edge (`MapFollow.cpp`, `insideKeepIn()`; `MapActivity` fills the margin from the
+rung's ring), so the ring stays at least `ring/2 + 26` px off the edge, 43 px at
+the smallest 34 px ring, clear of a 34 px column. The Observe fix glyph can get
+there, near the left or right edge at the boxes' height.
 
 The same columns now also keep the pin edge markers (`pinEdgeArea()`), the
 debug window (`layoutDebugOverlay()`) and the no-data notice clear of the boxes
 on both edges.
+
+Not the chrome register (`map-chrome-register.md`): it lists the boxes drawn
+this frame, and `sideHintBox()` answers false while they are hidden -- right for
+a label avoiding a box. The notice and the debug window must not move when the
+panel locks, so they ask for the columns, which do not depend on visibility.
 
 **Verified in the simulator** (built with
 `PLATFORMIO_BUILD_FLAGS="-DSIMULATOR_DEVICE_X4_PRO" pio run -e simulator`, run with
@@ -547,16 +554,19 @@ lock, a zoom under the lock (a full frame, confirmed in the serial log), unlock
 repo. The final version (per-column snapshots, visibility-gated swap, build
 `...-zoom-hints-vanish-9-good`) passed the same day: in BUTTONS, lock, zoom
 under the lock, unlock brings both boxes back whole; in ANYWHERE a lock changes
-the bottom band only and leaves the sides and the marker alone. Neither toggle
-logged the `chrome swap union ... unaffordable` fallback, so the swap itself
-ran. **X3, same day** (`env:default`, build `...-x3-zoom-hints-vanish-3-good`):
+the bottom band only and leaves the sides and the marker alone. The swap itself
+ran, not its full-render fallback: no `renderViewport start` follows either
+toggle in the serial capture. The `unaffordable` log line alone would not show
+it -- the other ways `swapChrome()` refuses (a frame in flight, a missing
+snapshot) log nothing. **X3, same day** (`env:default`, build `...-x3-zoom-hints-vanish-3-good`):
 its side boxes are pixel-identical to the previous build's in
 `CMD:SCREENSHOT` (no touch, so no window swap to differ in), and the debug
 window now starts right of the left column. **T5 S3 Pro board B, 2026-12-06**
 (build `...-t5s3pro-b-zoom-hints-vanish-6-good`), the maintainer reading the
 glass: in ANYWHERE a lock and an unlock change the bottom band only; in BUTTONS,
 lock, two full frames under the lock, unlock brings both stacked boxes back
-whole, with no `unaffordable` fallback in the log. Every environment the change
+whole, with no `renderViewport start` after the unlock in the capture, so the
+swap ran. Every environment the change
 reaches has now been on its board.
 
 One consequence, on purpose: the map keeps the layout it was rendered with. The
