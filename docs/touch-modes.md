@@ -206,7 +206,9 @@ sets frontlight brightness and colour temperature, and
 key takes the large step down and the right one up, matching the `-` left /
 `+` right front hints. The X4 Pro went the other way until T-2139, maintainer's
 call 2026-12-06. The map is the exception on purpose: there the left key is
-`+`, zoom in, because the map's side boxes say so.
+`+`, zoom in, because the map's side boxes say so. Verified on the X4 Pro
+2026-12-06: frontlight picker 10 % -> right key 30 % -> left key 10 %, by
+`press.py` and by thumb.
 
 `BoardConfig::ACTIVE.displayHeight` is the portrait width (the profile stores the
 panel's native landscape size), which is how `HintGeometry` answers without a
