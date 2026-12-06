@@ -578,9 +578,10 @@ enum class UnlockResult : uint8_t {
 // PIN that no longer exists is worse than a break nobody can have shipped
 // against. `CMD:WALLETUNLOCK` is `env:default` only (`ENABLE_WALLET_TEST_CMDS`
 // in platformio.ini), so these tokens have never reached a release image and the
-// only callers are this tree's own scripts. **`ENABLE_WALLET` itself is in
-// `base`**, so the wallet SCREENS do reach a release build -- the two flags are
-// not the same scope, and only the narrower one makes this rename free.
+// only callers are this tree's own scripts. The wider flag, `ENABLE_WALLET`,
+// was in `base` until 2026-12-06, so the wallet SCREENS did reach release
+// images; it is dev-env only since then. The narrower flag is still the one that
+// makes this rename free.
 inline const char* unlockResultName(UnlockResult result) {
   switch (result) {
     case UnlockResult::Ok:

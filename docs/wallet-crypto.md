@@ -1387,9 +1387,12 @@ holding one (2026-11-26). A screen that says something untrue about a rider's
 documents is worse than one that says nothing.
 
 Scope, so this is not read as bigger than it is: the only devices in that state
-are the two test boards. `ENABLE_WALLET` is in `base` and so reaches release
-images, but no release has ever been provisioned with a real wallet
-(`wallet-plan.md`).
+are the two test boards. `ENABLE_WALLET` was in `base` until 2026-12-06 and so
+reached release images, but no release was ever provisioned with a real wallet
+(`wallet-plan.md`). Since then it is set only in `default`, `x4pro` and
+`t5s3pro`, and no release image carries the wallet at all
+([`branching.md`](branching.md), "A feature behind a flag may live on
+`develop`").
 
 ### Rate limiting is a UX defence, not a cryptographic one
 
@@ -1477,8 +1480,8 @@ no attempt: a typo is not a guess.
 
 **`wrong_pin` and `malformed_pin` were the old spellings**, renamed with the gate
 on 2026-11-26. Free, because this command is `env:default` only and has never
-been in a release image -- which is not the same scope as `ENABLE_WALLET` itself,
-which is in `base` and does reach one.
+been in a release image. `ENABLE_WALLET` itself was in `base` and did reach one
+until 2026-12-06; since then it is dev-env only too.
 
 **The argument is the encoded path, start cell first.** A host cannot guess the
 start cell, because it is the one character no button press produces, so

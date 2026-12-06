@@ -15,9 +15,12 @@ report says "W7 failed" and that has to mean the same thing next month.
 
 ## Before you start
 
-- **Two chip families, not one board.** `ENABLE_WALLET` is in `base`, so every
-  wallet change reaches every environment. One C3 (`env:default`, X3) and one S3
-  (`env:t5s3pro` or `env:x4pro`).
+- **Two chip families, not one board.** `ENABLE_WALLET` is set in `default`,
+  `x4pro` and `t5s3pro` and in no release env (since 2026-12-06; before that it
+  was in `base`). One C3 (`env:default`, X3) and one S3 (`env:t5s3pro` or
+  `env:x4pro`). A change outside `#if ENABLE_WALLET` -- the Bluetooth receiver,
+  the pattern gate -- also needs a flag-off build on a board, because that is
+  the code a release runs.
 - **Only the C3 can be unlocked by a wallet command. An S3 is unlocked by
   walking its pattern.** `ENABLE_WALLET_TEST_CMDS` is set in `env:default` and
   in **no** other environment, and the whole block goes with it --

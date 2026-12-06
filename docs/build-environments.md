@@ -21,6 +21,10 @@ is marked as such.
 | `x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Pro. Carries `CMD:SETTING`, `CMD:BUTTON` and `CMD:TOUCHLOG`, so it is **not publishable** |
 | `gh_release_x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=1` | the X4 Pro build that goes on GitHub and into the browser flasher. Added 2026-09-14 |
 
+**The document wallet is in the three dev envs only** (`default`, `x4pro`,
+`t5s3pro`; `ENABLE_WALLET`). No release env carries it. [`branching.md`](branching.md),
+"A feature behind a flag may live on `develop`", has why and the `nm` check.
+
 ## What a published build must not contain, and what two of them did
 
 **Three serial commands are bench instruments and every one of them is a way to

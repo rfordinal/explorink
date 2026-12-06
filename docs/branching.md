@@ -251,6 +251,54 @@ This is not the same thing as a device branch. A `release/<device>` branch is
 hardware-conditional work that *does* go back into `develop` once the board is
 stable. This is finished work waiting for something else to exist.
 
+## A feature behind a flag may live on `develop`
+
+**Maintainer's decision, 2026-12-06, on the document wallet.** The wallet is
+still in development, but it is too big to keep syncing from `develop` on its
+own branch. So it goes onto `develop` behind a compile-time flag,
+`ENABLE_WALLET`, that every release env leaves unset.
+
+The rule above holds for everything else. This is the one way past it, and it
+has three conditions:
+
+- **The flag is set per env, never in `base`.** `base` reaches every release
+  env. `ENABLE_WALLET` sat in `base` on the wallet branch until 2026-12-06,
+  which would have shipped the wallet in the first release cut after a merge.
+  Today it is in `default`, `x4pro` and `t5s3pro` only, and off in `gh_release`,
+  `gh_release_rc`, `gh_release_x4pro`, `slim`, `sticky` and `simulator`
+  (`platformio.ini`, the note in `[base]`).
+- **The flag-off build is the one a rider runs, so it is the one tested on a
+  board.** Code outside the `#if` ships whatever the flag says. For the wallet
+  that is the Bluetooth receiver (`MapTransferReceiver.cpp`, 17 `#if` blocks,
+  so its flag-off form is different code from the one the wallet passes ran),
+  the pattern gate, the NimBLE and IPC stack sizes and the Wi-Fi write refusal.
+- **The release image is checked for the feature, not the branch.** The linker
+  drops what nothing calls (`--gc-sections`), so the check is the linked ELF:
+
+  ```
+  riscv32-esp-elf-gcc-nm -C .pio/build/gh_release/firmware.elf | grep -i wallet
+  ```
+
+  Expected leftovers, all deliberate: `wallet::webPathReachesWallet` and its
+  helpers (the Wi-Fi gate refuses wallet paths whatever the flag says),
+  `wallet::Sha256` (the web server's file hash uses it) and `WalletIcon` (the
+  theme's icon table). No `WalletStore`, no crypto, no activity.
+
+**Measured 2026-12-06**, branch `wallet-flag` (`wallet-viewer` at `69431ba1`
+plus `develop` at `d3663c11`), `env:gh_release`, two builds on one laptop with
+only `-DENABLE_WALLET=1` different: the wallet costs **95 kB of flash**
+(3,758,027 B to 3,855,257 B) and **256 B of static RAM** (60,012 B to 60,268 B).
+`nm` counts 13 wallet symbols with the flag off and 380 with it on.
+
+**With the flag off, the Bluetooth receiver has no wallet target.** A transfer
+to `wallet/...` is written as a plain file under the tile root, as `develop` did
+before the wallet existed (`MapTransferDecide.h`, `BeginTarget::Plain`). Nothing
+reads it on such a build. Wi-Fi refuses the same path whatever the flag says.
+
+Turning the flag on in a release env is a separate decision, and T-2098 (the
+paired channel) comes before it: until then documents cross the air unpaired
+(parent repo `docs/TODO.md`, the wallet ladder).
+
 ## `strip/e-reader` is a long-lived branch, not a topic branch
 
 Cut from `develop` 2026-11-11. It carries the removal of the inherited

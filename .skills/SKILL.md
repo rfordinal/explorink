@@ -1218,3 +1218,9 @@ merging one**: from inside the diff it always looks ready. `docs/branching.md`,
 "A feature nobody can use yet stays on its own branch", has the reasoning; the
 register of which branches these are lives in the parent repo's
 `docs/feature-branches.md`.
+
+**One sanctioned way onto `develop` before that: a compile-time flag that every
+release env leaves unset**, and only on the maintainer's call (the wallet,
+`ENABLE_WALLET`, 2026-12-06). The flag-off build is what a rider runs, so it is
+the one that needs the hardware pass. `docs/branching.md`, "A feature behind a
+flag may live on `develop`".

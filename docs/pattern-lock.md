@@ -510,7 +510,8 @@ tracks that the second half of an unlock is unbounded.
 
 ### env:x4pro, 2026-11-26 -- the gate only
 
-The third environment this change reaches (`ENABLE_WALLET` is in `base`). Board
+The third environment this change reaches (`ENABLE_WALLET` was in `base` then; since 2026-12-06 it is
+dev-env only). Board
 `b8:1f:3f:d4:89:bc`, 480x800, the smallest panel in the line and the one where a
 52-character sentence was clipped at both ends three days earlier. It holds a
 working wallet from that pass, so it shows the **gate**, not the setup: grid,
