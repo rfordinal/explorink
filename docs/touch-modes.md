@@ -542,8 +542,12 @@ logged the `chrome swap union ... unaffordable` fallback, so the swap itself
 ran. **X3, same day** (`env:default`, build `...-x3-zoom-hints-vanish-3-good`):
 its side boxes are pixel-identical to the previous build's in
 `CMD:SCREENSHOT` (no touch, so no window swap to differ in), and the debug
-window now starts right of the left column. **Open:** the T5 S3 Pro, whose
-column changed (flush to the edge, one margin taller).
+window now starts right of the left column. **T5 S3 Pro board B, 2026-12-06**
+(build `...-t5s3pro-b-zoom-hints-vanish-6-good`), the maintainer reading the
+glass: in ANYWHERE a lock and an unlock change the bottom band only; in BUTTONS,
+lock, two full frames under the lock, unlock brings both stacked boxes back
+whole, with no `unaffordable` fallback in the log. Every environment the change
+reaches has now been on its board.
 
 One consequence, on purpose: the map keeps the layout it was rendered with. The
 reserved band differs between modes, so after a swap the map's own content still
