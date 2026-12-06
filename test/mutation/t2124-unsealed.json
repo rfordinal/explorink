@@ -1,0 +1,167 @@
+[
+  {
+    "id": "resend-predicate-never",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!parseAssetHeader(head, headLen, header)) return true;\n  return !assetMayRestOnCard(header);",
+    "new": "  (void)head;\n  (void)headLen;\n  (void)header;\n  return false;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "the device never says anything -- the X3 stays refused for ever"
+  },
+  {
+    "id": "resend-predicate-always",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!parseAssetHeader(head, headLen, header)) return true;\n  return !assetMayRestOnCard(header);",
+    "new": "  (void)head;\n  (void)headLen;\n  (void)header;\n  return true;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "every sealed file is resent in every session"
+  },
+  {
+    "id": "resend-predicate-inverted",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  return !assetMayRestOnCard(header);",
+    "new": "  return assetMayRestOnCard(header);",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "resends the good files and keeps the bad"
+  },
+  {
+    "id": "resend-unreadable-header-is-fine",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!parseAssetHeader(head, headLen, header)) return true;",
+    "new": "  if (!parseAssetHeader(head, headLen, header)) return false;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a file cut short or overwritten is never asked for again"
+  },
+  {
+    "id": "filter-bit-order",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "    bits[bin >> 3] = static_cast<uint8_t>(bits[bin >> 3] | (1u << (bin & 7)));",
+    "new": "    bits[bin >> 3] = static_cast<uint8_t>(bits[bin >> 3] | (0x80u >> (bin & 7)));",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "the wire order the phone decodes against moves"
+  },
+  {
+    "id": "tail-when-clean",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!filter.any()) return 0;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a clean card says 'unsealed 000...' and the OK stops being the old OK"
+  },
+  {
+    "id": "tail-half-written",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (cap < need + 1) return 0;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a short buffer gets half a filter, read as other bins"
+  },
+  {
+    "id": "walk-misses-page-images",
+    "file": "src/activities/wallet/WalletManifestParser.cpp",
+    "old": "      (top() == Ctx::Asset || top() == Ctx::PageImage || top() == Ctx::Code)) {",
+    "new": "      (top() == Ctx::Asset || top() == Ctx::Code)) {",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a page image a document names is never checked -- exactly the X3 case"
+  },
+  {
+    "id": "walk-misses-codes",
+    "file": "src/activities/wallet/WalletManifestParser.cpp",
+    "old": "      (top() == Ctx::Asset || top() == Ctx::PageImage || top() == Ctx::Code)) {",
+    "new": "      (top() == Ctx::Asset || top() == Ctx::PageImage)) {",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a code asset is never reported"
+  },
+  {
+    "id": "walk-accepts-long-ids",
+    "file": "src/activities/wallet/WalletManifestParser.cpp",
+    "old": "keyIs(\"assetId\") && len == kAssetIdLen &&",
+    "new": "keyIs(\"assetId\") && len >= kAssetIdLen &&",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a 17-character id cut to 16 names a file it is not"
+  },
+  {
+    "id": "bin-full-byte",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  return ((hexNibble(idHex[0]) << 4) | hexNibble(idHex[1])) & 0x7F;",
+    "new": "  return ((hexNibble(idHex[0]) << 4) | hexNibble(idHex[1]));",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "ids from 0x80 up fall outside the filter and are never resent"
+  },
+  {
+    "id": "bin-second-byte",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  return ((hexNibble(idHex[0]) << 4) | hexNibble(idHex[1])) & 0x7F;",
+    "new": "  return ((hexNibble(idHex[2]) << 4) | hexNibble(idHex[3])) & 0x7F;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "the phone computes a different bin and resends the wrong assets"
+  },
+  {
+    "id": "absent-sets-a-bin",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!present) return false;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a never-sent 1:1 level drops its bin's good assets in every session"
+  },
+  {
+    "id": "named-check-skipped",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  if (!cardAssetNeedsResend(head, headLen)) return false;\n",
+    "new": "",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "every named file is resent in every session"
+  },
+  {
+    "id": "named-bin-not-set",
+    "file": "src/activities/wallet/WalletUnsealed.h",
+    "old": "  filter.set(bin);\n  return true;",
+    "new": "  return true;",
+    "targets": [
+      "WalletTest"
+    ],
+    "filter": "WalletUnsealed*",
+    "why": "a bad file is counted and never reported"
+  }
+]

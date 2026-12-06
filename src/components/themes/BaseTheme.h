@@ -137,6 +137,7 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Bluetooth,
+  Wallet,
 };
 
 // Default theme implementation (Classic Theme)
@@ -391,6 +392,15 @@ class BaseTheme {
   virtual void drawTouchLockBox(GfxRenderer& renderer, Rect box) const;
   virtual bool frontHintBox(int index, int portraitWidth, int portraitHeight, Rect& out) const;
   virtual bool sideHintBox(int index, int portraitWidth, int portraitHeight, Rect& out) const;
+
+  // A screen that takes its boxes off the glass without painting new ones (the
+  // wallet viewer hiding its strip over a page) must also take them off the
+  // input: otherwise a tap where "Right" used to be still pans, and the rider is
+  // pressing buttons nobody can see. Found in the wallet UX review, 2026-11-30.
+  void forgetHintTargets() const {
+    rememberFrontLabels("", "", "", "");
+    rememberSideLabels("", "");
+  }
 
  protected:
   // The hint boxes are drawn per screen paint with the labels that screen wants,

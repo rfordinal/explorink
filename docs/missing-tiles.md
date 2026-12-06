@@ -913,8 +913,8 @@ kill above was.
 
 Rendered from `expireAutoSync()` itself rather than by clearing the
 receiver's stuck `active_`: writing `MapTransferReceiver` state from the
-activity task without the host-task handshake `detach()` uses (waiting on
-`inFrame_`) is exactly the two-tasks-mutate-the-same-state shape T3.2 exists
+activity task without the host-task handshake `detach()` uses (closing
+`FrameGate` and waiting a frame out, `src/activities/map/MapTransferGate.h`) is exactly the two-tasks-mutate-the-same-state shape T3.2 exists
 to prevent, and adding a second such path was rejected for that reason. This
 fix only reads `transfer_.status()` -- the pattern every other call site
 here already uses -- and renders on its own account.
@@ -1435,6 +1435,13 @@ installs `"map"`.
 **Omitted when nothing set it**, exactly like `tile_fmt`. A phone must read a
 missing `screen=` as "this firmware cannot say" -- which an older build
 genuinely is -- and never as either screen.
+
+### 2b. `INFO panel=` -- which panel the board draws on
+
+One more `info` line on a build with the wallet, for the phone's wallet import,
+not for tiles: `INFO panel=t5s3,960,540,120,64800`. Omitted with no wallet.
+`wallet-viewer.md`, "The board says its panel (T-185)", has the field and the
+reason.
 
 ### 3. What the panel says while a batch runs
 

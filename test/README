@@ -14,6 +14,17 @@ Run a single suite directly:
 Google Test is fetched via CMake FetchContent on first configure; the pinned
 version lives in test/CMakeLists.txt.
 
+sync_channel covers the wallet's sync channel (T-2098): SyncNoise.h against the
+published cacophony vectors, and every refusal SyncChannel.h makes. Its
+sync_channel_host target is the device half on stdin/stdout, for
+scripts/sync_channel_phone.py -- docs/sync-channel.md, "Running it".
+
+map_transfer covers the BLE transfer receiver's decisions -- the frame parse,
+the begin refusal ladder and the chunk state machine, lifted out of
+MapTransferReceiver.cpp so the host can reach them at all. A new refusal or gate
+goes in src/activities/map/MapTransferDecide.h (T-2106; the parent repo's
+docs/ble-map-transfer-protocol.md has the why).
+
 gnss_sky_view covers the satellite wait screen's projection: azimuth and
 elevation to a pixel, the signal buckets and the mountain ridge profile
 (docs/gnss-acquire.md).
@@ -25,6 +36,21 @@ Three targets here are host tools, not gtest suites, so ctest does not run them:
   map_replay   replays a recorded ride through the device's own
                MapFollow::decide() and counts redraws, with a threshold sweep
                -- docs/map-follow.md, "Sweeping the thresholds off the device"
+  wallet_preview
+               renders a generated wallet asset through the device's own
+               WalletAsset/ManifestParser code and writes PNGs of the
+               framebuffer -- docs/wallet-viewer.md, "Read against real
+               generator output". `pio run -t wallet-preview`.
+               `--code N` renders a machine-readable code and reports its hash,
+               module box, centring and label band -- same doc, "The code
+               screen". `--key <64 hex>` renders an ENCRYPTED tree: GCM tag
+               first, then AES-256-CTR per asset -- docs/wallet-crypto.md.
+               `--grey` renders the level's grey asset as four visible levels,
+               cross-checks the baked planes against the 2bpp image, and writes
+               <out>-capture.bin -- the exact CMD:SCREENSHOT_GRAY payload for that
+               window, which tools/greyshot.py decodes off-device;
+               `--synth-grey DIR` writes a synthetic grey tree to render --
+               docs/wallet-grey.md
   map_window   the map screen at 480x800 in an SDL2 window: a replayed ride or
                a position you choose, the real decisions and the real renderer
                together, a menu for rungs/modes/layers, and the map module's own

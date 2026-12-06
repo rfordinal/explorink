@@ -95,6 +95,9 @@ class CrossPointWebServer {
   void handleStatus() const;
   void handleFileList() const;
   void handleFileListData() const;
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  void handleHash() const;
+#endif
   void handleDownload() const;
   void handleUpload(UploadState& state) const;
   void handleUploadPost(UploadState& state) const;

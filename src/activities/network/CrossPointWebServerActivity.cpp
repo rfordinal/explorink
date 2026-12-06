@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <Logging.h>
 #include <WiFi.h>
 
 #include <cstddef>
@@ -83,6 +84,15 @@ void CrossPointWebServerActivity::onEnter() {
   connectedSSID.clear();
   lastHandleClientTime = 0;
   requestUpdate();
+
+  // A host-driven entry skips the picker. Same call the picker's callback makes,
+  // so AP mode is reached through one path either way -- nothing here is a
+  // shortcut around what a person's press would do.
+  if (hasPreselect) {
+    LOG_DBG("WEBACT", "mode preselected by the caller, skipping mode selection");
+    onNetworkModeSelected(preselectedMode);
+    return;
+  }
 
   // Launch network mode selection subactivity
   LOG_DBG("WEBACT", "Launching NetworkModeSelectionActivity...");
@@ -241,6 +251,12 @@ void CrossPointWebServerActivity::startWebServer() {
   if (webServer->isRunning()) {
     state = WebServerActivityState::SERVER_RUNNING;
     LOG_DBG("WEBACT", "Web server started successfully");
+    // One stable line a host script can grep for, printed on **both** paths --
+    // AP and station. The LOG_DBG lines are level-gated and their format is not
+    // a contract. First cut printed this only in startAccessPoint() and a
+    // station-mode measurement had nothing to key on.
+    logSerial.printf("WEBSERVER_UP mode=%s ssid=%s ip=%s\n", isApMode ? "ap" : "sta", connectedSSID.c_str(),
+                     connectedIP.c_str());
     lastWifiBars = isApMode ? 0 : barsForRssi(WiFi.RSSI(), 0);
 
     // Force an immediate render since we're transitioning from a subactivity

@@ -21,6 +21,10 @@ is marked as such.
 | `x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Pro. Carries `CMD:SETTING`, `CMD:BUTTON` and `CMD:TOUCHLOG`, so it is **not publishable** |
 | `gh_release_x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=1` | the X4 Pro build that goes on GitHub and into the browser flasher. Added 2026-09-14 |
 
+**The document wallet is in the three dev envs only** (`default`, `x4pro`,
+`t5s3pro`; `ENABLE_WALLET`). No release env carries it. [`branching.md`](branching.md),
+"A feature behind a flag may live on `develop`", has why and the `nm` check.
+
 ## What a published build must not contain, and what two of them did
 
 **Three serial commands are bench instruments and every one of them is a way to
@@ -93,6 +97,38 @@ which one looked freshly built inside one hour, because a parallel session
 built. So **never cite it as evidence about a particular build** (a claim off it
 names the date and the environment), and **never repair it in place** -- delete
 the whole directory and let PlatformIO fetch it again.
+
+**So a value that rides in on `sdkconfig` is checked in the ELF, not in the
+ini.** 2026-11-29 on T15: a base build for T-2116 had no
+`CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE` line of its own beyond `[base]`'s
+4,096, yet its `esp_nimble_enable()` loaded `5 << 10` and `pio` reported 840 B
+more RAM than the build it was the base for. The same commit rebuilt about 20
+minutes later loaded `1 << 12`. A two-build cost is valid only once both ELFs
+show the setting they are supposed to differ in -- `objdump -d` on the
+function that consumes it (`map-memory.md`, "Measured: the S3 NimBLE host task
+stack in a sealed sync").
+
+**Why: pioarduino decides whether to rebuild the shared libs from a hash in
+the worktree, not from the libs.** `matching_custom_sdkconfig()` in the
+platform's `builder/frameworks/arduino.py` (the pioarduino release
+`platformio.ini` pins) reads
+the first line of `sdkconfig.defaults` in the **project directory** -- an
+untracked file it writes itself, `# TASMOTA__<md5 of custom_sdkconfig + mcu>`
+-- and if that hash matches the env, it skips the rebuild. It never reads
+`framework-arduinoespressif32-libs/<chip>/sdkconfig`. So when something puts
+that directory back to the stock package (the stock `esp32c3` `sdkconfig`,
+kept as `sdkconfig.orig`, says `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120`
+and `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3`; the stock `esp32s3` one was not
+read), a worktree that built once before links
+against stock libs with no rebuild and no warning. Measured 2026-11-29 on T15:
+an X3 build of `fa04813e` booted as project `arduino-lib-builder`, with
+30,732 B free on the wallet screen against 45,656 B; deleting the worktree's
+`sdkconfig.defaults` made the next build print `*** Compile Arduino IDF libs
+for default ***` and the heap came back. What reset T15's libs is not known
+(its log reads `previous was 6.2.0`, a second pio core). **Check before you
+trust a build: the app's project name in `esp_app_desc` (`tools/flash.py`
+prints it as `boots:`) is the worktree, never `arduino-lib-builder`; and
+`grep NIMBLE_MAX_CONNECTIONS` in the libs `sdkconfig` reads 1, not 3.**
 
 **A second observed symptom, 2026-09-06/07**: `env:default` failed with
 `lib/hal/HalStorage.h:3:10: fatal error: Print.h: No such file or
@@ -188,6 +224,89 @@ byte-identical apart from two gzip mtimes in the embedded web assets and the
 image SHA256 that follows from them (67 bytes at offsets 177-208, 1576669,
 1578089 and the trailing 32) -- the block was excluded there before, via
 `-UENABLE_SERIAL_LOG`, and is excluded now, via the absent flag.
+
+## A build for one chip can delete another chip's prebuilt directory
+
+`framework-arduinoespressif32-libs/<chip>/` is shared mutable state -- the
+section below already says it is rewritten by whichever build ran last. What is
+not obvious is that a build can remove a chip directory it does not use **and
+not put it back**, which turns the shared state from "stale" into "a whole
+environment cannot start".
+
+Measured on T15, 2026-11-27, after building `x4pro` and `t5s3pro` (both S3) in
+one tree:
+
+```
+$ ls ~/.platformio/packages/framework-arduinoespressif32-libs/
+esp32  esp32h2  esp32p4  esp32s3  package.json  tools.json  versions.txt
+```
+
+No `esp32c3`. `pio run -e default` then exits before compiling anything:
+
+```
+Error: Missing Arduino sdkconfig template at
+'~/.platformio/packages/framework-arduinoespressif32-libs/esp32c3/sdkconfig'
+```
+
+That line comes from the platform's own
+`~/.platformio/platforms/espressif32/builder/frameworks/espidf.py`
+(`write_sdkconfig_file`), which `env.Exit(1)`s when the template is absent.
+
+**It does not self-heal.** Re-running the identical command is the right answer
+to the `idf_component.yml` race below and is the *wrong* answer here -- the
+second run fails in three seconds the same way. The reinstall that would restore
+it is triggered by a version mismatch, not by a missing directory.
+
+This laptop's copy of the same package still carries every chip (`esp32c3`,
+`esp32c5`, `esp32c6`, `esp32s2`, ... ), so the pruning is not something every
+build does. Until the trigger is known, treat it as: **a C3 environment is not
+guaranteed to be buildable on a machine that has just built an S3 one**, and
+check before assuming a build host is available for `env:default`.
+
+Workaround used on the day: build the C3 environment on the other machine. The
+repair -- forcing the package to be refetched -- was not attempted, so whether
+that restores every chip directory is **open**.
+
+## Adding one flag to one env from `platformio.local.ini` needs a new env
+
+The obvious shape is infinite recursion and PlatformIO says so:
+
+```ini
+; WRONG -- ProjectOptionValueError: Infinite recursion has been detected
+; for `build_flags` option in the `env:t5s3pro` section
+[env:t5s3pro]
+build_flags =
+  ${env:t5s3pro.build_flags}
+  -DENABLE_WALLET_TEST_CMDS=1
+```
+
+`platformio.local.ini` is an `extra_configs` include, so a section of the same
+name **merges into** the one in `platformio.ini` rather than inheriting from it.
+The reference then resolves to the option being defined.
+
+Declare a separate env that extends it instead, and build that:
+
+```ini
+[env:t5s3pro_bench]
+extends = env:t5s3pro
+build_flags =
+  ${env:t5s3pro.build_flags}
+  -DENABLE_WALLET_TEST_CMDS=1
+```
+
+The reference now comes from a different section and resolves normally. Its
+output lands in `.pio/build/t5s3pro_bench/`, which also means it does not wipe
+the release-shaped env's build (see "Building a second environment in one
+worktree wipes the first one's build" -- different env name, different
+directory, so that trap does not apply here).
+
+**Say in the pass which binary was tested.** A bench env is not the shape that
+ships: `ENABLE_WALLET_TEST_CMDS` adds `CMD:WALLETPROVISION`, `CMD:WALLETUNLOCK`,
+`CMD:WALLETSTATUS` **and `CMD:GOTO_WEBSERVER`** -- that last one is not a wallet
+command and is gated with them anyway, which is worth knowing before concluding
+a board has no web server. Measured 2026-11-27 on `env:t5s3pro`, where
+`CMD:GOTO_WEBSERVER` returns nothing at all and `CMD:BATT` answers fine, so the
+parser is not wedged -- the command simply is not compiled in.
 
 ## The release envs did not compile from 2026-08-17 to 2026-09-08
 

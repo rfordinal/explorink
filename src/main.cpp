@@ -23,6 +23,7 @@
 #include <WiFi.h>
 #include <builtinFonts/all.h>
 
+#include <algorithm>
 #if FREEINK_DEVICE_LILYGO
 // The board's own support code: the PCA9535 expander behind the user button and
 // the GNSS/LoRa power rail both live here.
@@ -46,6 +47,10 @@
 #ifdef ENABLE_LORA_CMD
 #include <LoraRadio.h>
 #endif
+
+// relPathIsSafe: one rule for every host-supplied card path, shared with
+// CMD:WALLETBENCH. Unconditional -- the wallet bench is not a LoRa build.
+#include "activities/map/MapTransferReceiver.h"
 #ifdef ENABLE_LORA_MESH
 #include "activities/map/PinGeo.h"
 #include "lora/BeaconPolicy.h"
@@ -122,6 +127,20 @@ static inline void sampleInput() {
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #ifdef ENABLE_PATTERNLOCK_CMD
 #include "activities/lock/PatternLockActivity.h"
+#endif
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+// CMD:WALLETPROVISION refuses a pattern the gate could not walk, so it needs the
+// grid's own well-formedness check -- the gate ACTIVITY is a separate include
+// above and is gated on a different flag.
+#include "activities/wallet/WalletAsset.h"
+#include "activities/wallet/WalletCryptoDevice.h"
+#include "activities/wallet/WalletGreyPage.h"
+#include "activities/wallet/WalletKeyStore.h"
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+#include "activities/wallet/SyncCryptoDevice.h"
+#endif
+#include "activities/wallet/WalletStore.h"
+#include "components/lock/PatternLock.h"
 #endif
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -2837,17 +2856,17 @@ uint16_t cellMah() {
 }
 
 struct Result {
-  bool blockOk = false;       // the CEDV block read back with a good checksum
+  bool blockOk = false;  // the CEDV block read back with a good checksum
   bool echoOk = false;
   bool sumOk = false;
-  uint8_t sec = 0;            // security level as the gauge was found
+  uint8_t sec = 0;              // security level as the gauge was found
   bool unsealedToRead = false;  // the seal was broken to get at the block
   uint16_t dcNow = 0;
   uint16_t fccNow = 0;
-  unsigned writes = 0;        // how many of the two words disagree
-  bool wrote = false;         // a write was attempted
-  bool ok = false;            // the whole sequence completed
-  const char* stage = "";     // where it stopped, when !ok
+  unsigned writes = 0;     // how many of the two words disagree
+  bool wrote = false;      // a write was attempted
+  bool ok = false;         // the whole sequence completed
+  const char* stage = "";  // where it stopped, when !ok
   uint16_t dcAfter = 0;
   uint16_t fccAfter = 0;
   bool afterReadable = false;  // dcAfter/fccAfter mean nothing when this is false
@@ -3088,8 +3107,7 @@ void tick() {
       // the second line below is for.
       if (dcAtDone != want) {
         LOG_ERR("GAUGE", "Design capacity is %u mAh, not the %u this board's cell needs (fcc=%u)",
-                static_cast<unsigned>(dcAtDone), static_cast<unsigned>(want),
-                static_cast<unsigned>(fccAtDone));
+                static_cast<unsigned>(dcAtDone), static_cast<unsigned>(want), static_cast<unsigned>(fccAtDone));
       }
       LOG_INF("GAUGE", "Design capacity load settled in %lu ms: dc=%u fcc=%u mAh (cell is %u)", doneMs - startedMs,
               static_cast<unsigned>(dcAtDone), static_cast<unsigned>(fccAtDone), static_cast<unsigned>(want));
@@ -3418,6 +3436,15 @@ static bool loadSleepFrameBuffer() {
 
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // The wallet key goes first, before anything here can fail or take a lock. Deep
+  // sleep is a chip reset on wake, so RAM does not survive it -- but "the RAM is
+  // gone anyway" is an argument about what usually happens, and a key is wiped
+  // because it is asked to be, not because something else probably did it
+  // (docs/wallet-crypto.md, "The key's lifetime").
+  wallet::Session::instance().clear("sleep");
+#endif
+
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
   // Read from the live activity, before goToSleep() tears it down, for the same
@@ -3869,6 +3896,288 @@ void setup() {
   allowSleepAt = millis() + 2000;
 }
 
+namespace {
+
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+// Compiled only where CMD:WALLETBENCH itself is, which is also the only caller.
+// It reads wallet asset headers, so a build without the wallet (env:simulator)
+// cannot compile it either.
+// --- CMD:WALLETBENCH -------------------------------------------------------
+//
+// Measures what a design-B wallet window actually costs off the card. Design B
+// stores one whole-page image per zoom level in panel-native order and blits an
+// arbitrary window out of it, which turns one 48,000-byte sequential read into
+// 480 strided reads of one panel row each. Whether that is affordable is the
+// only thing standing between B and pre-cut overlapping tiles
+// (docs/wallet-viewer.md, "Whole-screen paging was rejected").
+//
+// Three modes, same file, same window:
+//
+//   windowed    480 reads of rowBytes at `stride`, straight into the framebuffer.
+//               Design B's real per-frame cost.
+//   sequential  one read of the whole framebuffer from the payload start. The
+//               baseline the ratio is against -- what tiles cost today.
+//   oversized   the same 480 rows, but pulling 512 bytes per row and keeping the
+//               rowBytes that matter. Asked whether the card's block size
+//               dominates; answered something else and more useful -- measured at
+//               613 ms against 283, because a 512-byte read over a 322-byte stride
+//               overshoots the row and every read is followed by a *backward*
+//               seek. Seek direction costs, block size did not enter into it
+//               (docs/wallet-viewer.md, "Two beliefs the numbers corrected").
+//   stream      the window's whole row range read sequentially, no seeks at all:
+//               rows * stride bytes through a small chunk buffer, lifting rowBytes
+//               out of each row on the way past. 480 x 322 = 154,560 bytes instead
+//               of 48,000, but at the sequential rate rather than the strided one.
+//               Estimated ~211 ms against the measured 283. A candidate, not the
+//               shipped path -- the shipped path is `windowed` until this is
+//               measured to beat it.
+//
+// What it does NOT measure, and must not be read as measuring: any decrypt (P1
+// has none), any panel refresh (deliberately outside the timed section -- a FAST
+// waveform is 500 ms and would swamp the card entirely), the cost of opening the
+// file (opened once, outside the timing, which is what design B would do too),
+// more than one file, or more than one card.
+//
+// Usage: CMD:WALLETBENCH <path-under-/explorink> <stride> <x> <y> <iters>
+//   stride  bytes per row of the source image (not the panel's rowBytes)
+//   x, y    window origin in native pixels; x must be a multiple of 8, because
+//           an 8-aligned window is the whole reason B needs no bit rotation
+//   iters   1..kWalletBenchMaxIters
+
+constexpr int kWalletBenchMaxIters = 32;
+constexpr size_t kWalletBenchOversizedRead = 512;
+constexpr int kWalletBenchModes = 4;
+
+// Both static, not stack. The 512-byte buffer is over the 256-byte guidance for a
+// stack buffer in this tree, and the sample array wants to outlive the RenderLock
+// scope so the summary can be printed with the lock released. 512 + 4 * 32 * 4 =
+// 1,024 bytes of .bss, and no heap at all -- the point of the exercise is the
+// card, not the allocator. Modes 3 and 4 share the one buffer; they never run at
+// the same time.
+uint8_t walletBenchScratch[kWalletBenchOversizedRead];
+uint32_t walletBenchSamples[kWalletBenchModes][kWalletBenchMaxIters];
+
+uint32_t walletBenchMedian(uint32_t* samples, const int count) {
+  // Insertion sort in place: count is at most 32 and this runs once, after the
+  // timed section.
+  for (int i = 1; i < count; ++i) {
+    const uint32_t key = samples[i];
+    int j = i - 1;
+    while (j >= 0 && samples[j] > key) {
+      samples[j + 1] = samples[j];
+      --j;
+    }
+    samples[j + 1] = key;
+  }
+  return count % 2 == 1 ? samples[count / 2] : (samples[count / 2 - 1] + samples[count / 2]) / 2;
+}
+
+void walletBenchReport(const char* mode, uint32_t* samples, const int count, const size_t payloadBytes,
+                       const size_t readBytes) {
+  uint32_t total = 0;
+  for (int i = 0; i < count; ++i) total += samples[i];
+  const uint32_t lo = *std::min_element(samples, samples + count);
+  const uint32_t hi = *std::max_element(samples, samples + count);
+  const uint32_t med = walletBenchMedian(samples, count);  // sorts in place; do this last
+  const double kbps = med > 0 ? (static_cast<double>(payloadBytes) * 1000.0) / static_cast<double>(med) : 0.0;
+  logSerial.printf(
+      "WALLETBENCH mode=%s total_ms=%.2f min_ms=%.2f med_ms=%.2f max_ms=%.2f payload_kbps=%.1f read_bytes=%u\n", mode,
+      total / 1000.0, lo / 1000.0, med / 1000.0, hi / 1000.0, kbps, static_cast<unsigned>(readBytes));
+}
+
+void walletBenchRun(const char* relPath, const uint32_t stride, const uint32_t originX, const uint32_t originY,
+                    int iters) {
+  if (iters < 1) iters = 1;
+  if (iters > kWalletBenchMaxIters) iters = kWalletBenchMaxIters;
+
+  if (!renderer.hasFrameBuffer()) {
+    logSerial.printf("WALLETBENCH_ERR no framebuffer\n");
+    return;
+  }
+  const uint32_t rowBytes = display.getDisplayWidthBytes();
+  const uint32_t rows = display.getDisplayHeight();
+  const size_t bufferBytes = display.getBufferSize();
+  uint8_t* const fb = renderer.getFrameBuffer();
+
+  if ((originX % 8) != 0) {
+    // Not a limitation of the card: a window that does not start on a byte
+    // needs every row bit-rotated, which is the cost design B exists to avoid.
+    logSerial.printf("WALLETBENCH_ERR x=%lu is not a multiple of 8\n", static_cast<unsigned long>(originX));
+    return;
+  }
+  const uint32_t xByte = originX / 8;
+  if (stride < xByte + rowBytes) {
+    logSerial.printf("WALLETBENCH_ERR stride=%lu too small for x=%lu + %lu row bytes\n",
+                     static_cast<unsigned long>(stride), static_cast<unsigned long>(originX),
+                     static_cast<unsigned long>(rowBytes));
+    return;
+  }
+
+  // The same rule the BLE receiver applies to a sender's path, not a second copy
+  // of it: `..` is how a relative path walks out of the card root, and this
+  // command opens whatever it is handed. A benchmark is still a file-read
+  // primitive on a device somebody else may be holding
+  // (parent repo CLAUDE.md, "Security: think about a stolen or physically-accessed
+  // device").
+  if (!MapTransferReceiver::relPathIsSafe(relPath, strlen(relPath))) {
+    logSerial.printf("WALLETBENCH_ERR path must be relative, with no .. component\n");
+    return;
+  }
+
+  char path[128];
+  if (snprintf(path, sizeof(path), "/explorink/%s", relPath) >= static_cast<int>(sizeof(path))) {
+    logSerial.printf("WALLETBENCH_ERR path too long\n");
+    return;
+  }
+
+  HalFile file;
+  if (!Storage.openFileForRead("WBENCH", path, file)) {
+    logSerial.printf("WALLETBENCH_ERR cannot open %s\n", path);
+    return;
+  }
+  const size_t fileBytes = file.size();
+
+  // Skip a wallet asset header if there is one. Reuses the reader's own parse
+  // (src/activities/wallet/WalletAsset.h) rather than assuming an offset: a
+  // whole-page image for design B is not a panel-sized asset, so the panel gate
+  // would refuse it, but its header is the same one -- 32 bytes, or 48 for an
+  // asset this device sealed (WalletAsset.h, kAssetMagicSealed).
+  uint32_t base = 0;
+  uint8_t head[wallet::kAssetHeaderMaxBytes];
+  size_t headLen = 0;
+  wallet::AssetHeader header;
+  if (wallet::readAssetHeaderBytes(file, head, headLen) && wallet::parseAssetHeader(head, headLen, header)) {
+    base = static_cast<uint32_t>(header.payloadOffset());
+  }
+
+  const uint64_t lastRowEnd =
+      static_cast<uint64_t>(base) + static_cast<uint64_t>(originY + rows - 1) * stride + xByte + rowBytes;
+  if (lastRowEnd > fileBytes) {
+    logSerial.printf("WALLETBENCH_ERR window runs past EOF: needs %llu bytes, file is %u\n",
+                     static_cast<unsigned long long>(lastRowEnd), static_cast<unsigned>(fileBytes));
+    file.close();
+    return;
+  }
+  if (base + bufferBytes > fileBytes) {
+    logSerial.printf("WALLETBENCH_ERR file too small for the sequential baseline\n");
+    file.close();
+    return;
+  }
+
+  // A legend, so the three lines below need no doc to read: the min/med/max are
+  // per frame, one frame being one whole window.
+  logSerial.printf("WALLETBENCH fields=total_ms,min|med|max_ms_per_frame,payload_kbps,read_bytes\n");
+  logSerial.printf("WALLETBENCH file=%s bytes=%u base=%lu stride=%lu win=%lu,%lu rows=%lu rowbytes=%lu iters=%d\n",
+                   path, static_cast<unsigned>(fileBytes), static_cast<unsigned long>(base),
+                   static_cast<unsigned long>(stride), static_cast<unsigned long>(originX),
+                   static_cast<unsigned long>(originY), static_cast<unsigned long>(rows),
+                   static_cast<unsigned long>(rowBytes), iters);
+
+  size_t oversizedRead = 0;
+  size_t streamRead = 0;
+  bool shortRead = false;
+
+  {
+    // The framebuffer is the destination and the render task owns it too. Held
+    // across every iteration of every mode: nothing may repaint in the middle of
+    // a measurement, and the summary is printed after the lock goes away so CDC
+    // writes are outside both the lock and the timing.
+    RenderLock lock;
+
+    for (int i = 0; i < iters; ++i) {
+      // 1. windowed
+      const uint32_t t0 = micros();
+      for (uint32_t r = 0; r < rows; ++r) {
+        const uint32_t off = base + (originY + r) * stride + xByte;
+        if (!file.seekSet(off) || file.read(fb + r * rowBytes, rowBytes) != static_cast<int>(rowBytes)) {
+          shortRead = true;
+          break;
+        }
+      }
+      walletBenchSamples[0][i] = micros() - t0;
+
+      // 2. sequential baseline, from the payload start
+      const uint32_t t1 = micros();
+      if (!file.seekSet(base) || file.read(fb, bufferBytes) != static_cast<int>(bufferBytes)) shortRead = true;
+      walletBenchSamples[1][i] = micros() - t1;
+
+      // 3. oversized row reads
+      size_t pulled = 0;
+      const uint32_t t2 = micros();
+      for (uint32_t r = 0; r < rows; ++r) {
+        const uint32_t off = base + (originY + r) * stride + xByte;
+        size_t want = kWalletBenchOversizedRead;
+        if (off + want > fileBytes) want = fileBytes - off;
+        if (!file.seekSet(off)) {
+          shortRead = true;
+          break;
+        }
+        const int got = file.read(walletBenchScratch, want);
+        if (got < static_cast<int>(rowBytes)) {
+          shortRead = true;
+          break;
+        }
+        pulled += static_cast<size_t>(got);
+        memcpy(fb + r * rowBytes, walletBenchScratch, rowBytes);
+      }
+      walletBenchSamples[2][i] = micros() - t2;
+      oversizedRead = pulled;
+
+      // 4. sequential stream over the window's row range, no seeks after the first
+      size_t streamed = 0;
+      const uint32_t t3 = micros();
+      {
+        uint32_t pos = base + originY * stride + xByte;
+        if (!file.seekSet(pos)) shortRead = true;
+        for (uint32_t r = 0; r < rows && !shortRead; ++r) {
+          const uint32_t rowWant = base + (originY + r) * stride + xByte;
+          // Walk forward to this row's window by reading, never by seeking. That
+          // is the whole idea: the card is fast in a straight line.
+          while (pos < rowWant) {
+            size_t skip = rowWant - pos;
+            if (skip > sizeof(walletBenchScratch)) skip = sizeof(walletBenchScratch);
+            const int got = file.read(walletBenchScratch, skip);
+            if (got <= 0) {
+              shortRead = true;
+              break;
+            }
+            pos += static_cast<uint32_t>(got);
+            streamed += static_cast<size_t>(got);
+          }
+          if (shortRead) break;
+          if (file.read(fb + r * rowBytes, rowBytes) != static_cast<int>(rowBytes)) {
+            shortRead = true;
+            break;
+          }
+          pos += rowBytes;
+          streamed += rowBytes;
+        }
+      }
+      walletBenchSamples[3][i] = micros() - t3;
+      streamRead = streamed;
+    }
+  }
+
+  file.close();
+
+  walletBenchReport("windowed", walletBenchSamples[0], iters, bufferBytes, bufferBytes);
+  walletBenchReport("sequential", walletBenchSamples[1], iters, bufferBytes, bufferBytes);
+  walletBenchReport("oversized", walletBenchSamples[2], iters, bufferBytes, oversizedRead);
+  walletBenchReport("stream", walletBenchSamples[3], iters, bufferBytes, streamRead);
+  logSerial.printf("WALLETBENCH note=no-decrypt,no-refresh,file-kept-open,one-file,one-card,fixed-mode-order\n");
+  if (shortRead) {
+    logSerial.printf("WALLETBENCH_ERR a read came up short -- the numbers above are not trustworthy\n");
+    return;
+  }
+  // The framebuffer now holds whatever the last read left in it and the panel
+  // still shows the previous frame. Nothing refreshes here on purpose; the next
+  // activity repaint fixes it.
+  logSerial.printf("WALLETBENCH_OK\n");
+}
+#endif  // ENABLE_WALLET_TEST_CMDS
+
+}  // namespace
+
 void loop() {
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
@@ -4051,9 +4360,12 @@ void loop() {
       if (cmd == "SCREENSHOT_GRAY") {
         // Grey is not in any buffer to dump: the planes are streamed to the
         // controller band by band and the scratch is freed, and in the
-        // framebuffer a grey pixel is *black*. So the planes are re-rendered
-        // here from the last grey frame's own draw callback -- bit-identical to
-        // what the panel got, 8 KB of scratch, no 96 KB shadow.
+        // framebuffer a grey pixel is *black*. So the planes are produced again
+        // here from whatever put grey on the panel -- the last grey frame's own
+        // draw callback, or, for a page whose planes were baked by the generator
+        // and never drawn (the wallet), a producer that re-reads them off the
+        // card. Both are bit-identical to what the panel got, both cost the same
+        // 8 KB band, and neither keeps a 96 KB shadow.
         //
         // Wire format:
         //   SCREENSHOT_GRAY_START:<totalBytes>:<planeBytes>:<exact 0|1>\n
@@ -4219,6 +4531,33 @@ void loop() {
           SETTINGS.saveToFile();
           logSerial.printf("SETTING_OK:%s=%u\n", key.c_str(), static_cast<unsigned>(*target));
         }
+      } else if (cmd == "BLEMTU" || cmd.startsWith("BLEMTU ")) {
+        // Bench only, under the same flag as SETTING: the ATT MTU the next
+        // BlePositionServer::begin() offers, so one build is measured at two
+        // MTUs (T-2116). Not persisted; a reboot returns the build's own value.
+        // It changes nothing a rider could notice but the transfer rate, and
+        // still stays out of release builds with the flag that gates it.
+        //   CMD:BLEMTU 256  ->  BLEMTU_OK:256    CMD:BLEMTU 0  ->  build default
+        //   CMD:BLEMTU      ->  BLEMTU_OK:<current>   anything else -> BLEMTU_ERR
+        String value = cmd.length() > 6 ? cmd.substring(7) : String("");
+        value.trim();
+        bool valid = true;
+        long v = 0;
+        if (value.length() > 0) {
+          // Digits only: toInt() reads garbage as 0, which would silently put
+          // the build default back.
+          for (unsigned i = 0; i < value.length(); ++i) {
+            if (value[i] < '0' || value[i] > '9') valid = false;
+          }
+          v = valid && value.length() <= 3 ? value.toInt() : -1;
+          valid = v == 0 || (v >= 23 && v <= 517);
+        }
+        if (!valid) {
+          logSerial.printf("BLEMTU_ERR:want 0 or 23-517\n");
+        } else {
+          if (value.length() > 0) freeink::BlePositionServer::setBenchPreferredMtu(static_cast<uint16_t>(v));
+          logSerial.printf("BLEMTU_OK:%u\n", static_cast<unsigned>(freeink::BlePositionServer::benchPreferredMtu()));
+        }
 #endif  // ENABLE_SETTING_CMD
 #ifdef ENABLE_PATTERNLOCK_CMD
       } else if (cmd.startsWith("PATTERNLOCK ")) {
@@ -4259,8 +4598,7 @@ void loop() {
           // a real caller would have to count it.
           config.onEntryEnded = [] { logSerial.printf("PATTERNLOCK_ENTRY_ENDED\n"); };
           activityManager.pushActivity(std::make_unique<PatternLockActivity>(
-              renderer, mappedInputManager, config,
-              [want](const char* path, bool speculative) {
+              renderer, mappedInputManager, config, [want](const char* path, bool speculative) {
                 // A literal compare, which is exactly what a bench harness should
                 // be: no key derivation, no failure counter, nothing persisted. A
                 // real caller's verifier is where those live.
@@ -4463,6 +4801,361 @@ void loop() {
         }
         LOG_DBG("MAIN", "goToMap() returned");
         logSerial.printf("GOTO_MAP_OK\n");
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+        // Both of these are bench instruments and neither is read-only in the sense
+        // the security rule means. WALLETBENCH opens any file under the card root and
+        // reports its read timings; GOTO_WALLET puts the wallet on the panel, and
+        // CMD:SCREENSHOT is ungated -- so on a release build a cable would read an
+        // unlocked rider's documents off the glass. Devel-only is the default a new
+        // command gets until widening it is a deliberate decision (parent repo
+        // CLAUDE.md, "Security: think about a stolen or physically-accessed device";
+        // docs/security-model.md).
+      } else if (cmd.startsWith("WALLETBENCH ")) {
+        // Card-read benchmark for the wallet's pan design. powerManager
+        // .setPowerSaving(false) already ran for every CMD above -- at 10 MHz
+        // every one of these numbers would be a lie.
+        char relPath[96] = {0};
+        unsigned long strideArg = 0;
+        unsigned long xArg = 0;
+        unsigned long yArg = 0;
+        int itersArg = 0;
+        if (sscanf(cmd.c_str(), "WALLETBENCH %95s %lu %lu %lu %d", relPath, &strideArg, &xArg, &yArg, &itersArg) != 5) {
+          logSerial.printf("WALLETBENCH_ERR usage: CMD:WALLETBENCH <path-under-/explorink> <stride> <x> <y> <iters>\n");
+        } else {
+          walletBenchRun(relPath, static_cast<uint32_t>(strideArg), static_cast<uint32_t>(xArg),
+                         static_cast<uint32_t>(yArg), itersArg);
+        }
+      } else if (cmd == "GOTO_WALLET" || cmd.startsWith("GOTO_WALLET ")) {
+        // The wallet was three button presses deep: Down, Down, Select, and then a
+        // walk back into it after every asset push. That made every verification
+        // round cost a person standing at the device, which is how a screen ends up
+        // checked once and never again -- the same reason GOTO_TILESYNC below
+        // exists.
+        //
+        // With an item and a code index a host script can land directly on one code
+        // and screenshot it, which is what the P2 code screen needs and cannot get
+        // any other way (docs/wallet-viewer.md, "CMD:GOTO_WALLET").
+        //
+        // Power saving is already off for every CMD: above. The wallet opens no
+        // radio at all, so the NimBLE hang GOTO_MAP guards against cannot apply
+        // here -- it inherits the same call for consistency, not necessity.
+        int itemArg = -1;
+        int codeArg = -1;
+        String args = cmd.substring(11);
+        args.trim();
+        if (!wallet::parseGotoWalletArgs(args.c_str(), itemArg, codeArg)) {
+          // Refused, not coerced: a mistyped index must not silently show document 0.
+          logSerial.printf("GOTO_WALLET_ERR usage: CMD:GOTO_WALLET [<item> [<code>]]\n");
+        } else {
+          LOG_DBG("MAIN", "CMD:GOTO_WALLET received, item %d code %d", itemArg, codeArg);
+          activityManager.goToWallet(itemArg, codeArg);
+          LOG_DBG("MAIN", "goToWallet() returned");
+          // OK means the request was well formed and the screen is armed. Whether the
+          // index exists is only knowable once WalletActivity has read the manifest,
+          // which happens after this returns -- it logs GOTO_WALLET: no item N and
+          // says so on the panel. Same shape as GOTO_MAP, which does not check that
+          // its route path exists either.
+          logSerial.printf("GOTO_WALLET_OK item=%d code=%d\n", itemArg, codeArg);
+        }
+      } else if (cmd == "SYNCSELFTEST") {
+        // The sync channel's mbedtls binding against the published Noise_IK
+        // vector, responder side, on this chip (T-2098). The host suite checks
+        // the same vector through OpenSSL and cannot reach mbedtls; this is the
+        // other half, plus the two numbers the host cannot give: the handshake
+        // time and the heap low-water during it (docs/sync-channel.md, "What the
+        // host cannot reach"). Read-only, but it is a bench instrument, so it
+        // stays with the other wallet test commands, out of every release env.
+        uint32_t micros = 0;
+        uint32_t heapBefore = 0;
+        uint32_t heapMin = 0;
+        const bool ok = syncdevice::selfTest(micros, heapBefore, heapMin);
+        logSerial.printf("SYNCSELFTEST_%s handshake_us=%lu heap_free=%lu heap_min=%lu\n", ok ? "OK" : "FAIL",
+                         static_cast<unsigned long>(micros), static_cast<unsigned long>(heapBefore),
+                         static_cast<unsigned long>(heapMin));
+      } else if (cmd.startsWith("WALLETPROVISION ")) {
+        // ## TEST PATH. Not how a device gets provisioned in the end.
+        //
+        // The wallet key and the pattern are supposed to arrive from the phone over BLE
+        // (P4/P6). That app does not exist, so the laptop writes provision.json and
+        // this command pushes it in -- which means the key crosses a USB cable in the
+        // clear and is visible in any serial log of this session. It is a test seam
+        // and the log says so every time it runs.
+        //
+        // Replaced by BLE provisioning; when that lands, this goes.
+        char keyHex[80] = {0};
+        char patternText[16] = {0};
+        char saltHex[48] = {0};
+        unsigned long itersArg = 0;
+        char forceArg[16] = {0};
+        const int fields = sscanf(cmd.c_str(), "WALLETPROVISION %79s %15s %47s %lu %15s", keyHex, patternText, saltHex,
+                                  &itersArg, forceArg);
+        if (fields < 4) {
+          logSerial.printf(
+              "WALLETPROVISION_ERR usage: CMD:WALLETPROVISION <keyhex64> <pattern> <salthex32> <iters> [force]\n");
+        } else {
+          const bool force = fields >= 5 && strcmp(forceArg, "force") == 0;
+          LOG_ERR("MAIN", "*** TEST PATH: CMD:WALLETPROVISION carries the wallet key in the clear over USB. ***");
+          LOG_ERR("MAIN",
+                  "*** Replaced by BLE provisioning (P4/P6). Never use it on a device holding real papers. ***");
+          uint8_t key[wallet::kWalletKeyLen];
+          uint8_t salt[wallet::kPbkdf2SaltLen];
+          char pattern[wallet::kPatternBufBytes];
+          size_t patternLen = 0;
+          const bool keyOk = wallet::hexToBytes(keyHex, key, sizeof(key));
+          const bool saltOk = wallet::hexToBytes(saltHex, salt, sizeof(salt));
+          const bool patternOk = wallet::normalisePattern(patternText, pattern, sizeof(pattern), patternLen);
+          // Geometry is checked separately from the alphabet so the two refusals
+          // read differently: "not hex of the right length" is a typo, "not a path
+          // this grid can walk" is a diagonal or a jump, and a host script fixing
+          // one is not fixing the other.
+          const bool walkableOk =
+              patternOk && patternlock::isWellFormed(pattern, patternlock::startCellOf(pattern),
+                                                     wallet::kPatternMinPoints, wallet::kPatternMaxPoints);
+          if (!keyOk) {
+            logSerial.printf("WALLETPROVISION_ERR key must be %u hex characters\n",
+                             static_cast<unsigned>(wallet::kWalletKeyLen * 2));
+          } else if (!saltOk) {
+            logSerial.printf("WALLETPROVISION_ERR salt must be %u hex characters\n",
+                             static_cast<unsigned>(wallet::kPbkdf2SaltLen * 2));
+          } else if (!patternOk) {
+            logSerial.printf("WALLETPROVISION_ERR pattern must be %u-%u cells of 0-9a-f\n",
+                             static_cast<unsigned>(wallet::kPatternMinPoints),
+                             static_cast<unsigned>(wallet::kPatternMaxPoints));
+          } else if (!walkableOk) {
+            logSerial.printf("WALLETPROVISION_ERR pattern is not a walk on the 4x4 grid (no diagonals, no jumps)\n");
+          } else if (itersArg == 0 || itersArg > wallet::kMaxProvisionIterations) {
+            logSerial.printf("WALLETPROVISION_ERR iterations must be 1..%lu\n",
+                             static_cast<unsigned long>(wallet::kMaxProvisionIterations));
+          } else {
+            // Timed around the provisioning itself rather than with a second PBKDF2 run:
+            // the derivation inside it is the same work an unlock pays, and running it
+            // twice would double a wait that already blocks the main loop.
+            const uint32_t startedUs = micros();
+            const bool ok = wallet::KeyStore::provision(key, pattern, patternLen, salt, sizeof(salt),
+                                                        static_cast<uint32_t>(itersArg), force);
+            const uint32_t micros1 = micros() - startedUs;
+            wallet::secureWipe(key, sizeof(key));
+            wallet::secureWipe(pattern, sizeof(pattern));
+            if (ok) {
+              // Provisioning invalidates any session key: it may be a different wallet.
+              wallet::Session::instance().clear("provisioned");
+              // provision_us is PBKDF2 plus the wrap plus the NVS writes -- an upper bound
+              // on what an unlock costs, not the clean PBKDF2 figure. For that, use
+              // CMD:WALLETPBKDF2.
+              logSerial.printf("WALLETPROVISION_OK iters=%lu provision_us=%lu\n", itersArg,
+                               static_cast<unsigned long>(micros1));
+            } else {
+              logSerial.printf("WALLETPROVISION_ERR refused (already provisioned? pass 'force')\n");
+            }
+          }
+        }
+      } else if (cmd.startsWith("WALLETPBKDF2 ")) {
+        // The measurement the format doc is waiting for. Its 50,000 iterations came
+        // off a laptop rate and is explicitly unverified; this times the real thing on
+        // the chip, at full clock (power saving is already off for every CMD: above --
+        // at 10 MHz the number would be a lie, docs/power-management.md).
+        //
+        // Capped: this runs to completion inside the main loop and the task watchdog
+        // panics after 5 s (sdkconfig.defaults, CONFIG_ESP_TASK_WDT_TIMEOUT_S=5). The
+        // answer being looked for is the largest count under 1 s, so the cap is never in
+        // the way -- and if a run does trip the watchdog, the reboot IS the answer that
+        // the count is too large.
+        unsigned long itersArg = 0;
+        if (sscanf(cmd.c_str(), "WALLETPBKDF2 %lu", &itersArg) != 1 || itersArg == 0 ||
+            itersArg > wallet::kMaxProvisionIterations) {
+          logSerial.printf("WALLETPBKDF2_ERR usage: CMD:WALLETPBKDF2 <iterations up to %lu>\n",
+                           static_cast<unsigned long>(wallet::kMaxProvisionIterations));
+        } else {
+          const uint32_t elapsed = wallet::timePbkdf2Micros(static_cast<uint32_t>(itersArg));
+          const unsigned long perSecond =
+              elapsed > 0 ? static_cast<unsigned long>((itersArg * 1000000ULL) / elapsed) : 0;
+          logSerial.printf("WALLETPBKDF2_OK iters=%lu us=%lu ms=%lu iters_per_s=%lu\n", itersArg,
+                           static_cast<unsigned long>(elapsed), static_cast<unsigned long>(elapsed / 1000), perSecond);
+        }
+      } else if (cmd.startsWith("WALLETUNLOCK ")) {
+        // ## TEST PATH. The same two warnings as WALLETPROVISION apply.
+        //
+        // Pattern entry is a walk on a grid driven by four physical buttons, so
+        // without this nobody can verify the whole crypto path -- manifest decrypt,
+        // asset decrypt, the wrong-key refusal, the code screen on an encrypted tree
+        // -- unless a person is standing at the device. That is precisely the list the
+        // host tests cannot reach (docs/wallet-crypto.md).
+        //
+        // It drives the REAL path: KeyStore::tryUnlock(), the same call the gate's
+        // verifier makes, with the same unwrap, the same rate limiter and the same
+        // session. A command that installed K directly would verify nothing about the
+        // thing it is meant to verify.
+        //
+        // The argument is the gate's own encoding, start cell first:
+        // `CMD:WALLETUNLOCK 56789abcd`. `CMD:WALLETSTATUS` prints the start cell this
+        // device expects, which is the one character no walk can choose.
+        char patternText[16] = {0};
+        if (sscanf(cmd.c_str(), "WALLETUNLOCK %15s", patternText) != 1) {
+          logSerial.printf("WALLETUNLOCK_ERR usage attempts=%u\n", static_cast<unsigned>(wallet::KeyStore::failures()));
+        } else {
+          LOG_ERR("MAIN", "*** TEST PATH: CMD:WALLETUNLOCK opened the wallet from the host, not from a person. ***");
+          LOG_ERR("MAIN",
+                  "*** The pattern crossed a USB cable in the clear. Replaced by nothing -- it is a test seam. ***");
+          uint32_t unwrapMicros = 0;
+          uint32_t waitMs = 0;
+          uint8_t failures = 0;
+          const wallet::UnlockResult result = wallet::KeyStore::tryUnlock(patternText, unwrapMicros, failures, waitMs);
+          // The typed pattern does not get to stay in the command buffer.
+          wallet::secureWipe(patternText, sizeof(patternText));
+          if (result == wallet::UnlockResult::Ok) {
+            logSerial.printf("WALLETUNLOCK_OK unwrap_us=%lu\n", static_cast<unsigned long>(unwrapMicros));
+          } else {
+            // attempts is the count AFTER this one, and wait_ms is the delay now being
+            // enforced -- so a host can watch the limiter double without guessing.
+            logSerial.printf("WALLETUNLOCK_ERR %s attempts=%u of %u wait_ms=%lu\n", wallet::unlockResultName(result),
+                             static_cast<unsigned>(failures), static_cast<unsigned>(wallet::kMaxUnlockFailures),
+                             static_cast<unsigned long>(waitMs));
+            if (result == wallet::UnlockResult::NotProvisioned) {
+              logSerial.printf("WALLETUNLOCK_ERR no wrap in NVS: run CMD:WALLETPROVISION first\n");
+            }
+          }
+        }
+      } else if (cmd == "WALLETSTATUS") {
+        // One line, so a host-driven check reads state instead of inferring it from a
+        // screenshot. Every field is cheap: two Storage::exists calls and NVS reads.
+        const wallet::Session& session = wallet::Session::instance();
+        // "enc" is a v3 wallet (index.enc or its backup); "old" a pre-v3 card no
+        // reader opens any more (T-2124).
+        const char* manifestKind = wallet::treeIsEncrypted() ? "enc" : (wallet::cardHoldsOldWallet() ? "old" : "none");
+        // The item count needs the root and a key. -1 means "not knowable right
+        // now" rather than "zero", which are different answers.
+        int items = -1;
+        if (wallet::treeIsEncrypted() && session.hasKey()) {
+          uint16_t stored = 0;
+          uint32_t total = 0;
+          wallet::DeclaredPanel declared;
+          wallet::Error error = wallet::Error::None;
+          auto rows = makeUniqueNoThrow<wallet::ItemEntry[]>(4);
+          if (rows && wallet::Store::listItems(0, rows.get(), 4, renderer, stored, total, declared, error)) {
+            items = static_cast<int>(total);
+          }
+        }
+        // Readable with no key: the phone needs it to compute pending work while
+        // the wallet is locked. -1 means the card does not say (cleartext tree, or
+        // a v1 envelope written before the field existed).
+        long cardVersion = -1;
+        uint32_t cv = 0;
+        if (wallet::readCardWalletVersion(cv)) cardVersion = static_cast<long>(cv);
+        logSerial.printf(
+            "WALLETSTATUS provisioned=%d unlocked=%d attempts=%u of %u wait_ms=%lu manifest=%s items=%d "
+            "walletVersion=%ld idle_left_ms=%lu iters=%lu pattern_start=%d\n",
+            wallet::KeyStore::isProvisioned() ? 1 : 0, session.hasKey() ? 1 : 0,
+            static_cast<unsigned>(wallet::KeyStore::failures()), static_cast<unsigned>(wallet::kMaxUnlockFailures),
+            static_cast<unsigned long>(session.retryWaitMs()), manifestKind, items, cardVersion,
+            static_cast<unsigned long>(session.idleLeftMs()),
+            static_cast<unsigned long>(wallet::KeyStore::iterations()),
+            // -1 for "this device has no stored start cell". It is the one
+            // character of a pattern no walk can choose, so a host driving
+            // CMD:WALLETUNLOCK has to be told it rather than guess
+            // (WalletKeyStore.h, pstart).
+            wallet::KeyStore::patternStart() == wallet::kPatternNoStart
+                ? -1
+                : static_cast<int>(wallet::KeyStore::patternStart()));
+      } else if (cmd == "WALLETGREY" || cmd.startsWith("WALLETGREY ")) {
+        // The A/B switch of P2b, from a host, because the question it serves is
+        // "does grey read better than dither on this panel" and the answer is a
+        // person looking at the glass -- twice, at the same page, minutes apart.
+        // Pressing buttons for that means somebody stands at the device for every
+        // round; this command plus CMD:SCREENSHOT does not
+        // (docs/wallet-grey.md, "Driving the comparison from a host").
+        //
+        // CMD:WALLETGREY [on|off|toggle|status] [half|fast]
+        //
+        // The second argument is the BW base frame's refresh mode. HALF is what
+        // every working grey path in this firmware uses; FAST is exposed only
+        // because whether it is good enough is an open question that needs the
+        // panel, not an argument.
+        String args = cmd.length() > 10 ? cmd.substring(11) : String();
+        args.trim();
+        bool ok = true;
+        while (!args.isEmpty() && ok) {
+          int space = args.indexOf(' ');
+          String token = space < 0 ? args : args.substring(0, space);
+          args = space < 0 ? String() : args.substring(space + 1);
+          args.trim();
+          if (token == "on") {
+            wallet::grey::setEnabled(true);
+          } else if (token == "off") {
+            wallet::grey::setEnabled(false);
+          } else if (token == "toggle") {
+            wallet::grey::toggle();
+          } else if (token == "status") {
+            // Explicit no-op: the reply below is the status.
+          } else if (token == "half") {
+            wallet::grey::setBaseMode(HalDisplay::HALF_REFRESH);
+          } else if (token == "fast") {
+            wallet::grey::setBaseMode(HalDisplay::FAST_REFRESH);
+          } else {
+            ok = false;
+          }
+        }
+        if (!ok) {
+          logSerial.printf("WALLETGREY_ERR usage: CMD:WALLETGREY [on|off|toggle|status] [half|fast]\n");
+        } else {
+          // Every number the last frame of each kind measured, in microseconds,
+          // so the comparison is captured rather than retold.
+          //
+          // Read these four in this order; each answers a different question and
+          // the field that used to answer all of them (`grey_rendered`) answered
+          // none (docs/wallet-grey.md, "What a host can see of a grey frame"):
+          //
+          //   grey_frames=N      grey frames finished since boot. Monotonic, never
+          //                      cleared. **This is "did grey render?".** The
+          //                      mode=grey line below is frame N's numbers; all
+          //                      zeros while N is 0.
+          //   grey_on_panel=1    the picture on the glass right now is that frame.
+          //                      Cleared by the next BW frame. Cannot survive a
+          //                      reboot -- e-ink keeps the picture, the flag does
+          //                      not.
+          //   last_outcome=X     how the last attempt ended, `none` before any.
+          //                      A capability answer (no_grey_support, no_scratch)
+          //                      means the 1bpp page was drawn instead.
+          //   repaint_pending=1  a flip is queued and the frame it asks for has NOT
+          //                      been drawn yet -- so everything above describes the
+          //                      frame BEFORE it. `CMD:WALLETGREY on` always
+          //                      replies with this set: the repaint happens in the
+          //                      next loop() and takes ~2.6 s. Poll until it is 0.
+          //
+          // capture=1 means CMD:SCREENSHOT_GRAY has a source for this frame and
+          // will send both planes.
+          const wallet::GreyLedger& status = wallet::grey::status();
+          const wallet::GreyTimings& t = status.lastGrey();
+          logSerial.printf(
+              "WALLETGREY_OK enabled=%d base=%s grey_frames=%lu grey_attempts=%lu grey_on_panel=%d last_outcome=%s "
+              "repaint_pending=%d capture=%d\n",
+              wallet::grey::enabled() ? 1 : 0, wallet::grey::baseModeName(),
+              static_cast<unsigned long>(status.frames()), static_cast<unsigned long>(status.attempts()),
+              status.onPanel() ? 1 : 0, status.lastOutcomeName(), status.repaintPending() ? 1 : 0,
+              GrayscaleFrame::hasSource() ? 1 : 0);
+          logSerial.printf(
+              "WALLETGREY mode=grey card_base_us=%lu base_us=%lu card_planes_us=%lu planes_us=%lu nudge_us=%lu "
+              "cleanup_us=%lu total_us=%lu card_bytes=%lu\n",
+              static_cast<unsigned long>(t.baseCardUs), static_cast<unsigned long>(t.baseDisplayUs),
+              static_cast<unsigned long>(t.planeCardUs), static_cast<unsigned long>(t.planeWriteUs),
+              static_cast<unsigned long>(t.nudgeUs), static_cast<unsigned long>(t.cleanupUs),
+              static_cast<unsigned long>(t.totalUs), static_cast<unsigned long>(t.cardBytes));
+          logSerial.printf(
+              "WALLETGREY mode=1bpp card_us=%lu refresh_us=%lu total_us=%lu card_bytes=%lu\n",
+              static_cast<unsigned long>(wallet::grey::lastOneBppCardUs()),
+              static_cast<unsigned long>(wallet::grey::lastOneBppRefreshUs()),
+              static_cast<unsigned long>(wallet::grey::lastOneBppCardUs() + wallet::grey::lastOneBppRefreshUs()),
+              static_cast<unsigned long>(wallet::grey::lastOneBppCardBytes()));
+        }
+      } else if (cmd == "WALLETLOCK") {
+        // The explicit lock, and the only way to drop the key without sleeping or
+        // waiting out the idle timeout. Also how a host script proves the unlock path
+        // twice in one session -- which is why the reply distinguishes "locked it" from
+        // "it was already locked": a script needs to know whether its lock did
+        // anything.
+        const bool wasUnlocked = wallet::Session::instance().hasKey();
+        wallet::Session::instance().clear("CMD:WALLETLOCK");
+        logSerial.printf("WALLETLOCK_OK was_unlocked=%d\n", wasUnlocked ? 1 : 0);
+#endif  // ENABLE_WALLET_TEST_CMDS
       } else if (cmd == "GOTO_TILESYNC") {
         // The sync screen was the one screen a host could not reach. Its grid --
         // outlined squares for missing tiles, dots for the freshness check queue
@@ -4478,6 +5171,37 @@ void loop() {
         activityManager.goToTileSync();
         LOG_DBG("MAIN", "goToTileSync() returned");
         logSerial.printf("GOTO_TILESYNC_OK\n");
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+      } else if (cmd == "GOTO_WEBSERVER" || cmd.startsWith("GOTO_WEBSERVER ")) {
+        // Wi-Fi Fast Sync's throughput has never been measured, and it is the
+        // number that decides whether USB is worth building at all
+        // (docs/wallet-usb-sync.md). The web server screen was unreachable from a
+        // host: entering the activity is not enough, because it opens on the
+        // AP/station picker (CrossPointWebServerActivity.cpp, onEnter).
+        //
+        // Both modes. The brief prefers the device's own hotspot so nobody has
+        // to configure a hotel network (brief 35-37), but a laptop measuring
+        // throughput cannot join that hotspot without dropping its own network,
+        // so station mode -- which auto-connects from stored credentials -- is
+        // the one a host can actually measure over.
+        String arg = cmd.length() > 14 ? cmd.substring(15) : String();
+        arg.trim();
+        if (arg.isEmpty()) arg = "ap";
+        if (arg == "ap") {
+          LOG_DBG("MAIN", "CMD:GOTO_WEBSERVER received, hotspot mode");
+          activityManager.goToWebServerHotspot();
+          logSerial.printf("GOTO_WEBSERVER_OK mode=ap\n");
+        } else if (arg == "sta") {
+          // Station mode auto-connects from stored credentials, so this is
+          // host-drivable too -- and it is the mode a laptop can measure without
+          // leaving its own network to join the device's hotspot.
+          LOG_DBG("MAIN", "CMD:GOTO_WEBSERVER received, station mode");
+          activityManager.goToWebServerStation();
+          logSerial.printf("GOTO_WEBSERVER_OK mode=sta\n");
+        } else {
+          logSerial.printf("GOTO_WEBSERVER_ERR usage: CMD:GOTO_WEBSERVER [ap|sta]\n");
+        }
+#endif  // ENABLE_WALLET_TEST_CMDS
 #ifdef ENABLE_FRONTLIGHT_CMD
       } else if (cmd == "LIGHT" || cmd.startsWith("LIGHT ")) {
         // Bring-up instrument, not a rider feature: the frontlight has no UI on
@@ -6042,8 +6766,12 @@ void loop() {
         // **Use it on the home screen, not on the map.** Nothing here asks who
         // owns the radio, because nothing can: `begin()` is idempotent and
         // `end()` is unconditional, so an OFF issued while the map is open
-        // takes the map's own channel down and the map will not notice until it
-        // is left and re-entered. The bench measures a screen that is not
+        // takes the map's own channel down without detaching its receiver
+        // (`end()` logs `transfer hooks still set`). In Follow the map's loop
+        // starts the radio again on the next tick and re-attaches (T-2111), so
+        // the OFF does not even hold there -- except mid-transfer, where the
+        // abandoned transfer lingers until the phone's next begin frame
+        // (docs/transfer-receiver-threading.md). The bench measures a screen that is not
         // driving the radio anyway -- that is the whole point of toggling it by
         // hand.
         //
@@ -6331,6 +7059,16 @@ void loop() {
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;
+
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // The wallet's idle lock, on every screen that is not a wallet screen. Before
+  // T-2113 only the wallet screens ran it, so the key stayed in RAM for as long
+  // as the map was open -- and the map holds auto-sleep off. After the activity
+  // loop, so a wallet screen that was just closed has released its claim and a
+  // just-opened one already holds it. WalletIdleDecide.h has why this is the
+  // same clock and not a second one.
+  wallet::Session::instance().expireIfIdleOffWalletScreens();
+#endif
 
   const unsigned long loopDuration = millis() - loopStartTime;
   // Duty cycle of the whole device: iterations, time spent working, worst

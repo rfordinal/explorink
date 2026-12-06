@@ -25,19 +25,22 @@ enum class HomeMenuItem {
   FILE_TRANSFER,
   MAP,
   TILE_SYNC,
+  WALLET,
   PREVIEW,
   // The LoRa node list, a bench row like PREVIEW above it and gated the same
   // way (platformio.ini, ENABLE_LORA_MESH).
   GROUP,
   SETTINGS_MENU,
   // Trips is the trip list -- its row opens RouteSelectActivity
-  // (HomeActivity::onTripsOpen()). PINS and WALLET have no Home row: Pins
-  // lives inside the map's own popup, and Wallet's activity is on the
-  // wallet-viewer branch and not on develop (../../docs/home-screen.md). The
-  // values stay in this enum for when either gets a real entry point.
+  // (HomeActivity::onTripsOpen()). PINS has no Home row of its own: Pins lives
+  // inside the map's own popup, and the value stays here for when it gets a
+  // real entry point (../../docs/home-screen.md).
+  //
+  // WALLET is listed above with the other destinations rather than here: in a
+  // build with ENABLE_WALLET its activity exists and HomeActivity enables its
+  // row. Without the flag the value stays and nothing reaches it.
   TRIPS,
-  PINS,
-  WALLET
+  PINS
 };
 
 /**
@@ -140,6 +143,20 @@ class ActivityManager {
   // than a map-menu item: it is preparation done at home, not something a rider
   // stops mid-trail for, and it starts its own BLE (TileSyncActivity.h).
   void goToTileSync();
+  // Straight into AP mode with the mode picker skipped -- host-driven entry, see
+  // CrossPointWebServerActivity's constructor for why hotspot only.
+  void goToWebServerHotspot();
+  void goToWebServerStation();
+  // The offline document wallet: browse first, then one screen per page
+  // (WalletActivity.h). Read-only -- nothing on the device can change the card.
+  //
+  // `itemIndex` and `codeIndex` are what `CMD:GOTO_WALLET` passes so a host script
+  // can land straight on a document, or on one of its machine-readable codes,
+  // without a person pressing three buttons first. -1 for either means "stop
+  // here": the home menu and every internal caller pass nothing and get the browse
+  // list, unchanged. An index the wallet does not have is refused on screen by
+  // WalletActivity, never clamped (docs/wallet-viewer.md, "CMD:GOTO_WALLET").
+  void goToWallet(int itemIndex = -1, int codeIndex = -1);
   void goToPreview();
   void goToGroup();
   void goToSleep(bool fromTimeout = false);

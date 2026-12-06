@@ -251,6 +251,82 @@ This is not the same thing as a device branch. A `release/<device>` branch is
 hardware-conditional work that *does* go back into `develop` once the board is
 stable. This is finished work waiting for something else to exist.
 
+## A feature behind a flag may live on `develop`
+
+**Maintainer's decision, 2026-12-06, on the document wallet.** The wallet is
+still in development, but it is too big to keep syncing from `develop` on its
+own branch. So it goes onto `develop` behind a compile-time flag,
+`ENABLE_WALLET`, that every release env leaves unset.
+
+The rule above holds for everything else. This is the one way past it, and it
+has three conditions:
+
+- **The flag is set per env, never in `base`.** `base` reaches every release
+  env. `ENABLE_WALLET` sat in `base` on the wallet branch until 2026-12-06,
+  which would have shipped the wallet in the first release cut after a merge.
+  Today it is in `default`, `x4pro` and `t5s3pro` only, and off in `gh_release`,
+  `gh_release_rc`, `gh_release_x4pro`, `slim`, `sticky` and `simulator`
+  (`platformio.ini`, the note in `[base]`).
+- **The flag-off build is the one a rider runs, so it is the one tested on a
+  board.** Code outside the `#if` ships whatever the flag says. For the wallet
+  that is the Bluetooth receiver (`MapTransferReceiver.cpp`, 17 `#if` blocks,
+  so its flag-off form is different code from the one the wallet passes ran),
+  the pattern gate, the NimBLE and IPC stack sizes and the Wi-Fi write refusal.
+- **The release image is checked for the feature, not the branch.** The linker
+  drops what nothing calls (`--gc-sections`), so the check is the linked ELF:
+
+  ```
+  riscv32-esp-elf-gcc-nm -C .pio/build/gh_release/firmware.elf | grep -i wallet
+  ```
+
+  Expected leftovers, all deliberate: `wallet::webPathReachesWallet` and its
+  helpers plus the two `refuseWalletWrite` / `davWalletWrite` callers (the
+  Wi-Fi gate refuses wallet paths whatever the flag says) and `WalletIcon` (the
+  theme's icon table). No `Sha256`, no `WalletStore`, no crypto, no activity.
+  The Bluetooth side's `relPathTouchesWalletDir()` is inlined and leaves no
+  symbol.
+
+**Measured 2026-12-06**, branch `wallet-flag` (`wallet-viewer` at `69431ba1`
+plus `develop` at `d3663c11`), `env:gh_release`, two builds on one laptop with
+only `-DENABLE_WALLET=1` different: the wallet costs **95 kB of flash**
+(3,758,027 B to 3,855,257 B) and **256 B of static RAM** (60,012 B to 60,268 B).
+`nm` counts 13 wallet symbols with the flag off and 380 with it on. The
+pre-merge review fixes the same day took `/api/hash` out of the flag-off build:
+`gh_release` went to 3,756,249 B and 8 wallet symbols.
+
+**Verified on hardware, 2026-12-06**, the same binaries: `gh_release` on an X3
+and `gh_release_x4pro` on an X4 Pro boot to a Home with no Wallet row, and the
+X3's flag-off receiver took four `tools/blepush.py` pushes (new file, overwrite,
+a push killed at 8 kB, a push after the kill), every one `OK` with a matching
+CRC. `default` on the X3 and `x4pro` on the X4 Pro bring the row back and open
+the wallets already on those boards. After the review fixes (`6f4b3a0e`) the
+X3 ran `gh_release` again: `blepush.py` to `wallet/ab/<id>.dat`,
+`wallet/index.enc` and `WALLET/x.bin` each got `ERR not a wallet file` in
+0.1 s, and a plain 20 kB push before and after them got `OK` with a matching
+CRC. `default` then opened the same 47-document wallet. The X4 Pro gave the
+same answers on `gh_release_x4pro`, and `x4pro` then opened its wallet with the
+pattern walk. A T5 S3 Pro (board B) ran `t5s3pro` the same night: the wallet
+unlocked, listed and opened a document, and the map held a phone over Bluetooth
+at 100 kB free; no release env targets that board. Parent repo
+`docs/PROGRESS.md`, same date.
+
+**With the flag off, no transport writes into `wallet/`.** A card moves between
+builds, so a wallet sealed by a dev build can sit in a release device, and a
+plain write of `wallet/index.enc` there would replace the sealed file with one
+the next flag-on build refuses. Wi-Fi and WebDAV refuse the path in every build
+(`WalletWebGate.h`). The Bluetooth receiver refuses it with `not a wallet file`
+(`relPathTouchesWalletDir()`, outside the `#if` in `MapTransferReceiver.cpp`,
+`BeginTarget::WalletForeign`). The first flag-off build wrote it as a plain
+file; the pre-merge review of 2026-12-06 caught that before the merge.
+
+**`/api/hash` is a wallet endpoint and is flag-gated.** Only wallet sync asks
+for it. It feeds the task watchdog every 16 kB, because a multi-MB file takes
+longer than the 5 s timeout, and it refuses the same names `/download` does.
+
+Turning the flag on in a release env is a separate decision, and T-2098 (the
+paired channel) comes before it: until then documents cross the air unpaired
+(parent repo `docs/TODO.md`, the wallet ladder).
+
 ## `strip/e-reader` is a long-lived branch, not a topic branch
 
 Cut from `develop` 2026-11-11. It carries the removal of the inherited

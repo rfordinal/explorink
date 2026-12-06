@@ -391,15 +391,47 @@ bool BlePositionServer::begin(const char* deviceName) {
     return false;
   }
   LOG_DBG("BLEPOS", "begin: NimBLEDevice::init done");
+  // After init, so whatever init does to the host's preferred MTU cannot undo
+  // it. setBenchPreferredMtu() has the why.
+  // Not in env:simulator: its NimBLE shim (explorink-simulator,
+  // src/NimBLEDevice.h) has no setMTU, and its MTU comes from --sim anyway.
+#ifndef SIMULATOR
+  if (benchPreferredMtu_ != 0) {
+    const bool ok = NimBLEDevice::setMTU(benchPreferredMtu_);
+    LOG_INF("BLEPOS", "bench: preferred ATT MTU %u %s", static_cast<unsigned>(benchPreferredMtu_),
+            ok ? "set" : "REFUSED");
+  }
+#endif
+
+  // Keyed on the IPC config symbol, not on the chip: the simulator's stub
+  // FreeRTOS has neither it nor xTaskGetHandle, and the C3 has it but is
+  // single core, with no ipc0 to ask about.
+#if defined(CONFIG_ESP_IPC_TASK_STACK_SIZE) && !(defined(CONFIG_FREERTOS_UNICORE) && CONFIG_FREERTOS_UNICORE)
+  // The controller allocates its interrupt from ipc0 (btdm_intr_alloc ->
+  // esp_intr_alloc -> heap_caps_malloc), and a level-1 interrupt can stack its
+  // frame on top of that. At ESP-IDF's generic 1024 B that overflowed on an X4
+  // Pro (BUG-039, T-2086: "Stack canary watchpoint triggered (ipc0)"), so the S3
+  // envs set CONFIG_ESP_IPC_TASK_STACK_SIZE. The peak is printed here because
+  // the margin is the whole fix: a later config change that shrinks it again
+  // shows up as a falling number, not as a panic one boot in four.
+  if (TaskHandle_t ipc0 = xTaskGetHandle("ipc0")) {
+    LOG_INF("BLEPOS", "ipc0 stack: %u of %u B never used after controller init",
+            static_cast<unsigned>(uxTaskGetStackHighWaterMark(ipc0)),
+            static_cast<unsigned>(CONFIG_ESP_IPC_TASK_STACK_SIZE));
+  }
+#endif
 
   if (!g_indicateAckSem) {
     g_indicateAckSem = xSemaphoreCreateBinary();
   }
 
-  // No pairing/bonding -- short range (~0.5-1m, see architecture-plan.md),
-  // low-stakes write-only channel. Keeping the phone-side BLE code to
-  // "connect + write" (no pairing UI/passkey flow) is worth more here than
-  // link security.
+  // No pairing/bonding. Written when this was a short-range, low-stakes,
+  // write-only position channel, and still right for that channel. It stopped
+  // being the whole story when wallet documents started crossing it (T-2095):
+  // link security here would protect them, but BLE pairing covers BLE only and
+  // binds to the phone rather than the app, so the documents get their own
+  // encrypted channel above GATT instead (docs/sync-channel.md, T-2098). Do not
+  // read this line as "the link carries nothing worth protecting".
   NimBLEDevice::setSecurityAuth(/*bonding=*/false, /*mitm=*/false, /*sc=*/false);
 
   g_server = NimBLEDevice::createServer();
@@ -511,6 +543,7 @@ bool BlePositionServer::begin(const char* deviceName) {
   // is long gone. Same reasoning as the command ring above.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Redundant against end(), which clears it too, and kept anyway: every other
   // cross-task field here is cleared on both sides of the bracket, and the one
   // that is not is the one a later rewrite of end() silently leaves stale.
@@ -558,9 +591,22 @@ void BlePositionServer::end() {
   // Nothing can call a hook once the stack is down, and leaving a pointer to
   // an activity that is about to be deleted registered is how a callback
   // outlives its owner.
+  //
+  // Every owner detaches first (MapTransferReceiver::detach, WalletSyncLink::
+  // stop), so hooks still set here mean either an owner did not, or something
+  // that is not an owner stopped the radio under one (CMD:BLE OFF on the map
+  // screen, a bench command, main.cpp). That is not harmless: the
+  // owner's receiver still believes it is attached, and if the same screen
+  // calls begin() again it receives nothing while saying it can. T-2111 was
+  // exactly that, silent, on the map screen's Observe round trip. The clear
+  // below stays as the safety net; the log is what makes the miss visible.
   portENTER_CRITICAL(&g_mux);
+  const bool hooksLeftSet = transferHooks_.onFrame != nullptr || transferHooks_.onDisconnect != nullptr;
   transferHooks_ = TransferHooks{};
   portEXIT_CRITICAL(&g_mux);
+  if (hooksLeftSet) {
+    LOG_ERR("BLEPOS", "end: transfer hooks still set, receiver was not detached first");
+  }
   transferSubscribed_ = false;
   commandSubscribed_ = false;
   // Nothing is advertising once the stack is down, so there is nothing to be
@@ -582,6 +628,7 @@ void BlePositionServer::end() {
   commandTail_ = 0;
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Not covered by onCentralDisconnect: the radio can be stopped with a phone
   // still connected -- entering Observe mode does exactly that
   // (docs/ble-advertising.md) -- and NimBLE fires no disconnect callback for a
@@ -965,6 +1012,7 @@ void BlePositionServer::onCentralDisconnect() {
   // would go out on the next link, about a transfer that connection never made.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
   // Same reasoning as the MTU above: the client's version belongs to the
   // connection that stated it. The next phone may be a different build, or an
   // older one that never writes it at all -- and a stale string there would be
@@ -1091,14 +1139,18 @@ void BlePositionServer::serviceConnParams(bool transferActive) {
 
   if (transferActive) {
     if (!connParamsTransferWasActive_) {
-      // Transfer begin: fast link, no latency, while it runs. Supervision
-      // timeout check: (1 + latency) * maxInterval * 2 = (1+0) * 30 ms * 2 =
-      // 60 ms, against a 20 s (2000 * 10 ms) timeout -- clears by over 300x.
+      // Transfer begin: fast link, no latency, while it runs. One interval, not a
+      // range: a range lets the central pick its slow end, and Android does --
+      // that is what made a "fast" request halve the throughput
+      // (kConnParamsFastMaxUnits, BlePositionServer.h). Supervision timeout
+      // check: (1 + latency) * interval * 2 = (1+0) * 15 ms * 2 = 30 ms, against
+      // a 20 s (2000 * 10 ms) timeout -- clears by over 600x.
       // See kConnParamsFastTimeoutUnits (BlePositionServer.h) for why 20 s,
       // not the 4 s T6.2 shipped with.
       g_server->updateConnParams(handle, kConnParamsFastMinUnits, kConnParamsFastMaxUnits, kConnParamsFastLatency,
                                  kConnParamsFastTimeoutUnits);
-      LOG_INF("BLEPOS", "conn params: requested fast set (12-24 units, latency 0) for a transfer in flight");
+      LOG_INF("BLEPOS", "conn params: requested fast set (%u units, latency %u) for a transfer in flight",
+              static_cast<unsigned>(kConnParamsFastMinUnits), static_cast<unsigned>(kConnParamsFastLatency));
       // The idle set will need to be asked for again once this transfer
       // ends -- clearing it here rather than waiting for the end transition
       // means a transfer that starts before the previous quiet window
@@ -1135,8 +1187,9 @@ void BlePositionServer::serviceConnParams(bool transferActive) {
   // margin was never the problem -- a multi-second render/refresh stall was.
   g_server->updateConnParams(handle, kConnParamsIdleMinUnits, kConnParamsIdleMaxUnits, kConnParamsIdleLatency,
                              kConnParamsIdleTimeoutUnits);
-  LOG_INF("BLEPOS", "conn params: requested idle set (24-40 units, latency 4) after %lu ms quiet",
-          static_cast<unsigned long>(now - connParamsQuietSinceMs_));
+  LOG_INF("BLEPOS", "conn params: requested idle set (%u-%u units, latency %u) after %lu ms quiet",
+          static_cast<unsigned>(kConnParamsIdleMinUnits), static_cast<unsigned>(kConnParamsIdleMaxUnits),
+          static_cast<unsigned>(kConnParamsIdleLatency), static_cast<unsigned long>(now - connParamsQuietSinceMs_));
   connParamsIdleRequested_ = true;
 }
 
@@ -1181,10 +1234,12 @@ void BlePositionServer::maybeEnterSlowAdvertising() {
 bool BlePositionServer::sendTransferStatus(const char* line) {
   if (!begun_ || g_transferStatusChar == nullptr || line == nullptr) return false;
 
-  // Status lines are short by design (a verdict and two numbers), so this
-  // buffer is generous. Same newline as the command channel so a receiver
-  // that concatenates indications reads a normal line stream.
-  char buf[64];
+  // A plain status line is short (a verdict and two numbers); a sealed one
+  // from the sync channel is up to 112 characters (kPendingStatusBytes). One
+  // size for both, so a line that fits here also fits the parking slot. Same
+  // newline as the command channel so a receiver that concatenates
+  // indications reads a normal line stream.
+  char buf[kPendingStatusBytes];
   const int written = snprintf(buf, sizeof(buf), "%s\n", line);
   if (written <= 0) return false;
   const size_t length = static_cast<size_t>(written) < sizeof(buf) ? static_cast<size_t>(written) : sizeof(buf) - 1;
@@ -1195,10 +1250,18 @@ bool BlePositionServer::sendTransferStatus(const char* line) {
   // spent waiting here is a millisecond the thing being waited for cannot
   // happen. The old 8x25 ms loop was both too short to outlast a 3000 ms
   // command-channel confirm and 200 ms of host task held for nothing.
-  if (g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
+  //
+  // Never ahead of a parked line, though: a sealed line carries the next Noise
+  // nonce, and one indicated before an older parked one reaches the phone out
+  // of order and fails to open there (review, 2026-11-29). So with anything
+  // parked, this line parks too and flushTransferStatus() sends them in order.
+  portENTER_CRITICAL(&g_mux);
+  const bool queued = pendingStatusHead_ != pendingStatusTail_;
+  portEXIT_CRITICAL(&g_mux);
+  if (!queued && g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
 
-  // Busy: the command channel is holding the connection's one indication slot.
-  // Park the line for flushTransferStatus() on the activity task.
+  // Busy, or behind a parked line: park it for flushTransferStatus() on the
+  // activity task.
   portENTER_CRITICAL(&g_mux);
   bool dropped = false;
   if (pendingStatusHead_ - pendingStatusTail_ >= kPendingStatusSlots) {
@@ -1234,9 +1297,11 @@ void BlePositionServer::flushTransferStatus() {
   char buf[kPendingStatusBytes];
   size_t length = 0;
   uint32_t slot = 0;
+  uint32_t gen = 0;
   portENTER_CRITICAL(&g_mux);
   if (pendingStatusHead_ != pendingStatusTail_) {
     slot = pendingStatusTail_;
+    gen = pendingStatusGen_;
     length = pendingStatusLen_[slot % kPendingStatusSlots];
     memcpy(buf, pendingStatus_[slot % kPendingStatusSlots], length);
   }
@@ -1252,7 +1317,11 @@ void BlePositionServer::flushTransferStatus() {
   portENTER_CRITICAL(&g_mux);
   // Only if it is still the line that was sent -- an overflow drop on the host
   // task moves the tail while the indicate above is in flight (see the header).
-  if (pendingStatusTail_ == slot) ++pendingStatusTail_;
+  // And only in the same generation: a disconnect on the host task can zero
+  // the ring in that window, and with slot 0 the tail check alone would pass
+  // and leave tail ahead of head -- every later line then reads "full" and the
+  // flush sends stale slots for the rest of the screen (review, 2026-11-29).
+  if (pendingStatusGen_ == gen && pendingStatusTail_ == slot) ++pendingStatusTail_;
   portEXIT_CRITICAL(&g_mux);
   LOG_DBG("BLEPOS", "parked transfer status sent: %.*s", static_cast<int>(length), buf);
 }

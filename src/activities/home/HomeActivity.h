@@ -11,10 +11,13 @@ class HomeActivity final : public Activity {
   int selectorIndex = 0;
   const HomeMenuItem initialMenuItem;
 
-  // The menu, in the order it is drawn. Pins lives inside the map's own popup
-  // and Wallet's activity is on the wallet-viewer branch, not on develop --
-  // neither has a row here (../../../docs/home-screen.md). Trips is enabled: it
-  // opens the trip picker (onTripsOpen() -> ActivityManager::goToRouteSelect()).
+  // The menu, in the order it is drawn. Pins lives inside the map's own popup,
+  // so it has no row here; Trips is enabled and opens the trip picker
+  // (onTripsOpen() -> ActivityManager::goToRouteSelect())
+  // (../../../docs/home-screen.md).
+  //
+  // **Wallet has a row on this branch**, because this is the branch its activity
+  // lives on. Develop carries the enum value with no row at all.
   struct Row {
     HomeMenuItem item;
     StrId label;
@@ -25,11 +28,14 @@ class HomeActivity final : public Activity {
     StrId badgeLabel = StrId::STR_NONE_OPT;
     const freeink::Icon* badgeIcon = nullptr;
   };
-  // Five rider rows, plus one per bench row this build carries. Spelled as a
-  // sum rather than as four literals because the static_assert in
-  // HomeActivity.cpp checks it against the table, and two independent flags
-  // would otherwise need four spellings of the same number.
+  // Five always-on rows, plus one per optional row this build carries. Spelled
+  // as a sum rather than as literals because the static_assert in
+  // HomeActivity.cpp checks it against the table, and three independent flags
+  // would otherwise need eight spellings of the same number.
   static constexpr int kRowCount = 5
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+                                   + 1  // the document wallet
+#endif
 #if defined(ENABLE_PREVIEW_BENCH) && ENABLE_PREVIEW_BENCH
                                    + 1  // the grayscale bench
 #endif
@@ -48,6 +54,7 @@ class HomeActivity final : public Activity {
   void onMapOpen();
   void onTripsOpen();
   void onTileSyncOpen();
+  void onWalletOpen();
 #if defined(ENABLE_PREVIEW_BENCH) && ENABLE_PREVIEW_BENCH
   void onPreviewOpen();
 #endif

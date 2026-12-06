@@ -3,9 +3,21 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 #include "HalStorage.h"
 #include "MapTilePath.h"
+#include "MapTransferGate.h"
+#include "MapTransferPath.h"
+
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+#include "../wallet/WalletAssetIngest.h"
+#include "../wallet/WalletManifestIngest.h"
+#endif
+
+// Only for the panel geometry a wallet asset is checked against, and only
+// through a pointer -- this class does not draw.
+class GfxRenderer;
 
 // Receives one map data file over the BLE transfer channel and writes it to
 // the SD card -- docs/ble-map-transfer-brief.md in the parent xteink repo.
@@ -41,6 +53,28 @@
 // are on the card -- the sender physically cannot outrun the SD card
 // (BlePositionServer.h, TransferHooks).
 //
+// ## A wallet asset, and the wallet's list, are sealed on the way in
+//
+// A `.dat` under `/explorink/wallet` is not stored as it arrives. The phone
+// sends the readable bitmap and the **device** encrypts it with the key it made
+// itself (T-2094), because no laptop and no phone can produce a tree this board
+// can read any more. See WalletAssetIngest.h for the one-pass shape and for why
+// the `OK` reply means something weaker for these files than it does for a tile:
+// the CRC is accumulated from the arriving plaintext instead of read back off
+// the card, since what is on the card is ciphertext the sender has never seen.
+//
+// Everything below about offsets, `.part`, the rename and the threading is
+// unchanged by that -- the asset is the same number of bytes sealed as it was
+// in the clear, so the arithmetic never learns the difference.
+//
+// `wallet/manifest.json` is the exception that does change it. It is buffered
+// in RAM, sealed once at the end, and installed by its own code under its own
+// name (`manifest.enc`, WalletManifestInstall.h) -- so for that one path the
+// `.part` file below is never opened and the rename at the end never runs.
+// Why it cannot be streamed like an asset is the whole of T-2096, and it is
+// written down in WalletManifestIngest.h: the read path cannot stream, so a
+// streamed seal would accept a list this same device can never open again.
+//
 // ## Write to .part, rename at the end
 //
 // Bytes land in `<path>.part` and the file is renamed only after the whole-
@@ -50,6 +84,10 @@
 // the next viewport reset. The CRC is computed by reading the finished .part
 // back off the card, not accumulated from the arriving chunks: that checks
 // what the card holds, which is the thing MapTileReader will open.
+//
+// The rename itself replaces an existing file by moving it aside first and
+// deleting it only after the new one is in place, so a failed rename leaves the
+// previous file where it was (MapTransferReplace.h, T-2113).
 //
 // ## Threading
 //
@@ -62,10 +100,15 @@
 //
 // detach() is the one exception -- it runs on the activity task and it *does*
 // write transfer state, because its whole job is to tear a transfer down. So
-// it waits the host task out first: inFrame_ says whether a frame is inside
-// the callback right now, and detach() spins on it before touching anything
-// (see detach() below for the bound and what happens if it is exceeded).
-// Without that wait, a frame that already passed the attached_ gate and is
+// it waits the host task out first through gate_ (MapTransferGate.h): a frame
+// publishes that it is inside before it checks that the receiver is attached,
+// and detach() withdraws the receiver before it checks for a frame inside, so
+// one of the two always sees the other. detach() waits without a bound (T-2112):
+// a timed-out wait used to let it abandon under a frame, and a bound bought
+// nothing because both owners call BlePositionServer::end() next, which waits
+// for the host task without one. The disconnect hook goes through the same
+// gate, so it and detach() never both run abandon().
+// Without that wait, a frame that already passed the gate and is
 // blocked in file_.write() resumes into state abandon() has already reset,
 // and runs a completion pass on a file that is closed and deleted.
 //
@@ -84,14 +127,29 @@ class MapTransferReceiver {
  public:
   // rootDir is MapActivity's kTileRoot. Every path the sender gives is
   // relative to it and may not escape it.
-  explicit MapTransferReceiver(const char* rootDir);
+  //
+  // `renderer` is the live panel, and it is what a wallet asset's geometry is
+  // checked against before the device seals it (handleBegin). A nullptr means
+  // "this screen cannot take wallet assets" -- the push is refused rather than
+  // written in the clear, because a plaintext document on the card is the one
+  // outcome this whole rung exists to prevent.
+  explicit MapTransferReceiver(const char* rootDir, const GfxRenderer* renderer = nullptr);
   ~MapTransferReceiver();
 
   MapTransferReceiver(const MapTransferReceiver&) = delete;
   MapTransferReceiver& operator=(const MapTransferReceiver&) = delete;
 
-  // Registers the BLE hooks. Call after BlePositionServer::begin().
+  // Registers the BLE hooks. Call after **every** BlePositionServer::begin(),
+  // not only the first: end() clears the hooks (BlePositionServer.cpp, "Nothing
+  // can call a hook once the stack is down"), so a radio that is stopped and
+  // started again under one receiver delivers nothing until this runs again.
+  // That is T-2111: the map screen's Observe round trip did exactly that.
+  // Calling it again after detach() is supported -- the gate reopens.
   void attach();
+  // Whether attach() (or attachSealed()) ran since the last detach(). It says
+  // nothing about the BLE side: end() clears the hooks without touching this,
+  // which is why MapActivity re-attaches after its own begin() regardless.
+  bool attached() const { return gate_.attached(); }
 
   // Zeroes the landed/failed counters so a screen can start a second run without
   // leaving and coming back. Refuses while a transfer is in flight -- the numbers
@@ -105,11 +163,35 @@ class MapTransferReceiver {
   // file. Call **before** BlePositionServer::end(): a hook still registered
   // when the activity is deleted is a callback that outlives its owner.
   //
-  // Blocks for up to kDetachWaitMs waiting for a frame already inside the
-  // callback to leave it, because that frame and this call would otherwise
-  // mutate the same state from two tasks. A normal Back press mid-transfer
-  // hits this, so it is the common case and not an error path.
-  void detach();
+  // Blocks until a frame already inside the callback leaves it, because that
+  // frame and this call would otherwise mutate the same state from two tasks.
+  // No bound (T-2112). A normal Back press mid-transfer hits this, so it is the
+  // common case and not an error path.
+  //
+  // `reason` is the ERR line a transfer cut off here gets. The map screen also
+  // detaches when Observe stops the radio mid-screen (T-2111), where "screen
+  // closed" would send the phone looking for a bug that is not there.
+  void detach(const char* reason = "screen closed");
+
+  // --- The sealed path (T-2098) -------------------------------------------
+  //
+  // The wallet screen does not hand this receiver the BLE hooks. It hands them
+  // to WalletSyncLink, which runs the sync channel and calls deliverFrame() with
+  // each transfer frame it opened inside a session, and linkDown() when the
+  // central goes away. Every status line then goes back through `sink`, which
+  // seals it -- a sealed transfer's answers are part of the session and never
+  // go out plain.
+  //
+  // In this mode every frame is sealed by construction, so `sealedSession` in
+  // the wallet gate is true; on the map and tile sync (attach()) it is false,
+  // and a wallet target is refused "not paired" there.
+  struct StatusSink {
+    void* ctx = nullptr;
+    void (*send)(void* ctx, const char* line) = nullptr;
+  };
+  void attachSealed(StatusSink sink);
+  void deliverFrame(const uint8_t* data, size_t len) { onFrame(data, len); }
+  void linkDown() { disconnectTrampoline(this); }
 
   // Counters for the map screen's debug readout. Activity task.
   struct Status {
@@ -164,6 +246,12 @@ class MapTransferReceiver {
     // so this is a theoretical race, and its cost is one stale entry that the
     // next fetch asks for again -- not corruption.
     uint32_t tileSeq = 0;
+    // The last refusal of a wallet LIST file (manifest v3 root, list page or
+    // chunk) and a counter bumped with it, so the wallet screen can say on the
+    // panel that a sync ended with its list unchanged (T-2124, step 5). Without
+    // it the phone said "1 part(s) did not arrive" and the panel said nothing.
+    uint32_t listRefusalSeq = 0;
+    char listRefusal[24] = {0};
   };
   Status status() const;
 
@@ -173,21 +261,29 @@ class MapTransferReceiver {
 
   // Longest relative path accepted in a begin frame, e.g.
   // "base/13/4482/2789.tib". Nul terminator not included.
-  static constexpr size_t kMaxRelPathBytes = 80;
+  static constexpr size_t kMaxRelPathBytes = maptransfer::kMaxRelPathBytes;
 
   // How long a transfer may sit with no frames before the next begin is
   // allowed to reclaim it. Long enough that a slow card or a busy phone is
   // not mistaken for a dead sender.
   static constexpr uint32_t kStaleTransferMs = 30000;
 
-  // How long detach() waits for the host task to leave the frame callback.
-  // Covers a single chunk's SD write with room for a card doing an internal
-  // erase cycle; it does **not** cover the completion pass, which reads the
-  // whole .part back to check the CRC and takes seconds on a 75 KB tile. The
-  // bound is a bound, not a guarantee -- exceeding it is handled rather than
-  // waited out, because a wedged card must not wedge the UI. handleChunk's
-  // active_ re-checks are what make the exceeded case safe.
-  static constexpr uint32_t kDetachWaitMs = 500;
+  // After this long detach() logs that a frame is still inside, then keeps
+  // waiting. Not a bound: a wait that gave up let detach() abandon a transfer
+  // under the frame still writing it (T-2112). A wedged card therefore holds
+  // the screen exit -- as BlePositionServer::end(), called right after, already
+  // did -- and the log line is how that shows.
+  static constexpr uint32_t kDetachLogAfterMs = 500;
+
+  // True if `path` is a safe relative path under the root: no leading slash,
+  // no `..` component, no empty component, printable ASCII only. This is what
+  // stops a sender writing outside /explorink.
+  //
+  // **Public because the rule has two callers, not because this class is a
+  // utility.** CMD:WALLETBENCH builds a card path from a host-supplied relative
+  // path too, and a second copy of this rule is a second place for it to drift
+  // (firmware CLAUDE.md, "Docs" -- content lives in exactly one place).
+  static bool relPathIsSafe(const char* path, size_t len);
 
  private:
   // BLE hook trampolines -- plain functions, so no std::function anywhere on
@@ -203,13 +299,20 @@ class MapTransferReceiver {
   // is nullptr for a clean end (the file was already renamed away), otherwise
   // it is sent as `ERR <reason>` and counted as a failure.
   void abandon(const char* reason);
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // abandon() for a refused wallet asset; a wrong-panel refusal carries this
+  // board's panel in the reason (T-185, wallet::ingestRefusalReason). Its own
+  // function, kept out of line, so the reason's buffer lives in this frame only
+  // on the refusal path: handleChunk runs on the NimBLE host task under the SD
+  // write, where the stack headroom is about 1 KB (T-2116), and a buffer there
+  // would cost every chunk.
+  void abandonIngest(wallet::IngestStatus status);
+#endif
   // Refuses a frame without touching a transfer in flight.
   void refuse(const char* reason);
-
-  // True if `path` is a safe relative path under the root: no leading slash,
-  // no `..` component, no empty component, printable ASCII only. This is what
-  // stops a sender writing outside /explorink.
-  static bool relPathIsSafe(const char* path, size_t len);
+  // Every status line leaves through here: plain on the transfer
+  // characteristic, or through statusSink_ when the frames are sealed.
+  void sendStatus(const char* line);
 
   // Reads the finished .part file back and returns its CRC32, or false if it
   // could not be read.
@@ -221,10 +324,17 @@ class MapTransferReceiver {
   void publish();
 
   const char* rootDir_;
+  const GfxRenderer* renderer_;
 
-  // Host task only, all of it.
+  // Host task only, all of it -- except active_, below.
   HalFile file_;
-  bool active_ = false;
+  // True while a transfer is in flight. Written by the host task and by
+  // detach()'s abandon() on the activity task, and read by both, which is why
+  // it alone of this block is atomic. A plain bool written by two tasks is a
+  // data race even when, as since T-2112, the gate orders the writes. seq_cst
+  // by default; the cost of its fences next to an SD write has not been
+  // measured.
+  std::atomic<bool> active_{false};
   uint32_t declaredTotal_ = 0;
   uint32_t declaredCrc_ = 0;
   uint32_t received_ = 0;
@@ -234,6 +344,12 @@ class MapTransferReceiver {
   // the path length is bounded by the protocol.
   char finalPath_[kMaxRelPathBytes + 48] = {};
   char partPath_[kMaxRelPathBytes + 48] = {};
+  // The same with ".old": where the file being replaced waits while the new one
+  // is renamed into place (MapTransferReplace.h, T-2113). A member and not a
+  // local because it is used on the NimBLE host task, whose stack had about
+  // 2 KB left at completion in a real transfer (docs/map-memory.md); 128 B of
+  // this object costs less than 128 B of that.
+  char asidePath_[kMaxRelPathBytes + 48] = {};
 
   // The one exception to "host task only" above: resetCounters() zeroes
   // these from the activity task (only while !active_). Plain uint32_t, not
@@ -250,6 +366,10 @@ class MapTransferReceiver {
   bool lastTileValid_ = false;
   MapTileCoord lastTile_;
   uint32_t tileSeq_ = 0;
+  // Host task only, published like the rest (see Status::listRefusal).
+  uint32_t listRefusalSeq_ = 0;
+  char listRefusal_[24] = {0};
+  void noteListRefusal(const char* reason);
   // Host task's side of Status::activeTile. Set when a begin frame's path parses
   // as a tile, cleared whenever the transfer ends, either way.
   bool activeTileValid_ = false;
@@ -258,21 +378,57 @@ class MapTransferReceiver {
   // both ways.
   bool verifying_ = false;
 
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // The sealing state machine for the transfer in flight, when that transfer is
+  // a wallet asset. A pointer, allocated in handleBegin and dropped wherever
+  // the transfer ends, because it carries a 512 B scratch and a SHA-256 state
+  // that a tile push has no use for -- and this object lives for as long as the
+  // map screen is open (MapActivity, TileSyncActivity both hold one).
+  std::unique_ptr<wallet::AssetIngest> walletIngest_;
+  // Which session key the asset in flight is being sealed under
+  // (Session::keyGeneration(), a number, no key bytes). Host task only: set in handleBegin, read by
+  // walletCipher() through the sealer's ctx.
+  uint32_t walletKeyGeneration_ = 0;
+  // The same, for the transfer that is the wallet's list of documents. A
+  // separate machine rather than a mode on the one above, because the two are
+  // opposites: an asset is encrypted chunk by chunk and never held, a manifest
+  // is held whole and sealed in one shot -- and the reason for that is the read
+  // path's 8 KB per-file cap (WalletManifestIngest.h). It owns the plaintext buffer,
+  // which is why dropping this pointer is what frees it.
+  std::unique_ptr<wallet::ManifestIngest> manifestIngest_;
+  // Which manifest v3 file the transfer in flight is (root, list page, chunk)
+  // and, for the last two, its id -- parsed off the request path at begin, so
+  // the card name is derived from it and never taken from the request.
+  wallet::ManifestKind manifestKind_ = wallet::ManifestKind::Root;
+  char manifestId_[wallet::kFileIdBufBytes] = {0};
+  // `missing <id>`: the one refusal whose text carries data, so it needs a
+  // buffer that outlives the call that builds it.
+  char missingReason_[8 + wallet::kFileIdBufBytes] = {0};
+  // Takes the manifest's plaintext buffer out of the sealer under g_mux, so
+  // exactly one of the two tasks can ever own it. The host task takes it before
+  // it writes a byte of it -- a raw pointer handed to a blocking write is a
+  // pointer the other task can free underneath -- and the activity task takes
+  // it from abandon() to wipe it. The wipe is up to 8 KB and happens outside
+  // the lock, on memory nobody else can reach by then.
+  std::unique_ptr<uint8_t[]> takeManifestBuffer(size_t& length);
+  // takeManifestBuffer() plus the wipe, for the caller that only wants it gone.
+  void dropManifestBuffer();
+  // Drops both sealers. The only place either is freed, host task only, with
+  // the pointer writes under the same lock the activity task reads them
+  // through.
+  void clearSealers();
+#endif
+
   // The one thing both tasks touch. Written by publish(), read by status().
   Status snapshot_;
 
-  // Checked at the top of every frame so a frame that has not entered the
-  // callback yet when detach() ran cannot open a new file behind it. It says
-  // nothing about a frame already past that check -- inFrame_ below is for
-  // that one.
-  volatile bool attached_ = false;
+  // Whether this receiver accepts work, and whether the host task is inside a
+  // callback right now. The handshake and why its orderings are seq_cst are in
+  // MapTransferGate.h, host-tested in test/map_transfer;
+  // docs/transfer-receiver-threading.md has what it does not close.
+  maptransfer::FrameGate gate_;
 
-  // True for exactly as long as the host task is inside onFrame. Set by an
-  // RAII guard, so every return path clears it, including the ones added
-  // later by somebody who never read this comment.
-  //
-  // The handshake with detach(): release on the clear, acquire on detach()'s
-  // load, so seeing false also means every write the frame made to active_,
-  // received_, declaredTotal_ and file_ is visible to the activity task.
-  std::atomic<bool> inFrame_{false};
+  // Set once by attachSealed(), before the gate opens; read on the host task.
+  bool sealedOnly_ = false;
+  StatusSink statusSink_;
 };

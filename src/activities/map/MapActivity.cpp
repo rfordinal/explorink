@@ -50,6 +50,9 @@
 #include "MapStyleDefaults.h"
 #include "MapStyleTable.h"
 #include "MapViewport.h"
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+#include "activities/wallet/WalletStore.h"
+#endif
 #include "MissingTilesConsoleSource.h"
 #include "MissingTilesStore.h"
 #include "PinGeo.h"
@@ -1938,7 +1941,7 @@ void MapActivity::expireAutoSync() {
   // Rendered directly here rather than by clearing the receiver's stuck
   // `active_`: doing that from the activity task would mean writing
   // MapTransferReceiver's state without the host-task handshake detach()
-  // uses (waiting on inFrame_, MapTransferReceiver.cpp's detach()) --
+  // uses (waiting on gate_, MapTransferReceiver.cpp's detach()) --
   // exactly the two-tasks-mutate-the-same-state shape T3.2 exists to
   // prevent. This only ever reads transfer_.status() (the established
   // pattern every other call site here already uses) and renders on its
@@ -3233,7 +3236,9 @@ void MapActivity::updateDebugOverlay() {
 MapActivity::MapActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* routePath,
                          bool resumedFromSleep, bool adoptRunningGnss, bool forcePhonePosition)
     : Activity("Map", renderer, mappedInput),
-      transfer_(kTileRoot),
+      // The live panel, for the wallet-asset gate on the ingest path
+      // (MapTransferReceiver.h, "A wallet asset is sealed on the way in").
+      transfer_(kTileRoot, &renderer),
       resumedFromSleep_(resumedFromSleep),
       adoptRunningGnss_(adoptRunningGnss),
       forcePhonePosition_(forcePhonePosition) {
@@ -3359,8 +3364,12 @@ void MapActivity::onEnter() {
     }
     LOG_DBG(kLogTag, "BlePositionServer.begin() returned");
     // After begin(), so the characteristics exist before anything can be
-    // written to them.
-    transfer_.attach();
+    // written to them. Only on success, same as the loop's restart below: an
+    // attached receiver with no stack under it reads "attached" while nothing
+    // can reach it, which is the state T-2111 was about. bleStartFailed_ keeps
+    // the loop from retrying, and onExit()'s detach() is a no-op on a closed
+    // gate.
+    if (!bleStartFailed_) transfer_.attach();
   } else {
     // Not a failure -- nobody asked for it. bleStartFailed_ drives the waiting
     // banner's error line, and there is no error to report.
@@ -3520,6 +3529,16 @@ void MapActivity::onEnter() {
   // Constant for the build, so once here rather than per reset. `info` reports
   // it; the tile sync screen quotes the same number in NEED_TILES.
   consoleState_.setTileFormatVersion(MapTileReader::kFormatVersion);
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // `INFO panel=`: the phone builds wallet assets for this panel at import
+  // (T-185). Read off the live renderer, the same geometry every asset is
+  // checked against (wallet::livePanel). No wallet in the build, no line.
+  {
+    static_assert(MapConsoleState::kPanelFieldBytes >= wallet::kPanelFieldBufBytes, "panel field would be cut");
+    char panel[wallet::kPanelFieldBufBytes];
+    if (wallet::formatPanelField(wallet::livePanel(renderer), panel, sizeof(panel))) consoleState_.setPanelField(panel);
+  }
+#endif
   consoleState_.setLinkMtuProvider(
       +[]() -> uint16_t { return freeink::BlePositionServer::getInstance().negotiatedMtu(); });
   consoleState_.setLinkIntervalProvider(
@@ -4239,8 +4258,35 @@ void MapActivity::loop() {
         // and did not carry the guard onEnter() has.
         powerManager.setPowerSaving(false);
         bleStartFailed_ = !ble.begin();
+        // end() below cleared the transfer hooks, so a radio brought back
+        // without this takes position fixes and drops every transfer frame
+        // until the screen is left (T-2111). Only on success: a failed begin()
+        // leaves no stack to deliver frames, and an attached receiver with no
+        // stack is the same lie T-2111 was -- the gate saying "attached" while
+        // nothing can reach it.
+        if (!bleStartFailed_) transfer_.attach();
+      } else if (ble.isRunning() && !transfer_.attached()) {
+        // A radio this screen did not start, under a receiver that is not
+        // attached: onEnter()'s begin() failed (no attach), and then CMD:BLE ON
+        // (main.cpp, devel builds) brought the stack up. Without this every
+        // frame is dropped until the screen is left. The branch above cannot
+        // be the only attach: after CMD:BLE OFF the gate still reads attached
+        // while end() cleared the hooks, so "not attached" alone would miss
+        // that case, and the begin() above is what re-registers them.
+        transfer_.attach();
       }
     } else if (ble.isRunning()) {
+      // The same pair as onExit(), in the same order and for the same reason:
+      // detach() waits out a frame already inside, then end() takes the stack
+      // down. Without the detach, end() clears the hooks behind the receiver's
+      // back and its gate goes on reading "attached" (T-2111). needBle is false
+      // only with no transfer active, so this normally abandons nothing. A
+      // begin frame that lands in this window is abandoned with ERR "radio
+      // off", but that line is only attempted: end() on the next line wipes a
+      // parked status line and can drop an accepted indication, so the phone
+      // may see nothing but the disconnect. onExit()'s "screen closed" has the
+      // same limit.
+      transfer_.detach("radio off");
       ble.end();
     }
     ble.serviceAdvertising(transferActive);
@@ -4253,9 +4299,11 @@ void MapActivity::loop() {
   // (BlePositionServer.h, sendTransferStatus). A separate call, not folded into
   // serviceAdvertising: that one owns advertising, this is the indication slot.
   // Costs one counter compare per tick when nothing is parked.
-  // Same guard, same reason: nothing parks an indication on a link that was
-  // never opened.
-  if (bleInUse_) freeink::BlePositionServer::getInstance().flushTransferStatus();
+  // Not gated on bleInUse_: a devel CMD:BLE ON can bring the stack up under a
+  // GNSS-positioned map and the receiver attaches to it (loop, above). Since a
+  // status line now waits behind a parked one, a screen that never flushes
+  // would strand every reply. The call returns at once with no stack.
+  freeink::BlePositionServer::getInstance().flushTransferStatus();
 
   // Presses taken while the panel was busy, now that it is not (T-2024).
   serviceDeferredInput();

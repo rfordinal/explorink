@@ -29,6 +29,13 @@
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+#include "wallet/WalletActivity.h"
+#include "wallet/WalletCryptoDevice.h"
+#include "wallet/WalletEntryDecide.h"
+#include "wallet/WalletKeyStore.h"
+#include "wallet/WalletUnlockActivity.h"
+#endif
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -248,6 +255,54 @@ void ActivityManager::goToRouteSelect() {
 }
 
 void ActivityManager::goToTileSync() { replaceActivity(std::make_unique<TileSyncActivity>(renderer, mappedInput)); }
+
+void ActivityManager::goToWebServerHotspot() {
+  replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput, NetworkMode::CREATE_HOTSPOT));
+}
+
+void ActivityManager::goToWebServerStation() {
+  replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput, NetworkMode::JOIN_NETWORK));
+}
+
+void ActivityManager::goToWallet(const int itemIndex, const int codeIndex) {
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // The decision is walletEntryDecide() (WalletEntryDecide.h), which carries the
+  // why and is host tested. The short of it: a wrap in NVS means the gate,
+  // whatever the card holds -- the card used to decide, and a provisioned board
+  // with an empty card never showed the gate (T-2109).
+  //
+  // Setup, Refuse and Gate are one screen: WalletUnlockActivity re-reads the same
+  // facts in onEnter() and draws the right one, so this only picks the class.
+  //
+  // This is called twice per unlock and that is the design: the gate host replaces
+  // itself by calling back in here once the session has K, so the decision picks
+  // Browse the second time round (WalletUnlockActivity.h). After that unlock an
+  // empty card draws "No wallet on the card", which is then the truth.
+  // The last fact was "a cleartext tree": a card holds only the sealed form since
+  // manifest v3 (T-2124), so it is now "an old-format wallet", which browses with
+  // no key only to say "send it again from the phone" instead of offering setup
+  // over a card that holds documents.
+  const WalletEntry entry = walletEntryDecide(wallet::KeyStore::isProvisioned(), wallet::Session::instance().hasKey(),
+                                              wallet::treeIsEncrypted(), wallet::cardHoldsOldWallet());
+  LOG_DBG("WALLET", "entry: %s",
+          entry == WalletEntry::Browse  ? "browse"
+          : entry == WalletEntry::Gate  ? "gate"
+          : entry == WalletEntry::Setup ? "setup"
+                                        : "refuse");
+  if (entry != WalletEntry::Browse) {
+    replaceActivity(std::make_unique<WalletUnlockActivity>(renderer, mappedInput, itemIndex, codeIndex));
+    return;
+  }
+  replaceActivity(std::make_unique<WalletActivity>(renderer, mappedInput, itemIndex, codeIndex));
+#else
+  // No wallet in this build -- every release env and env:simulator leave
+  // ENABLE_WALLET unset (platformio.ini [base]). Home has no row for it either, so this is only reachable through a stale
+  // HomeMenuItem::WALLET, exactly like goToPreview() below.
+  (void)itemIndex;
+  (void)codeIndex;
+  goHome();
+#endif
+}
 
 void ActivityManager::goToPreview() {
 #if defined(ENABLE_PREVIEW_BENCH) && ENABLE_PREVIEW_BENCH
