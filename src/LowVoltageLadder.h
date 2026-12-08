@@ -101,6 +101,47 @@ constexpr bool bootRefused(uint16_t mv, bool externalPower) {
   return !externalPower && plausible(mv) && mv < kBootClearMv;
 }
 
+// What the cut does once the ladder or the boot guard has called it.
+//
+// Deep sleep is not off. The ESP32 sleeps, but everything else the board
+// carries keeps drawing from the cell, and on a T5 S3 Pro that floor kept
+// discharging board A until the hardware ended it, after which only USB brought
+// the board back (parent docs/BUGS.md, BUG-040). The BQ25896's ship mode opens
+// the battery FET instead: SYS goes to zero, and the cell feeds nothing but the
+// charger's and the gauge's own quiescent current. The rider gets the board
+// back with the power button, which on this board is wired to the charger's
+// QON pin, or by plugging in (SLUSC76C 9.2.10.2).
+enum class CutAction : uint8_t {
+  DeepSleep = 0,
+  ShipMode = 1,
+};
+
+// BQ25896 status bits the decision reads (SLUSC76C Table 20, REG0B; Table 23,
+// REG11). Named here so the host test and main.cpp agree on one definition.
+constexpr uint8_t kReg0bVbusStatShift = 5;  // VBUS_STAT[2:0], 000 = no input
+constexpr uint8_t kReg0bPgStat = 0x04;      // PG_STAT, 1 = power good
+constexpr uint8_t kReg11VbusGd = 0x80;      // VBUS_GD, 1 = VBUS attached
+
+// Whether the cut may open the battery FET.
+//
+// **Only with no input of any kind, and only on the charger's own word.**
+// BATFET_DIS is honoured with VBUS present (parent docs/t5s3-power-path.md,
+// measured 2026-09-12): the board would keep running off USB with the cell
+// disconnected, and the cell would not charge while the bit stays set. So an
+// input means deep sleep, and the decision does not use gpio.isUsbConnected():
+// on this board that reads "charging", which is false for a terminated charge
+// and for a cold cell under JEITA suspend, both with USB plugged in. Three
+// independent bits must all say "no input"; any one of them saying otherwise,
+// or a failed read, falls back to deep sleep, which is today's behaviour and
+// never strands a board.
+constexpr CutAction cutAction(bool hasCharger, bool readsOk, uint8_t reg0b, uint8_t reg11) {
+  if (!hasCharger || !readsOk) return CutAction::DeepSleep;
+  const bool vbusStat = ((reg0b >> kReg0bVbusStatShift) & 0x07) != 0;
+  const bool powerGood = (reg0b & kReg0bPgStat) != 0;
+  const bool vbusGood = (reg11 & kReg11VbusGd) != 0;
+  return (vbusStat || powerGood || vbusGood) ? CutAction::DeepSleep : CutAction::ShipMode;
+}
+
 class Ladder {
  public:
   // Feed one sample. Returns the rung the ladder stands on after it.
