@@ -1638,6 +1638,21 @@ floor is unpriced" below), and on board A that drain ran on until the charger's
 own depletion cut, after which only USB brought the board back (parent
 `docs/BUGS.md`, BUG-040).
 
+**Walked on `t5s3pro-b` 2026-12-08** (firmware `6244d755`, `CMD:LOWVOLT SIM
+3150`): with the cable in, the cut and the refused boot both deep-slept with
+`cut: deep sleep, not ship mode (reads_ok=1 reg0b=0x5E reg11=0x99)` -- adapter,
+charge terminated, `PG_STAT` 1, `VBUS_GD` 1, while the ladder read `ext=0`, so
+the charger's own bits caught the terminated charge `isUsbConnected()` misses --
+and `batfet_dis=0` after. With the cable pulled before the sixth sample, "Battery
+empty" stayed on the panel; a USB plug brought the board to Home with `Cold boot
+from the charger ...`, and in a separate run a 2 s PWR hold brought it to Home
+with `reset=1 sim=0 batfet_dis=0` read afterwards: a power-on reset, so the rail
+had gone to zero, and the bit cleared itself on exit. The gauge kept its
+capacity through it (`Design capacity load settled in 3 ms: dc=1500 fcc=1500`):
+it sits on the cell side of the FET. **One unexplained run:** a 2 s PWR hold
+once came back to "Battery empty" instead of Home, and the USB plug after it
+reached Home. No log exists for that boot (no cable); it did not repeat.
+
 **On the T5 S3 Pro the cut opens the battery FET**, `lowVoltShipModeCut()` in
 `src/main.cpp`: the BQ25896's `REG09` bit 5 `BATFET_DIS`, ship mode. SYS falls
 to zero and the cell feeds only the charger's and the gauge's quiescent draw.
@@ -1650,6 +1665,20 @@ both a power-on reset:
   0.9-1.3 s, exits ship mode (SLUSC76C 9.2.10.2, p.12). Nothing on the ESP32
   side can wake it: it has no supply.
 - **Plugging in.** "Plug in adapter" is the first exit event on the same list.
+
+**Both wakes are cold boots, and a cold boot is not verified as a power-button
+hold on this board** (`setup()`, the `WakeupReason::PowerButton` case). With no
+USB-detect line, `HalGPIO::getWakeupReason()` calls any `POWERON` reset a
+power-button wake, and the hold check then waits for the firmware's power
+button, BOOT (GPIO0). The rider is pressing S4, which no MCU pin can see, or
+plugging in, so the first build sent every ship-mode wake straight back to deep
+sleep with no repaint: on `t5s3pro-b` a 3 s S4 hold and a USB plug both left
+"Battery empty" on the panel, and the plug's log ended at `Verifying power button
+press duration`. Holding BOOT through it is no answer either: GPIO0 low at a
+power-on reset is the ROM's download mode. On this board a `POWERON` reset only
+ever comes from the charger switching the rail on, so it boots without the
+check. A USB plug into a board in ship mode therefore boots it to Home, not
+only to charging.
 
 **Ship mode only when the charger itself reports no input**,
 `lowvolt::cutAction()` in `src/LowVoltageLadder.h`, host-tested. Three bits
