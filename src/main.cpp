@@ -3627,7 +3627,7 @@ static void lowVoltTick() {
 
   if (gLowVoltPopupClearAt != 0 && static_cast<int32_t>(now - gLowVoltPopupClearAt) >= 0) {
     gLowVoltPopupClearAt = 0;
-    activityManager.requestUpdate();
+    activityManager.repaintAfterOverlay();
   }
 
   if (nextDueMs != 0 && static_cast<int32_t>(now - nextDueMs) < 0) return;
@@ -5524,7 +5524,12 @@ void loop() {
 #endif
           );
         } else if (upper == "ON") {
-          if (loraStart()) {
+          if (gLowVoltShed) {
+            // Said as itself: loraStart() refuses without touching the chip, so
+            // the generic "begin failed" below would send a bench hunting for a
+            // hardware fault that is not there (seen 2026-12-08, T-2142 pass).
+            logSerial.printf("LORA_ERR:shed by the low-voltage ladder until external power\n");
+          } else if (loraStart()) {
             // The version string says a radio is there; it cannot say which
             // model (RadioLib expects "SX1261" from an SX1262 too). The
             // oscillator verdict is the useful half: begin() succeeds even when

@@ -180,6 +180,7 @@ class ActivityManager {
   bool isReaderActivity() const;
   bool isMapActivity() const;
   bool handleForcedRefresh();
+  void repaintAfterOverlay();
   bool skipLoopDelay() const;
   ScreenshotInfo getScreenshotInfo() const;
 

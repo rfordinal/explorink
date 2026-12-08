@@ -413,6 +413,13 @@ bool ActivityManager::isMapActivity() const {
 }
 
 bool ActivityManager::handleForcedRefresh() { return currentActivity && currentActivity->handleForcedRefresh(); }
+void ActivityManager::repaintAfterOverlay() {
+  if (currentActivity) {
+    currentActivity->repaintAfterOverlay();
+  } else {
+    requestUpdate();
+  }
+}
 
 bool ActivityManager::skipLoopDelay() const { return currentActivity && currentActivity->skipLoopDelay(); }
 
