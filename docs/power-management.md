@@ -1513,7 +1513,14 @@ Three consequences:
 
 ## The low-voltage floor (T-2142)
 
-**Read off the code and host-tested 2026-12-08. Not yet run on hardware.**
+**Measured on three boards 2026-12-08, one per environment that compiles it**
+(`t5s3pro-b`, `x4pro`, `x3`), with `CMD:LOWVOLT SIM` standing in for a draining
+cell. On each: Warn after six samples with the popup painted over 5 s later,
+Shed (LoRa `ready=1` to `ready=0` and `CMD:LORA ON` refused, T5 S3 Pro only),
+Cut to "Battery empty" on the panel, the next power press refused in the boot
+log (`boot: cell 3150 mV ... boot refused`), the press after that booting to
+Home. **Not measured:** a real cell crossing any threshold, and the `lv_rung`
+column read back off a card.
 
 Until this, no code reacted to a draining cell. Voltage was read to display
 and to log, never to act, and a T5 S3 Pro ran its cell to 2577, 2656 and
@@ -1605,6 +1612,23 @@ line (X4 Pro, T5 S3 Pro). An input present while the charger declines to charge
 -- a cold cell under JEITA does exactly that -- reads as no input, so the ladder
 may cut a device USB is running. A nuisance on a flat cell; the opposite mistake
 runs a cell into the floor.
+
+The same fallback means **a charger that has terminated reads as no input**, so
+a rung reached on a full cell (only possible with `CMD:LOWVOLT SIM`) is not
+released by the cable that is plugged in: `t5s3pro-b` stayed at `rung=2` with
+`ext=0` at 4113 mV after `SIM 0`, 2026-12-08. On a real draining cell this
+cannot happen, because a charger in front of a cell below 3.45 V is charging.
+On a bench, reset the board after a SIM walk.
+
+### A foreign popup needs a full repaint on the map
+
+The first board pass left "Battery low" on the T5 S3 Pro's map for good:
+`requestUpdate()` repainted the header around it and nothing else, because the
+map's render only redraws what changed. The console's `redraw` verb, which is
+`renderCurrent()`, cleared it. So `Activity::repaintAfterOverlay()` exists:
+`requestUpdate()` by default, a full `renderCurrent()` on the map. Confirmed on
+`t5s3pro-b` and `x4pro` after the fix. Anything else that draws over the
+framebuffer from outside an activity should call it too.
 
 ### Seeing it
 
