@@ -1519,8 +1519,16 @@ cell. On each: Warn after six samples with the popup painted over 5 s later,
 Shed (LoRa `ready=1` to `ready=0` and `CMD:LORA ON` refused, T5 S3 Pro only),
 Cut to "Battery empty" on the panel, the next power press refused in the boot
 log (`boot: cell 3150 mV ... boot refused`), the press after that booting to
-Home. **Not measured:** a real cell crossing any threshold, and the `lv_rung`
-column read back off a card.
+Home. **Not measured:** a real cell crossing any threshold.
+
+**Second pass the same day, after the review fixes** (firmware `aa77845c`, same
+three boards): an open map menu survives the popup (`t5s3pro-b`, `x4pro`);
+external power after a shed brings the group radio back (`t5s3pro-b`, charging
+restarted with `CMD:CHARGE OFF` / `ON`: `rung=0`, `LORA ready=1 listening=1`);
+`power.csv` off the card holds a `lv_rung=3` row at the cut (241 s) and another
+for the refused boot (4 s); leaving File Transfer silent-restarts with no
+`LOWV boot` line, so the guard was skipped. **Not walked:** the route overview
+case of the map repaint.
 
 Until this, no code reacted to a draining cell. Voltage was read to display
 and to log, never to act, and a T5 S3 Pro ran its cell to 2577, 2656 and
@@ -1630,7 +1638,9 @@ a rung reached on a full cell (only possible with `CMD:LOWVOLT SIM`) is not
 released by the cable that is plugged in: `t5s3pro-b` stayed at `rung=2` with
 `ext=0` at 4113 mV after `SIM 0`, 2026-12-08. On a real draining cell this
 cannot happen, because a charger in front of a cell below 3.45 V is charging.
-On a bench, reset the board after a SIM walk.
+On a bench, `CMD:CHARGE OFF` then `ON` restarts charging on a T5 S3 Pro and
+releases the rung within one sample (measured on `t5s3pro-b`); elsewhere, reset
+the board after a SIM walk.
 
 ### A foreign popup needs a full repaint on the map
 
@@ -1646,8 +1656,8 @@ The map's version is not `renderCurrent()` alone, which the review found the
 same day: that request clears `overviewShown_`, so a route overview came back
 as the street map, and it painted over an open map menu that then stayed live
 and invisible. It repaints the overview when the overview is up, and paints an
-open menu back after the frame (`paintPopup()`). Read off the code; the
-overview and menu cases have not been walked on a board.
+open menu back after the frame (`paintPopup()`). The menu case is walked on
+`t5s3pro-b` and `x4pro`; the overview case is read off the code only.
 
 ### Seeing it
 
@@ -1655,7 +1665,9 @@ overview and menu cases have not been walked on a board.
   cut or boot refused). The cut and the refusal each force one row right before
   sleeping (`PowerLog::tick(true)`); the normal one-a-minute row would never come.
   So a card read after a dead ride says whether the floor fired or the hardware
-  ended the ride. Not yet read back off a card.
+  ended the ride. Read back off `t5s3pro-b`'s card, 2026-12-08. The row carries
+  the real `batt_mv` even during a `SIM` walk: the log reads the cell, not the
+  ladder's input.
 - Log tag `LOWV`: the boot reading, every rung change, a deferred cut.
 - `CMD:LOWVOLT` (devel envs only, `ENABLE_LOWVOLT_CMD`) reports the ladder;
   `CMD:LOWVOLT SIM <mv>` feeds it a fake cell with external power forced absent,
