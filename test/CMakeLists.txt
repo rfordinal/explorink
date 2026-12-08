@@ -121,6 +121,8 @@ add_subdirectory(lora_log)
 add_subdirectory(lora_beacon)
 add_subdirectory(missing_tile_priority)
 add_subdirectory(missing_tile_retry)
+# The low-voltage floor's decisions (T-2142): rungs, sustain window, boot guard.
+add_subdirectory(low_voltage_ladder)
 add_subdirectory(map_tile_path)
 # The BLE transfer receiver's decisions -- the frame parse, the begin ladder and
 # the chunk state machine. Its own target rather than a file in test/wallet,

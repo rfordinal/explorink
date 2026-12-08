@@ -115,6 +115,7 @@ static inline void sampleInput() {
 #include "GnssFakeSky.h"
 #include "GnssLog.h"
 #include "KOReaderCredentialStore.h"
+#include "LowVoltageLadder.h"
 #include "MappedInputManager.h"
 #include "MissingTilesStore.h"
 #include "OpdsServerStore.h"
@@ -897,6 +898,13 @@ static uint32_t deviceWallClockUtc() {
   return base + (millis() - baseMs) / 1000;
 }
 
+// Set by the low-voltage ladder's Shed rung (T-2142, lowVoltTick() below) and
+// cleared only by external power. Declared up here because loraStart() reads it:
+// loraStart() is the one door every LoRa user comes through -- the console, the
+// mesh, the group screen -- so gating it there means nothing can bring the radio
+// back up behind the shed.
+static bool gLowVoltShed = false;
+
 #ifdef ENABLE_LORA_CMD
 // Bring-up instrument for the SX1262 on the T5 S3 Pro, and the only thing that
 // drives it. There is no UI, no mesh and no protocol yet: this exists to answer
@@ -1207,6 +1215,10 @@ static void meshStop();
 static bool loraStart() {
   LoraLock lock;
   if (lora.ready()) return true;
+  if (gLowVoltShed) {
+    LOG_INF("LORA", "not starting: shed by the low-voltage ladder until external power");
+    return false;
+  }
   if (!t5s3RailHold(kRailUserLora, true)) return false;
 
   // The datasheet's power-on timing is tens of microseconds, but the rail here
@@ -3434,8 +3446,16 @@ static bool loadSleepFrameBuffer() {
   return true;
 }
 
-// Enter deep sleep mode
-void enterDeepSleep(bool fromTimeout = false) {
+// Enter deep sleep mode.
+//
+// `message`, when given, replaces the sleep screen with a full-screen line of
+// text and turns quick resume off for this one sleep. It exists for the
+// low-voltage floor (T-2142): a device that went dark because its cell was
+// empty must say so, or the next power press that does nothing reads as a dead
+// board -- which is exactly the field report BUG-040 came from. Quick resume is
+// off because its frame would be the message, restored over a boot the rider
+// expected to land somewhere useful.
+void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr) {
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
   // The wallet key goes first, before anything here can fail or take a lock. Deep
   // sleep is a chip reset on wake, so RAM does not survive it -- but "the RAM is
@@ -3453,9 +3473,10 @@ void enterDeepSleep(bool fromTimeout = false) {
       activityManager.isMapActivity() ? CrossPointState::SLEEP_ACTIVITY_MAP : CrossPointState::SLEEP_ACTIVITY_OTHER;
 
   const bool isQuickResumeSleep =
-      SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
-      (fromTimeout &&
-       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT);
+      message == nullptr &&
+      (SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
+       (fromTimeout &&
+        SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT));
   APP_STATE.showBootScreen = !isQuickResumeSleep;
 
   APP_STATE.saveToFile();
@@ -3463,7 +3484,15 @@ void enterDeepSleep(bool fromTimeout = false) {
   // Commit to sleeping before goToSleep() runs the outgoing activity's onExit():
   // a WiFi activity would otherwise silentRestart() here and reboot instead.
   deepSleepInProgress = true;
-  activityManager.goToSleep(fromTimeout);
+  if (message != nullptr) {
+    // HALF, not the message activity's default FAST: this frame is what the
+    // panel holds for the whole sleep, and a fast waveform over the map leaves
+    // the map ghosting through it.
+    activityManager.goToFullScreenMessage(message, EpdFontFamily::BOLD, HalDisplay::HALF_REFRESH);
+    activityManager.loop();  // render now -- same reason goToSleep() does
+  } else {
+    activityManager.goToSleep(fromTimeout);
+  }
 
   if (isQuickResumeSleep) {
     saveSleepFrameBuffer();
@@ -3516,6 +3545,152 @@ void enterDeepSleep(bool fromTimeout = false) {
 
   powerManager.startDeepSleep(gpio);
 }
+
+// ---- The low-voltage floor (T-2142) ----------------------------------------
+//
+// The decisions are in LowVoltageLadder.h, host-tested; this is the I/O around
+// them. Parent docs/BUGS.md BUG-040 has why it exists: three discharges on one
+// board ran to 2.5 to 2.6 V with nothing in this firmware reacting.
+//
+// What each rung does, and why that much and no more:
+//  - Warn: one popup. The rider may be minutes from a charger, and the battery
+//    icon reading 0 % already says the same thing to anyone who looks at it.
+//  - Shed: LoRa off and held off. It is the only radio here that serves
+//    nobody's position: BLE is the position source on a phone-fed board, the
+//    receiver on a T5 S3 Pro, and dropping either would turn the device into a
+//    paper map with no dot -- the one thing it exists to show. Wi-Fi is not
+//    touched: it only runs inside a screen the rider opened on purpose, and the
+//    cut tears it down anyway.
+//  - Cut: deep sleep with a message, before the hardware ends the discharge for
+//    us. Deep sleep is the cut on every board today, and on the X4 it is a real
+//    battery disconnect already (HalPowerManager::startDeepSleep, the GPIO13
+//    latch). The T5 S3 Pro's BATFET_DIS and the X3's MOSFET are the stronger
+//    cuts and are not used yet -- see firmware docs/power-management.md, "The
+//    low-voltage floor".
+static lowvolt::Ladder gLowVoltLadder;
+static uint16_t gLowVoltLastMv = 0;
+static bool gLowVoltLastExt = false;
+// When the warning popup is due to be painted over. 0 = none showing.
+static uint32_t gLowVoltPopupClearAt = 0;
+
+#ifdef ENABLE_LOWVOLT_CMD
+// CMD:LOWVOLT SIM <mv>: a cell voltage the ladder reads instead of the real one,
+// with external power forced absent, because the host that sends the command is
+// on USB and the ladder ignores every sample taken with an input present.
+//
+// RTC_DATA_ATTR so it survives the cut's deep sleep and the boot guard can be
+// tested too -- and consumed by the first boot that reads it, so a simulated
+// empty cell can refuse exactly one boot and never lock a board out. A board
+// that cannot be woken is a board that has to be opened, and no board here is
+// ever opened (parent docs/hardware-policy.md).
+RTC_DATA_ATTR static uint16_t gLowVoltSimMv = 0;
+#endif
+
+static void lowVoltReadCell(uint16_t& mv, bool& externalPower, bool consumeSim) {
+#ifdef ENABLE_LOWVOLT_CMD
+  if (gLowVoltSimMv != 0) {
+    mv = gLowVoltSimMv;
+    externalPower = false;
+    if (consumeSim) gLowVoltSimMv = 0;
+    return;
+  }
+#else
+  (void)consumeSim;
+#endif
+  mv = powerManager.getBatteryMillivolts();
+  // isUsbConnected() falls back to "charging" on boards with no USB-detect
+  // line (X4 Pro, T5 S3 Pro). That misses one case: an input present while the
+  // charger declines to charge, which a cold cell under JEITA does. Then the
+  // ladder may cut a device that USB is actually running. Accepted: that is a
+  // nuisance on a flat cell, and the opposite mistake -- trusting an input that
+  // is not there -- is the one that runs a cell into the floor.
+  externalPower = gpio.isUsbConnected();
+}
+
+// The boot guard. Called once from setup(), after the display is up so the
+// refusal can be seen. On a refusal it does not return: the device goes back
+// to sleep showing why.
+static void lowVoltBootGuard() {
+  uint16_t mv = 0;
+  bool ext = false;
+  lowVoltReadCell(mv, ext, /*consumeSim=*/true);
+  LOG_INF("LOWV", "boot: cell %u mV, external power %d, clear above %u mV", static_cast<unsigned>(mv),
+          static_cast<int>(ext), static_cast<unsigned>(lowvolt::kBootClearMv));
+  if (!lowvolt::bootRefused(mv, ext)) return;
+  LOG_INF("LOWV", "boot refused: cell below the clear threshold, back to sleep");
+  enterDeepSleep(false, tr(STR_BATTERY_EMPTY));
+}
+
+static void lowVoltTick() {
+  static uint32_t nextDueMs = 0;
+  const uint32_t now = millis();
+
+  if (gLowVoltPopupClearAt != 0 && static_cast<int32_t>(now - gLowVoltPopupClearAt) >= 0) {
+    gLowVoltPopupClearAt = 0;
+    activityManager.requestUpdate();
+  }
+
+  if (nextDueMs != 0 && static_cast<int32_t>(now - nextDueMs) < 0) return;
+  nextDueMs = now + lowvolt::kSampleMs;
+
+  uint16_t mv = 0;
+  bool ext = false;
+  lowVoltReadCell(mv, ext, /*consumeSim=*/false);
+  gLowVoltLastMv = mv;
+  gLowVoltLastExt = ext;
+
+  const lowvolt::Rung before = gLowVoltLadder.rung();
+  const lowvolt::Rung after = gLowVoltLadder.feed(mv, ext);
+  if (after == before) {
+    // A cut that a gauge write deferred (below) is retried on every sample.
+    if (after != lowvolt::Rung::Cut) return;
+  } else {
+    LOG_INF("LOWV", "rung %u -> %u at %u mV (external power %d)", static_cast<unsigned>(before),
+            static_cast<unsigned>(after), static_cast<unsigned>(mv), static_cast<int>(ext));
+  }
+
+  if (after == lowvolt::Rung::Ok) {
+    // Only external power releases a rung (LowVoltageLadder.h). The radio is
+    // not restarted here: whoever wanted it starts it again, now that
+    // loraStart() lets them.
+    gLowVoltShed = false;
+    return;
+  }
+
+  if (after >= lowvolt::Rung::Shed && !gLowVoltShed) {
+    gLowVoltShed = true;
+#ifdef ENABLE_LORA_CMD
+    loraStop();
+#endif
+  }
+
+  if (after == lowvolt::Rung::Cut) {
+#ifndef SIMULATOR
+    // A gauge data-memory write in flight outranks the cut, as it outranks the
+    // sleep timer: a sequence cut off half-way leaves the gauge unsealed or
+    // half-configured (gaugeload::busy()). It finishes in seconds; the next
+    // sample retries.
+    if (gaugeload::busy()) {
+      LOG_INF("LOWV", "cut deferred: gauge write in flight");
+      return;
+    }
+#endif
+    enterDeepSleep(false, tr(STR_BATTERY_EMPTY));
+    return;  // not reached
+  }
+
+  // Warn or Shed, reached on this sample. Painted over after a few seconds:
+  // a popup left on the map would hide the map until the next redraw, which on
+  // a stopped rider may be never.
+  {
+    RenderLock lock;
+    GUI.drawPopup(renderer, tr(STR_BATTERY_LOW));
+  }
+  gLowVoltPopupClearAt = millis() + 5000;
+  if (gLowVoltPopupClearAt == 0) gLowVoltPopupClearAt = 1;
+}
+
+uint8_t lowvolt::currentRungForLog() { return static_cast<uint8_t>(gLowVoltLadder.rung()); }
 
 void setupDisplayAndFonts(bool seamless = false) {
   display.begin(seamless);
@@ -3832,6 +4007,14 @@ void setup() {
     case BootResume::Splash:
       activityManager.goToBoot();
       break;
+  }
+
+  // After the display is up, so a refusal can be read, and before any activity
+  // is entered, so nothing has started that the refusal would interrupt.
+  // Recovery mode is exempt: it exists for a device that cannot otherwise be
+  // reflashed, and it runs on whatever power the rider can give it.
+  if (!recoveryFirmwareMode) {
+    lowVoltBootGuard();
   }
 
   if (recoveryFirmwareMode) {
@@ -6097,6 +6280,52 @@ void loop() {
           }
         }
 #endif
+#ifdef ENABLE_LOWVOLT_CMD
+      } else if (cmd == "LOWVOLT" || cmd.startsWith("LOWVOLT ")) {
+        // The low-voltage ladder from the bench (T-2142).
+        //
+        //   CMD:LOWVOLT           ->  LOWVOLT:rung=0 mv=3912 ext=1 sim=0 below=0,0,0 shed=0
+        //                                     warn=3450 shed_mv=3350 cut=3200 boot=3300
+        //   CMD:LOWVOLT SIM 3150  ->  LOWVOLT_OK:sim=3150
+        //   CMD:LOWVOLT SIM 0     ->  LOWVOLT_OK:sim=0
+        //
+        // `mv` and `ext` are the last *sample*, up to lowvolt::kSampleMs old,
+        // not a fresh read: they are what the ladder decided on, which is the
+        // question when a rung did or did not fire.
+        //
+        // **Why SIM exists.** The only other way to walk this sequence is to run
+        // a cell into the floor, and running board A into it is what BUG-040
+        // was. SIM also forces external power absent, because this command
+        // arrives over USB and the ladder ignores every sample taken on an
+        // input. It is consumed by the next boot guard, so a simulated cut
+        // refuses exactly one boot and the press after that boots normally.
+        //
+        // Devel-only (platformio.ini, ENABLE_LOWVOLT_CMD). The read half leaks a
+        // battery voltage; SIM lets whoever holds the cable sleep the device.
+        if (cmd.startsWith("LOWVOLT SIM ")) {
+          const long v = cmd.substring(12).toInt();
+          if (v != 0 && (v < lowvolt::kPlausibleMinMv || v > lowvolt::kPlausibleMaxMv)) {
+            logSerial.printf("LOWVOLT_ERR:sim out of range %u..%u, or 0 to clear\n",
+                             static_cast<unsigned>(lowvolt::kPlausibleMinMv),
+                             static_cast<unsigned>(lowvolt::kPlausibleMaxMv));
+          } else {
+            gLowVoltSimMv = static_cast<uint16_t>(v);
+            logSerial.printf("LOWVOLT_OK:sim=%u\n", static_cast<unsigned>(gLowVoltSimMv));
+          }
+        } else if (cmd == "LOWVOLT") {
+          logSerial.printf(
+              "LOWVOLT:rung=%u mv=%u ext=%d sim=%u below=%u,%u,%u shed=%d warn=%u shed_mv=%u cut=%u boot=%u\n",
+              static_cast<unsigned>(gLowVoltLadder.rung()), static_cast<unsigned>(gLowVoltLastMv),
+              static_cast<int>(gLowVoltLastExt), static_cast<unsigned>(gLowVoltSimMv),
+              static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Warn)),
+              static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Shed)),
+              static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Cut)), static_cast<int>(gLowVoltShed),
+              static_cast<unsigned>(lowvolt::kWarnMv), static_cast<unsigned>(lowvolt::kShedMv),
+              static_cast<unsigned>(lowvolt::kCutMv), static_cast<unsigned>(lowvolt::kBootClearMv));
+        } else {
+          logSerial.printf("LOWVOLT_ERR:usage CMD:LOWVOLT | CMD:LOWVOLT SIM <mv>\n");
+        }
+#endif
 #ifdef ENABLE_BATT_CMD
       } else if (cmd == "BATT" || cmd.startsWith("BATT ")) {
         // The gauge's own numbers, on demand, for a power run whose other half
@@ -7083,6 +7312,9 @@ void loop() {
   // compiles everywhere else and breaks only there (docs/build-environments.md).
   gnssRailLingerTick();
 #endif
+  // One cell sample every lowvolt::kSampleMs, a no-op in between. Before the
+  // power row so the row carries the rung this sample put the device on.
+  lowVoltTick();
   PowerLog::tick();
   if (loopDuration > maxLoopDuration) {
     maxLoopDuration = loopDuration;

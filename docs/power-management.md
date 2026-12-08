@@ -1511,6 +1511,117 @@ Three consequences:
   watching for `32.768kHz XTAL not detected`) is the right way, and X4 Pro is now the
   only board worth running it on.
 
+## The low-voltage floor (T-2142)
+
+**Read off the code and host-tested 2026-12-08. Not yet run on hardware.**
+
+Until this, no code reacted to a draining cell. Voltage was read to display
+and to log, never to act, and a T5 S3 Pro ran its cell to 2577, 2656 and
+2505 mV across two firmware versions with hardware ending each discharge
+(parent `docs/BUGS.md`, BUG-040). The ESP32 brownout detector is not that floor:
+it watches the chip's rail after the 3V3 regulator, not the cell, and it resets
+with no hysteresis.
+
+The decisions are in `src/LowVoltageLadder.h`, platform-free, covered by
+`test/low_voltage_ladder`. The I/O is `lowVoltTick()` and `lowVoltBootGuard()` in
+`src/main.cpp`.
+
+### The rungs
+
+| rung | trips below | what it does |
+|---|---|---|
+| Warn | 3450 mV | one popup, "Battery low", painted over after 5 s |
+| Shed | 3350 mV | `loraStop()`, and `loraStart()` refuses until external power |
+| Cut | 3200 mV | deep sleep with "Battery empty. Charge to use." on the panel |
+| boot guard | 3300 mV at boot | the same message, back to sleep, nothing started |
+
+All four are loaded terminal voltage on a running device.
+
+- **3450** is where the SDK's Li-ion table already puts 0 %
+  (`freeink-sdk/libs/hardware/BatteryMonitor/src/BatteryMonitor.cpp`, the 3450 mV
+  anchor), so the warning and the empty icon agree.
+- **3200** is 50 mV above the BQ27220's own `SYSDWN` set point (3150 mV, SLUUBD4A
+  data memory 0x9240-0x9243) and 100 mV above Meshtastic's 3100 mV
+  (`src/Power.cpp`).
+- **3300** clears the boot 100 mV above the cut, the BQ27220's own `SYSDWN`
+  hysteresis. A cell that tripped the cut under load and rebounded a little at
+  rest must not boot into the same load and trip again a minute later.
+- **Every rung is 600 mV or more above the 2.5 to 2.6 V** where board A's
+  discharges ended. What ends them (a cell protection IC, or the charger's
+  depletion threshold) is still `[open]` in BUG-040, and T-2142 was marked
+  blocked on it. It does not block these numbers: no candidate for that floor
+  sits anywhere near 3.2 V.
+
+**Price of a cut this high:** a cold cell sags several hundred mV under load
+(board A, boot 330, sub-zero: 4180 to 3525 mV in one minute), so the cut can
+leave capacity unused in winter. That is the safe failure.
+
+### Why a rung needs a minute, and why it never releases on voltage
+
+A rung trips on **6 consecutive samples 10 s apart** below its threshold. One
+sample above restarts the count. Board A's own log has a 648 mV step between two
+one-minute rows, and a panel refresh sags the cell for its whole waveform; a dip
+must not add up to a rung. Same shape as Meshtastic's ten readings 20 s apart
+and the gauge's `SYSDWN` 2 s hold.
+
+A rung **only climbs while on battery**. Shedding load raises the terminal
+voltage, and so does a cell warming in a pocket; neither puts charge back.
+Releasing on that would warn, shed, re-enable and warn again. Only external
+power releases the ladder, and with an input present it does not count samples
+at all: the T5 S3 Pro's gauge then reads the BQ25896's regulated node near 4.2 V,
+not the cell (parent `docs/TODO.md`, T-583).
+
+A failed read (0, or outside 2000..5000 mV) neither counts nor resets. Resetting
+would let a flaky bus hold the cut off forever; counting would let it trip one.
+
+### What is shed, and what is deliberately not
+
+Only LoRa. BLE is the position source on a phone-fed board and the GNSS receiver
+is on a T5 S3 Pro: dropping either turns the device into a map with no dot, the
+one thing it exists to show. Wi-Fi only runs inside a screen the rider opened on
+purpose, and the cut tears it down. The frontlight is the next candidate (tens
+of mA, "The frontlight is tens of milliamps, not 8" above) and is not shed: at
+night it is what makes the map readable at all. A shed radio is not restarted
+when external power releases the ladder; its owner starts it again.
+
+### The cut is deep sleep, on every board, for now
+
+`enterDeepSleep(false, message)` -- the normal sleep path, with the sleep screen
+replaced by the message and quick resume off for that one sleep. On the X4 that
+is already a real battery disconnect (the GPIO13 latch in
+`HalPowerManager::startDeepSleep()`). On the X3, X4 Pro and T5 S3 Pro it is not:
+the board keeps drawing its unmeasured floor ("The board's own floor is
+unpriced" below) and a device left asleep for long enough still reaches the
+hardware floor. The stronger cuts exist and are not used yet: `BATFET_DIS` on
+the T5 S3 Pro's BQ25896 (ship mode; wake needs `QON` or an adapter, and whether
+`QON` is wired to anything a rider can press is unread), the SGM41562's ship
+mode the SDK already exposes as `BatteryMonitor::enterShipMode()` (Picco only
+today). That is the next step of T-2142, not this one.
+
+### External power is detected imperfectly, and the gap is accepted
+
+`gpio.isUsbConnected()` falls back to "charging" on boards with no USB-detect
+line (X4 Pro, T5 S3 Pro). An input present while the charger declines to charge
+-- a cold cell under JEITA does exactly that -- reads as no input, so the ladder
+may cut a device USB is running. A nuisance on a flat cell; the opposite mistake
+runs a cell into the floor.
+
+### Seeing it
+
+- `power.csv` gains `lv_rung` as its last column (0 ok, 1 warned, 2 shed, 3
+  cut). The row before a cut is the last of its boot, so a card read after a dead
+  ride says whether the floor fired or the hardware ended the ride.
+- Log tag `LOWV`: the boot reading, every rung change, a deferred cut.
+- `CMD:LOWVOLT` (devel envs only, `ENABLE_LOWVOLT_CMD`) reports the ladder;
+  `CMD:LOWVOLT SIM <mv>` feeds it a fake cell with external power forced absent,
+  because the host sending it is on USB. The value is `RTC_DATA_ATTR`, so it
+  survives the cut's deep sleep, and the boot guard consumes it: a simulated
+  empty cell refuses exactly one boot, and the next press boots normally. A board
+  that could not be woken would have to be opened, and none is.
+
+A gauge data-memory write in flight (`gaugeload::busy()`) defers the cut by one
+sample, as it already defers the sleep timer.
+
 ## The board's own floor is unpriced, and it bounds every sleep state
 
 **Read off the code 2026-08-19. Open on hardware.**

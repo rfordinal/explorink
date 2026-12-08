@@ -8,6 +8,7 @@
 #include <PowerTelemetry.h>
 
 #include "GnssAccess.h"
+#include "LowVoltageLadder.h"
 
 namespace {
 
@@ -64,6 +65,13 @@ constexpr const char* kHeader =
     // non-zero C/N0, used in the solution (main.cpp's CMD:GNSS handler).
     ",gnss_run,gnss_inview,gnss_tracked,gnss_bestsnr,gnss_q"
 #endif
+    // Last, after the conditional GNSS block, so no earlier column moves on any
+    // build. The low-voltage ladder's rung (T-2142, LowVoltageLadder.h): 0 ok,
+    // 1 warned, 2 LoRa shed, 3 cut. The row a cut writes is the last of its
+    // boot, so a card read after a dead ride says whether the floor fired or
+    // the hardware ended it -- the question run10 could only answer by the
+    // absence of any floor at all.
+    ",lv_rung"
     "\n";
 
 // 0 = BLE stack down, 1 = advertising with nobody connected, 2 = a central is
@@ -158,6 +166,7 @@ void PowerLog::tick() {
               static_cast<unsigned>(gnss.satsWithSignal()), static_cast<unsigned>(gnss.bestSnr()),
               static_cast<unsigned>(gfix.quality));
 #endif
+  file.printf(",%u", static_cast<unsigned>(lowvolt::currentRungForLog()));
   file.print('\n');
 
   // Explicit: the row must be on the card before the next one is due, and this

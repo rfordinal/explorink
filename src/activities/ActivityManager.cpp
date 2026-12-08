@@ -296,8 +296,8 @@ void ActivityManager::goToWallet(const int itemIndex, const int codeIndex) {
   replaceActivity(std::make_unique<WalletActivity>(renderer, mappedInput, itemIndex, codeIndex));
 #else
   // No wallet in this build -- every release env and env:simulator leave
-  // ENABLE_WALLET unset (platformio.ini [base]). Home has no row for it either, so this is only reachable through a stale
-  // HomeMenuItem::WALLET, exactly like goToPreview() below.
+  // ENABLE_WALLET unset (platformio.ini [base]). Home has no row for it either, so this is only reachable through a
+  // stale HomeMenuItem::WALLET, exactly like goToPreview() below.
   (void)itemIndex;
   (void)codeIndex;
   goHome();
@@ -349,8 +349,10 @@ void ActivityManager::goToSleep(bool fromTimeout) {
 
 void ActivityManager::goToBoot() { replaceActivity(std::make_unique<BootActivity>(renderer, mappedInput)); }
 
-void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::Style style) {
-  replaceActivity(std::make_unique<FullScreenMessageActivity>(renderer, mappedInput, std::move(message), style));
+void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::Style style,
+                                            HalDisplay::RefreshMode refreshMode) {
+  replaceActivity(
+      std::make_unique<FullScreenMessageActivity>(renderer, mappedInput, std::move(message), style, refreshMode));
 }
 
 void ActivityManager::goHome(HomeMenuItem initialMenuItem) {
