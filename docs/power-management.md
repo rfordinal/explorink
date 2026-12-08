@@ -1547,7 +1547,7 @@ The decisions are in `src/LowVoltageLadder.h`, platform-free, covered by
 |---|---|---|
 | Warn | 3450 mV | one popup, "Battery low", painted over after 5 s |
 | Shed | 3350 mV | `loraStop()`, and `loraStart()` refuses until external power |
-| Cut | 3200 mV | deep sleep with "Battery empty. Charge to use." on the panel |
+| Cut | 3200 mV | "Battery empty. Charge to use." on the panel, then ship mode on a T5 S3 Pro with no input, deep sleep otherwise |
 | boot guard | 3300 mV at boot | the same message, back to sleep, nothing started |
 
 All four are loaded terminal voltage on a running device.
@@ -1605,25 +1605,65 @@ the ladder, the screen that is up asks for the radio again
 (`Activity::onLowVoltageReleased()`, the map and the group screen): the shed's
 `meshStop()` cleared every hold, and those screens ask only in `onEnter()`.
 
-### The cut is deep sleep, on every board, for now
+### The cut: ship mode on the T5 S3 Pro, deep sleep everywhere else
 
-`enterDeepSleep(false, message)` -- the normal sleep path, with the sleep screen
-replaced by the message and quick resume off for that one sleep. On the X4 that
-is already a real battery disconnect (the GPIO13 latch in
-`HalPowerManager::startDeepSleep()`). On the X3, X4 Pro and T5 S3 Pro it is not:
-the board keeps drawing its unmeasured floor ("The board's own floor is
-unpriced" below) and a device left asleep for long enough still reaches the
-hardware floor. The stronger cuts exist and are not used yet: `BATFET_DIS` on
-the T5 S3 Pro's BQ25896, ship mode, which the PWR button wakes, because `S4`
-sits on the charger's `QON` pin (parent `docs/devices/lilygo-t5-s3-pro.md`;
-SLUSC76C 9.2.10.2, about 1 s low), as does plugging in an adapter. Meshtastic
-uses exactly that on its own `t5s3_epaper` variant for a "sleep forever"
-(`src/sleep.cpp`, `PPM->shutdown()`), and the vendor's factory firmware powers
-off the same way (`examples/factory/main/ui_port.cpp`, `ui_shutdown()`). The
-SGM41562's ship mode is exposed as `BatteryMonitor::enterShipMode()` (Picco only
-today). That is the next step of T-2142, not this one; it must check VBUS on the
-charger itself first, because `BATFET_DIS` is honoured with VBUS present and
-would then disconnect a cell that should be charging.
+Both go through `enterDeepSleep(false, message, /*batteryCut=*/true)` -- the
+normal sleep path, the sleep screen replaced by the message, quick resume off
+for that one sleep. The boot guard's refusal takes the same path.
+
+**Deep sleep is not off.** On the X4 it is a real battery disconnect already
+(the GPIO13 latch in `HalPowerManager::startDeepSleep()`). On the X3, X4 Pro
+and T5 S3 Pro the board keeps drawing its unmeasured floor ("The board's own
+floor is unpriced" below), and on board A that drain ran on until the charger's
+own depletion cut, after which only USB brought the board back (parent
+`docs/BUGS.md`, BUG-040).
+
+**On the T5 S3 Pro the cut opens the battery FET**, `lowVoltShipModeCut()` in
+`src/main.cpp`: the BQ25896's `REG09` bit 5 `BATFET_DIS`, ship mode. SYS falls
+to zero and the cell feeds only the charger's and the gauge's quiescent draw.
+It runs last, after `display.deepSleep()`, so the panel holds "Battery empty"
+with no power and nothing is mid-transaction when the rail goes. Two ways back,
+both a power-on reset:
+
+- **The PWR button.** `S4` sits on the charger's `QON` pin (parent
+  `docs/devices/lilygo-t5-s3-pro.md`), and `QON` held low for `tSHIPMODE`,
+  0.9-1.3 s, exits ship mode (SLUSC76C 9.2.10.2, p.12). Nothing on the ESP32
+  side can wake it: it has no supply.
+- **Plugging in.** "Plug in adapter" is the first exit event on the same list.
+
+**Ship mode only when the charger itself reports no input**,
+`lowvolt::cutAction()` in `src/LowVoltageLadder.h`, host-tested. Three bits
+must all read zero: `REG0B` `VBUS_STAT` (bits 7:5) and `PG_STAT` (bit 2),
+SLUSC76C Table 17, and `REG11` `VBUS_GD` (bit 7), Table 23. No one of them is
+enough: `VBUS_GD` is set first, at poor-source qualification (9.2.3.2);
+`PG_STAT` only after input type detection (9.2.3.3); and `VBUS_STAT` keeps its
+previous value when `AUTO_DPDM_EN` is off (9.2.3.3). Never
+`gpio.isUsbConnected()`, which reads "charging" and misses a terminated or
+JEITA-suspended charge with USB plugged in. Any input, a failed read, or another
+board means deep sleep, which is the old behaviour and strands nothing. The
+reason it matters: `BATFET_DIS` is honoured with VBUS present (parent
+`docs/t5s3-power-path.md`, measured 2026-09-12), so with an input the board
+would keep running off USB with its cell disconnected and not charging.
+
+The write sets `BATFET_DIS` and clears `BATFET_DLY` (bit 3, reset value 0) in
+one read-modify-write; a delayed turn-off (`tSM_DLY`, 10-15 s) would outlast the
+check that follows. **Still running two seconds after the write** means the cut
+did not happen -- a failed write, or an input that arrived between the check and
+the write. The bit is then cleared again and the board deep-sleeps, with a
+`LOWV` error line.
+
+Prior art does the same write: LilyGo's factory firmware powers off with
+`PPM.shutdown()` (`examples/factory/main/ui_port.cpp`, `ui_shutdown()`), which is
+`REG09 |= 0x20` and nothing else; Meshtastic calls `PPM->shutdown()` in
+`doDeepSleep()` under `HAS_PPM`, set by `variants/esp32s3/t5s3_epaper/variant.h`,
+and only for "sleep forever", because a timed wake needs the RTC (commit
+`48167136`). LilyGo's library says the board "cannot be turned off when USB is
+connected" (`PowersBQ25896.tpp:897-899`). True of the board, not of the bit: the
+2026-09-12 bench read `BATFET_DIS` back as 1 with VBUS present, and the board
+kept running off USB. That is the case the input check exists for.
+
+**Not yet used:** the X3's MOSFET, and the SGM41562's ship mode
+(`BatteryMonitor::enterShipMode()`, Picco only today).
 
 ### External power is detected imperfectly, and the gap is accepted
 
@@ -1674,7 +1714,11 @@ open menu back after the frame (`paintPopup()`). The menu case is walked on
   because the host sending it is on USB. The value is `RTC_DATA_ATTR`, so it
   survives the cut's deep sleep, and the boot guard consumes it: a simulated
   empty cell refuses exactly one boot, and the next press boots normally. A board
-  that could not be woken would have to be opened, and none is.
+  that could not be woken would have to be opened, and none is. **A ship-mode
+  cut loses it**: the wake is a power-on reset and RTC memory goes with the
+  rail, so on a T5 S3 Pro on battery the boot after the cut reads the real cell.
+  `reset=` in the report is `esp_reset_reason()` as a number (`esp_system.h`:
+  1 `POWERON`, 8 `DEEPSLEEP`), which tells the two cuts apart afterwards.
 
 A gauge data-memory write in flight (`gaugeload::busy()`) defers the cut by one
 sample, as it already defers the sleep timer.
