@@ -60,6 +60,8 @@ class GroupActivity final : public Activity {
       : Activity("LoraPeers", renderer, mappedInput) {}
 
   void onEnter() override;
+  // Asks for the radio again after the low-voltage ladder shed it (Activity.h).
+  void onLowVoltageReleased() override;
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;

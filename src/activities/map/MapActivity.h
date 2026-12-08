@@ -201,6 +201,10 @@ class MapActivity final : public Activity,
   // don't let the device auto-sleep (and drop off USB) while the BLE
   // peripheral is running and might receive a position update any moment.
   bool preventAutoSleep() override;
+  // A full repaint of whatever this screen has up (Activity.h,
+  // repaintAfterOverlay()) -- MapActivity.cpp has why it is not renderCurrent().
+  void repaintAfterOverlay() override;
+  void onLowVoltageReleased() override;
 
   // But *do* let the CPU throttle. This screen is up for hours and spends
   // almost all of them waiting: run 2 measured 160 MHz for all but 0.02 % of a
