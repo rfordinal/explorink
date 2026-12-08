@@ -3154,8 +3154,14 @@ void tick() {
 }  // namespace gaugeload
 #endif  // !SIMULATOR
 
-#ifdef ENABLE_CHARGE_CMD
-// BQ25896 register writes for the bench, and the rules they obey.
+#ifndef SIMULATOR
+// BQ25896 register writes, for the bench and for the low-voltage cut, and the
+// rules they obey.
+//
+// Compiled on every device build, not only behind ENABLE_CHARGE_CMD: the
+// low-voltage cut opens the battery FET through the same read-modify-write
+// (lowVoltShipModeCut() below), and that cut is product behaviour, not a bench
+// command. The CMD:CHARGE handler itself stays behind its flag.
 //
 // **Every write here is a read-modify-write of named bits, and there is no
 // generic write command at all.** That is deliberate: the parent repo's
@@ -3243,7 +3249,7 @@ bool watchdogBitsFromSeconds(long seconds, uint8_t& bits) {
 bool vbusPresent(uint8_t reg0b) { return ((reg0b >> 5) & 0x07) != 0; }
 
 }  // namespace bq25896
-#endif  // ENABLE_CHARGE_CMD
+#endif  // !SIMULATOR
 FontCacheManager fontCacheManager(renderer.getFontMap(), renderer.getSdCardFonts());
 static unsigned long allowSleepAt = 0;
 
@@ -3451,6 +3457,80 @@ static bool loadSleepFrameBuffer() {
   return true;
 }
 
+#ifndef SIMULATOR
+// The low-voltage cut's stronger half on the T5 S3 Pro: open the battery FET
+// (BQ25896 BATFET_DIS, ship mode) instead of only sleeping the ESP32. Called
+// from enterDeepSleep() after the message is on the panel and every peripheral
+// is parked, so the board goes dark holding "Battery empty". Does not return on
+// success: SYS falls to zero and the ESP32 loses its supply with the write.
+// Returns false, with the bit cleared again, whenever it did not or could not
+// cut, and the caller then deep-sleeps as before.
+//
+// Why ship mode: deep sleep leaves the board's floor draining the cell, and on
+// board A that drain ran on until the charger's own depletion cut, after which
+// only USB brought the board back (parent docs/BUGS.md, BUG-040). Ship mode
+// leaves only the charger's and the gauge's quiescent draw, and the power
+// button wakes it: S4 sits on the charger's QON pin, and a QON high-to-low
+// held tSHIPMODE (0.9-1.3 s) exits ship mode (SLUSC76C 9.2.10.2). The vendor's
+// own power-off is the same write (LilyGo factory firmware ui_port.cpp,
+// PPM.shutdown(), which is REG09 |= 0x20 and nothing else -- parent
+// docs/t5s3-power-path.md), and so is Meshtastic's on this board
+// (src/sleep.cpp doDeepSleep(), PPM->shutdown() under HAS_PPM, which
+// variants/esp32s3/t5s3_epaper/variant.h sets; commit 48167136). Meshtastic
+// uses it only for "sleep forever", because a timed wake needs the RTC, and
+// the cut is exactly that case: nothing on this board wakes on a timer.
+//
+// The wake is a power-on reset, not a deep-sleep wake: RTC memory is lost, so
+// CMD:LOWVOLT SIM does not survive it, and the boot guard reads the real cell.
+static bool lowVoltShipModeCut() {
+  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  const bool hasCharger = BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && g.chargerAddr != 0 &&
+                          g.chargerType == BoardConfig::ChargerType::Bq25896;
+  if (!hasCharger) return false;
+
+  powerbus::begin();  // a no-op when the bus is already up (Wire.cpp)
+  uint8_t reg0b = 0;
+  uint8_t reg11 = 0;
+  const bool readsOk = powerbus::read8(g.chargerAddr, bq25896::kRegStatus, reg0b) &&
+                       powerbus::read8(g.chargerAddr, bq25896::kRegVbusV, reg11);
+  if (lowvolt::cutAction(hasCharger, readsOk, reg0b, reg11) != lowvolt::CutAction::ShipMode) {
+    LOG_INF("LOWV", "cut: deep sleep, not ship mode (reads_ok=%d reg0b=0x%02X reg11=0x%02X)", static_cast<int>(readsOk),
+            static_cast<unsigned>(reg0b), static_cast<unsigned>(reg11));
+    return false;
+  }
+
+  uint8_t reg09 = 0;
+  if (!powerbus::read8(g.chargerAddr, bq25896::kRegBatfet, reg09)) {
+    LOG_ERR("LOWV", "cut: REG09 read failed, deep sleep instead");
+    return false;
+  }
+  LOG_INF("LOWV", "cut: ship mode, BATFET_DIS (reg0b=0x%02X reg11=0x%02X reg09=0x%02X)", static_cast<unsigned>(reg0b),
+          static_cast<unsigned>(reg11), static_cast<unsigned>(reg09));
+  delay(20);  // let the log line leave before the rail does
+
+  // BATFET_DIS (bit 5) set and BATFET_DLY (bit 3) cleared in one write. DLY's
+  // reset value is already 0; it is written anyway because "off now" is the
+  // whole point here, and a delayed turn-off (tSM_DLY, 10-15 s) would outlast
+  // the fallback check below and make it clear the bit again. Every other bit
+  // stays as read: no byte a host chose, same rule as CMD:CHARGE. Not
+  // bq25896::updateBits(), whose read-back cannot succeed once SYS is gone.
+  const uint8_t next = static_cast<uint8_t>((reg09 & ~0x28) | 0x20);
+  powerbus::write8(g.chargerAddr, bq25896::kRegBatfet, next);
+
+  // Still running two seconds on means the cut did not happen: the write
+  // failed, or an input arrived between the check and the write. Either way
+  // undo the bit, because left set with an input present it keeps the cell
+  // off the charger (it is honoured with VBUS present, and charges nothing).
+  delay(2000);
+  const bool cleared = bq25896::updateBits(bq25896::kRegBatfet, 0x20, 0x00);
+  uint8_t reg0bAfter = 0;
+  powerbus::read8(g.chargerAddr, bq25896::kRegStatus, reg0bAfter);
+  LOG_ERR("LOWV", "cut: still powered after BATFET_DIS (reg0b=0x%02X, bit cleared %d), deep sleep instead",
+          static_cast<unsigned>(reg0bAfter), static_cast<int>(cleared));
+  return false;
+}
+#endif  // !SIMULATOR
+
 // Enter deep sleep mode.
 //
 // `message`, when given, replaces the sleep screen with a full-screen line of
@@ -3460,7 +3540,11 @@ static bool loadSleepFrameBuffer() {
 // board -- which is exactly the field report BUG-040 came from. Quick resume is
 // off because its frame would be the message, restored over a boot the rider
 // expected to land somewhere useful.
-void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr) {
+//
+// `batteryCut` is the low-voltage cut and the boot guard's refusal: on a board
+// that can disconnect its cell (the T5 S3 Pro's charger) the last step is ship
+// mode instead of deep sleep, see lowVoltShipModeCut().
+void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, bool batteryCut = false) {
 #if defined(ENABLE_WALLET) && ENABLE_WALLET
   // The wallet key goes first, before anything here can fail or take a lock. Deep
   // sleep is a chip reset on wake, so RAM does not survive it -- but "the RAM is
@@ -3548,6 +3632,14 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr) {
   // the pin does afterwards, so drive it off while the rail is still ours.
   frontlight.off();
   display.deepSleep();
+#ifndef SIMULATOR
+  // After the panel has its last frame and every peripheral is parked: the
+  // panel holds "Battery empty" with no power at all, and nothing is left
+  // mid-transaction when SYS goes.
+  if (batteryCut) lowVoltShipModeCut();  // returns only when it did not cut
+#else
+  (void)batteryCut;
+#endif
   LOG_DBG("MAIN", "Entering deep sleep");
 
   powerManager.startDeepSleep(gpio);
@@ -3568,14 +3660,15 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr) {
 //    paper map with no dot -- the one thing it exists to show. Wi-Fi is not
 //    touched: it only runs inside a screen the rider opened on purpose, and the
 //    cut tears it down anyway.
-//  - Cut: deep sleep with a message, before the hardware ends the discharge for
-//    us. Deep sleep is the cut on every board today, and on the X4 it is a real
-//    battery disconnect already (HalPowerManager::startDeepSleep, the GPIO13
-//    latch). The T5 S3 Pro's BATFET_DIS is the stronger cut and is not used
-//    yet. The X3 has no battery cut in this tree: upstream left it out of the
-//    GPIO13 latch (HalPowerManager::startDeepSleep(), 9b388513), and whether its
-//    board has one is unread. See firmware docs/power-management.md, "The
-//    low-voltage floor".
+//  - Cut: sleep with a message, before the hardware ends the discharge for us.
+//    On the T5 S3 Pro the cut opens the battery FET (BQ25896 ship mode,
+//    lowVoltShipModeCut()) when the charger reports no input, and deep-sleeps
+//    when it reports one. On the X4 deep sleep is a real battery disconnect
+//    already (HalPowerManager::startDeepSleep, the GPIO13 latch). Every other
+//    board deep-sleeps. The X3 has no battery cut in this tree: upstream left
+//    it out of the GPIO13 latch (HalPowerManager::startDeepSleep(), 9b388513),
+//    and whether its board has one is unread. See firmware
+//    docs/power-management.md, "The low-voltage floor".
 static lowvolt::Ladder gLowVoltLadder;
 static uint16_t gLowVoltLastMv = 0;
 static bool gLowVoltLastExt = false;
@@ -3645,7 +3738,7 @@ static void lowVoltBootGuard() {
   LOG_INF("LOWV", "boot refused: cell below the clear threshold, back to sleep");
   gLowVoltBootRefused = true;
   PowerLog::tick(/*force=*/true);  // the refusal is on the card, as rung 3
-  enterDeepSleep(false, tr(STR_BATTERY_EMPTY));
+  enterDeepSleep(false, tr(STR_BATTERY_EMPTY), /*batteryCut=*/true);
 }
 
 static void lowVoltTick() {
@@ -3708,7 +3801,7 @@ static void lowVoltTick() {
 #endif
     // The next due row would never come: one now, so the card says rung 3.
     PowerLog::tick(/*force=*/true);
-    enterDeepSleep(false, tr(STR_BATTERY_EMPTY));
+    enterDeepSleep(false, tr(STR_BATTERY_EMPTY), /*batteryCut=*/true);
     return;  // not reached
   }
 
@@ -3934,6 +4027,27 @@ void setup() {
   const auto wakeupReason = gpio.getWakeupReason();
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
+#if FREEINK_DEVICE_LILYGO
+      // **A cold boot on the T5 S3 Pro is never a power-button wake, so there
+      // is no hold to verify.** The firmware's power button is BOOT (GPIO0),
+      // and it wakes the chip from deep sleep (ESP_RST_DEEPSLEEP). A
+      // POWERON reset means the charger has just switched the rail on: the
+      // PWR button (S4, on the BQ25896's QON pin, no MCU pin at all) or a USB
+      // plug ending ship mode, or a cell being attached. The getWakeupReason()
+      // rule that calls POWERON without USB-detect a power-button wake was
+      // written for boards whose power button is an MCU pin; this board has
+      // no USB-detect line, so a USB plug lands here too. Verifying a BOOT
+      // hold here sent every ship-mode wake straight back to deep sleep
+      // without a repaint, measured on t5s3pro-b 2026-12-08: S4 held 3 s and
+      // a USB plug both left "Battery empty" on the panel, and the plug's log
+      // ended at "Verifying power button press duration". Nor could the rider
+      // hold BOOT through it: GPIO0 low at a power-on reset is the ROM's
+      // download mode.
+      if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && esp_reset_reason() == ESP_RST_POWERON) {
+        LOG_INF("MAIN", "Cold boot from the charger (PWR/QON, USB or a cell): no hold to verify");
+        break;
+      }
+#endif
       LOG_DBG("MAIN", "Verifying power button press duration");
       if (!gpio.verifyPowerButtonWakeup(powerHoldDurationMs(),
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP)) {
@@ -6348,6 +6462,12 @@ void loop() {
         // SIM left in force hides the real cell for the whole uptime -- end
         // every walk with `SIM 0`. `sim=` in the report says when one is in force.
         //
+        // On a T5 S3 Pro on battery the cut is ship mode, whose wake is a
+        // power-on reset: RTC memory is gone and SIM with it, so the boot after
+        // a ship-mode cut reads the real cell. `reset=` is esp_reset_reason()
+        // as a number (esp_system.h: 1 POWERON, 8 DEEPSLEEP), which is how a
+        // walk tells the two cuts apart after the fact.
+        //
         // Devel-only (platformio.ini, ENABLE_LOWVOLT_CMD). The read half leaks a
         // battery voltage; SIM lets whoever holds the cable sleep the device.
         if (cmd.startsWith("LOWVOLT SIM ")) {
@@ -6366,14 +6486,16 @@ void loop() {
           }
         } else if (cmd == "LOWVOLT") {
           logSerial.printf(
-              "LOWVOLT:rung=%u mv=%u ext=%d sim=%u below=%u,%u,%u shed=%d warn=%u shed_mv=%u cut=%u boot=%u\n",
+              "LOWVOLT:rung=%u mv=%u ext=%d sim=%u below=%u,%u,%u shed=%d warn=%u shed_mv=%u cut=%u boot=%u "
+              "reset=%d\n",
               static_cast<unsigned>(gLowVoltLadder.rung()), static_cast<unsigned>(gLowVoltLastMv),
               static_cast<int>(gLowVoltLastExt), static_cast<unsigned>(gLowVoltSimMv),
               static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Warn)),
               static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Shed)),
               static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Cut)), static_cast<int>(gLowVoltShed),
               static_cast<unsigned>(lowvolt::kWarnMv), static_cast<unsigned>(lowvolt::kShedMv),
-              static_cast<unsigned>(lowvolt::kCutMv), static_cast<unsigned>(lowvolt::kBootClearMv));
+              static_cast<unsigned>(lowvolt::kCutMv), static_cast<unsigned>(lowvolt::kBootClearMv),
+              static_cast<int>(esp_reset_reason()));
         } else {
           logSerial.printf("LOWVOLT_ERR:usage CMD:LOWVOLT | CMD:LOWVOLT SIM <mv>\n");
         }
