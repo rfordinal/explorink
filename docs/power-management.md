@@ -1651,9 +1651,10 @@ had gone to zero, and the bit cleared itself on exit. The gauge kept its
 capacity through it (`Design capacity load settled in 3 ms: dc=1500 fcc=1500`):
 it sits on the cell side of the FET. **One unexplained run:** a 2 s PWR hold
 once came back to "Battery empty" instead of Home, and the USB plug after it
-reached Home. No log exists for that boot (no cable), and the one run after
-it reached Home; `[open]` until it repeats or a run with more presses rules it
-out. `x4pro` and `x3` walked the same day (firmware `e53e4248`): cut, refused
+reached Home. No log exists for that boot (no cable). Four runs after it, same
+2 s hold, all reached Home with `sim=0` (a cold boot: a deep-sleep wake keeps
+the simulated cell and would have been refused). So 4 of 5 PWR wakes on the
+fixed build; the odd one stays `[open]` and unreproduced. `x4pro` and `x3` walked the same day (firmware `e53e4248`): cut, refused
 boot, boot to Home, and no `cut:` line, because there the ship-mode function
 returns before reading anything.
 
