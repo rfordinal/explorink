@@ -116,8 +116,10 @@ enum class CutAction : uint8_t {
   ShipMode = 1,
 };
 
-// BQ25896 status bits the decision reads (SLUSC76C Table 20, REG0B; Table 23,
-// REG11). Named here so the host test and main.cpp agree on one definition.
+// BQ25896 status bits the decision reads (SLUSC76C Table 17, REG0B; Table 23,
+// REG11, both read off the datasheet 2026-12-08). Named here so the host test
+// and main.cpp agree on one definition. REG0B bit 1 is reserved and always
+// reads 1, so "no input" is never REG0B == 0.
 constexpr uint8_t kReg0bVbusStatShift = 5;  // VBUS_STAT[2:0], 000 = no input
 constexpr uint8_t kReg0bPgStat = 0x04;      // PG_STAT, 1 = power good
 constexpr uint8_t kReg11VbusGd = 0x80;      // VBUS_GD, 1 = VBUS attached
@@ -131,7 +133,11 @@ constexpr uint8_t kReg11VbusGd = 0x80;      // VBUS_GD, 1 = VBUS attached
 // input means deep sleep, and the decision does not use gpio.isUsbConnected():
 // on this board that reads "charging", which is false for a terminated charge
 // and for a cold cell under JEITA suspend, both with USB plugged in. Three
-// independent bits must all say "no input"; any one of them saying otherwise,
+// bits must all say "no input", because no one of them is enough: VBUS_GD is
+// set first, at poor-source qualification (SLUSC76C 9.2.3.2); PG_STAT only
+// after input source type detection (9.2.3.3); and VBUS_STAT is left unchanged
+// from its previous value when AUTO_DPDM_EN is off (9.2.3.3). Any one of them
+// saying otherwise,
 // or a failed read, falls back to deep sleep, which is today's behaviour and
 // never strands a board.
 constexpr CutAction cutAction(bool hasCharger, bool readsOk, uint8_t reg0b, uint8_t reg11) {

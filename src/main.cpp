@@ -3473,8 +3473,12 @@ static bool loadSleepFrameBuffer() {
 // button wakes it: S4 sits on the charger's QON pin, and a QON high-to-low
 // held tSHIPMODE (0.9-1.3 s) exits ship mode (SLUSC76C 9.2.10.2). The vendor's
 // own power-off is the same write (LilyGo factory firmware ui_port.cpp,
-// PPM.shutdown()), and so is Meshtastic's on this board (src/sleep.cpp,
-// variant t5s3_epaper, PPM->shutdown()).
+// PPM.shutdown(), which is REG09 |= 0x20 and nothing else -- parent
+// docs/t5s3-power-path.md), and so is Meshtastic's on this board
+// (src/sleep.cpp doDeepSleep(), PPM->shutdown() under HAS_PPM, which
+// variants/esp32s3/t5s3_epaper/variant.h sets; commit 48167136). Meshtastic
+// uses it only for "sleep forever", because a timed wake needs the RTC, and
+// the cut is exactly that case: nothing on this board wakes on a timer.
 //
 // The wake is a power-on reset, not a deep-sleep wake: RTC memory is lost, so
 // CMD:LOWVOLT SIM does not survive it, and the boot guard reads the real cell.
