@@ -3571,8 +3571,10 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr) {
 //  - Cut: deep sleep with a message, before the hardware ends the discharge for
 //    us. Deep sleep is the cut on every board today, and on the X4 it is a real
 //    battery disconnect already (HalPowerManager::startDeepSleep, the GPIO13
-//    latch). The T5 S3 Pro's BATFET_DIS and the X3's MOSFET are the stronger
-//    cuts and are not used yet -- see firmware docs/power-management.md, "The
+//    latch). The T5 S3 Pro's BATFET_DIS is the stronger cut and is not used
+//    yet. The X3 has no battery cut in this tree: upstream left it out of the
+//    GPIO13 latch (HalPowerManager::startDeepSleep(), 9b388513), and whether its
+//    board has one is unread. See firmware docs/power-management.md, "The
 //    low-voltage floor".
 static lowvolt::Ladder gLowVoltLadder;
 static uint16_t gLowVoltLastMv = 0;
