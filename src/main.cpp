@@ -3665,8 +3665,10 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, boo
 //    lowVoltShipModeCut()) when the charger reports no input, and deep-sleeps
 //    when it reports one. On the X4 deep sleep is a real battery disconnect
 //    already (HalPowerManager::startDeepSleep, the GPIO13 latch). Every other
-//    board deep-sleeps; the X3's MOSFET is a stronger cut not used yet -- see
-//    firmware docs/power-management.md, "The low-voltage floor".
+//    board deep-sleeps. The X3 has no battery cut in this tree: upstream left
+//    it out of the GPIO13 latch (HalPowerManager::startDeepSleep(), 9b388513),
+//    and whether its board has one is unread. See firmware
+//    docs/power-management.md, "The low-voltage floor".
 static lowvolt::Ladder gLowVoltLadder;
 static uint16_t gLowVoltLastMv = 0;
 static bool gLowVoltLastExt = false;

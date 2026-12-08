@@ -1605,6 +1605,26 @@ the ladder, the screen that is up asks for the radio again
 (`Activity::onLowVoltageReleased()`, the map and the group screen): the shed's
 `meshStop()` cleared every hold, and those screens ask only in `onEnter()`.
 
+### How the references do it
+
+Read 2026-12-08, each at the commit named. Same five questions for each.
+
+| project | commit | sustain | shed first | boot guard | cut |
+|---|---|---|---|---|---|
+| Meshtastic | `48167136` | `counter > 10` readings 20 s apart, below the last point of the board's OCV table (3100 mV default) | nothing | none: a flat node boots, runs ~3.5 min, sleeps again | deep sleep; `PPM->shutdown()` (`BATFET_DIS`) on BQ25896 boards for a sleep-forever, its `t5s3_epaper` variant included (`src/sleep.cpp`); 2.6 V PMU killswitch on AXP boards only |
+| CrossPoint upstream | `0528c2f7` | none | skips the sleep-time Wi-Fi join below 20 % (`src/main.cpp`) | none | none |
+| OpenTrailPaper | `1a1a2a13` | none | none | none | none: a flat cell is a `reset("brownout")` (`sim/README.md`) |
+| LilyGo factory firmware | `87436b5c` | none | none | none | `PPM.shutdown()` from the UI only (`examples/factory/main/ui_port.cpp`) |
+| T5-Offline-GPS | `2684d548` | none | none | none | manual deep sleep |
+
+**Same shape:** Meshtastic's consecutive-reading counter, reset by one good
+reading or by USB, is ours. **Nobody did:** a graded ladder, a boot guard, a
+rung held until external power, anything for cold sag, or a check for an
+input before `BATFET_DIS`. **Same write now:** the cut on
+the T5 S3 Pro, where both Meshtastic and the vendor use `BATFET_DIS`. **Not a cut, do not copy:** the vendor's
+`setSysPowerDownVoltage(3300)` writes `SYS_MIN`, the rail the charger holds
+while it has an input (SLUSC76C 9.2.6.1). Ideas only; Meshtastic is GPL.
+
 ### The cut: ship mode on the T5 S3 Pro, deep sleep everywhere else
 
 Both go through `enterDeepSleep(false, message, /*batteryCut=*/true)` -- the
@@ -1662,8 +1682,10 @@ connected" (`PowersBQ25896.tpp:897-899`). True of the board, not of the bit: the
 2026-09-12 bench read `BATFET_DIS` back as 1 with VBUS present, and the board
 kept running off USB. That is the case the input check exists for.
 
-**Not yet used:** the X3's MOSFET, and the SGM41562's ship mode
-(`BatteryMonitor::enterShipMode()`, Picco only today).
+**Not used:** the SGM41562's ship mode (`BatteryMonitor::enterShipMode()`,
+Picco only today). The X3 has no known battery cut: upstream left it out of the
+GPIO13 latch (`HalPowerManager::startDeepSleep()`, upstream `9b388513`), and
+whether its board has one is unread.
 
 ### External power is detected imperfectly, and the gap is accepted
 
