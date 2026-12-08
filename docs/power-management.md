@@ -1651,7 +1651,11 @@ had gone to zero, and the bit cleared itself on exit. The gauge kept its
 capacity through it (`Design capacity load settled in 3 ms: dc=1500 fcc=1500`):
 it sits on the cell side of the FET. **One unexplained run:** a 2 s PWR hold
 once came back to "Battery empty" instead of Home, and the USB plug after it
-reached Home. No log exists for that boot (no cable); it did not repeat.
+reached Home. No log exists for that boot (no cable), and the one run after
+it reached Home; `[open]` until it repeats or a run with more presses rules it
+out. `x4pro` and `x3` walked the same day (firmware `e53e4248`): cut, refused
+boot, boot to Home, and no `cut:` line, because there the ship-mode function
+returns before reading anything.
 
 **On the T5 S3 Pro the cut opens the battery FET**, `lowVoltShipModeCut()` in
 `src/main.cpp`: the BQ25896's `REG09` bit 5 `BATFET_DIS`, ship mode. SYS falls
