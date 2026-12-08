@@ -67,10 +67,10 @@ constexpr const char* kHeader =
 #endif
     // Last, after the conditional GNSS block, so no earlier column moves on any
     // build. The low-voltage ladder's rung (T-2142, LowVoltageLadder.h): 0 ok,
-    // 1 warned, 2 LoRa shed, 3 cut. The row a cut writes is the last of its
-    // boot, so a card read after a dead ride says whether the floor fired or
-    // the hardware ended it -- the question run10 could only answer by the
-    // absence of any floor at all.
+    // 1 warned, 2 LoRa shed, 3 cut or boot refused. The cut and the refusal each
+    // force one row just before sleeping (PowerLog::tick(true)), so a card read
+    // after a dead ride says whether the floor fired or the hardware ended it --
+    // the question run10 could only answer by the absence of any floor at all.
     ",lv_rung"
     "\n";
 
@@ -91,7 +91,7 @@ uint8_t bleState() {
 
 }  // namespace
 
-void PowerLog::tick() {
+void PowerLog::tick(bool force) {
   static uint32_t nextDueMs = 0;  // 0 = write the first row on the first call
   static bool disabled = false;
   static bool headerWrittenThisBoot = false;
@@ -99,7 +99,7 @@ void PowerLog::tick() {
   if (disabled) return;
 
   const uint32_t now = millis();
-  if (nextDueMs != 0 && static_cast<int32_t>(now - nextDueMs) < 0) return;
+  if (!force && nextDueMs != 0 && static_cast<int32_t>(now - nextDueMs) < 0) return;
   if (!Storage.ready()) return;  // no card yet; try again next loop, do not disable
 
   nextDueMs = now + kIntervalMs;

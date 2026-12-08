@@ -1547,9 +1547,12 @@ All four are loaded terminal voltage on a running device.
 - **3450** is where the SDK's Li-ion table already puts 0 %
   (`freeink-sdk/libs/hardware/BatteryMonitor/src/BatteryMonitor.cpp`, the 3450 mV
   anchor), so the warning and the empty icon agree.
-- **3200** is 50 mV above the BQ27220's own `SYSDWN` set point (3150 mV, SLUUBD4A
-  data memory 0x9240-0x9243) and 100 mV above Meshtastic's 3100 mV
-  (`src/Power.cpp`).
+- **3200** is 50 mV above the BQ27220's default `SYSDWN` set point (3150 mV,
+  SLUUBD4A data memory 0x9240-0x9243) and 100 mV above Meshtastic's default
+  cutoff. `SYSDWN` is a status flag on the gauge's interrupt pin and cuts
+  nothing. Meshtastic's cutoff is the last point of each board's OCV table, 3100
+  mV by default, overridden per variant (`src/Power.cpp`, `src/power.h`,
+  commit `48167136`).
 - **3300** clears the boot 100 mV above the cut, the BQ27220's own `SYSDWN`
   hysteresis. A cell that tripped the cut under load and rebounded a little at
   rest must not boot into the same load and trip again a minute later.
@@ -1568,7 +1571,8 @@ leave capacity unused in winter. That is the safe failure.
 A rung trips on **6 consecutive samples 10 s apart** below its threshold. One
 sample above restarts the count. Board A's own log has a 648 mV step between two
 one-minute rows, and a panel refresh sags the cell for its whole waveform; a dip
-must not add up to a rung. Same shape as Meshtastic's ten readings 20 s apart
+must not add up to a rung. Same shape as Meshtastic's counter, which fires on
+the eleventh reading in a row 20 s apart (`counter > 10`, about 3.5 minutes),
 and the gauge's `SYSDWN` 2 s hold.
 
 A rung **only climbs while on battery**. Shedding load raises the terminal
@@ -1588,8 +1592,10 @@ is on a T5 S3 Pro: dropping either turns the device into a map with no dot, the
 one thing it exists to show. Wi-Fi only runs inside a screen the rider opened on
 purpose, and the cut tears it down. The frontlight is the next candidate (tens
 of mA, "The frontlight is tens of milliamps, not 8" above) and is not shed: at
-night it is what makes the map readable at all. A shed radio is not restarted
-when external power releases the ladder; its owner starts it again.
+night it is what makes the map readable at all. When external power releases
+the ladder, the screen that is up asks for the radio again
+(`Activity::onLowVoltageReleased()`, the map and the group screen): the shed's
+`meshStop()` cleared every hold, and those screens ask only in `onEnter()`.
 
 ### The cut is deep sleep, on every board, for now
 
@@ -1600,10 +1606,16 @@ is already a real battery disconnect (the GPIO13 latch in
 the board keeps drawing its unmeasured floor ("The board's own floor is
 unpriced" below) and a device left asleep for long enough still reaches the
 hardware floor. The stronger cuts exist and are not used yet: `BATFET_DIS` on
-the T5 S3 Pro's BQ25896 (ship mode; wake needs `QON` or an adapter, and whether
-`QON` is wired to anything a rider can press is unread), the SGM41562's ship
-mode the SDK already exposes as `BatteryMonitor::enterShipMode()` (Picco only
-today). That is the next step of T-2142, not this one.
+the T5 S3 Pro's BQ25896, ship mode, which the PWR button wakes, because `S4`
+sits on the charger's `QON` pin (parent `docs/devices/lilygo-t5-s3-pro.md`;
+SLUSC76C 9.2.10.2, about 1 s low), as does plugging in an adapter. Meshtastic
+uses exactly that on its own `t5s3_epaper` variant for a "sleep forever"
+(`src/sleep.cpp`, `PPM->shutdown()`), and the vendor's factory firmware powers
+off the same way (`examples/factory/main/ui_port.cpp`, `ui_shutdown()`). The
+SGM41562's ship mode is exposed as `BatteryMonitor::enterShipMode()` (Picco only
+today). That is the next step of T-2142, not this one; it must check VBUS on the
+charger itself first, because `BATFET_DIS` is honoured with VBUS present and
+would then disconnect a cell that should be charging.
 
 ### External power is detected imperfectly, and the gap is accepted
 
@@ -1626,15 +1638,24 @@ The first board pass left "Battery low" on the T5 S3 Pro's map for good:
 `requestUpdate()` repainted the header around it and nothing else, because the
 map's render only redraws what changed. The console's `redraw` verb, which is
 `renderCurrent()`, cleared it. So `Activity::repaintAfterOverlay()` exists:
-`requestUpdate()` by default, a full `renderCurrent()` on the map. Confirmed on
+`requestUpdate()` by default, a full repaint on the map. Confirmed on
 `t5s3pro-b` and `x4pro` after the fix. Anything else that draws over the
 framebuffer from outside an activity should call it too.
+
+The map's version is not `renderCurrent()` alone, which the review found the
+same day: that request clears `overviewShown_`, so a route overview came back
+as the street map, and it painted over an open map menu that then stayed live
+and invisible. It repaints the overview when the overview is up, and paints an
+open menu back after the frame (`paintPopup()`). Read off the code; the
+overview and menu cases have not been walked on a board.
 
 ### Seeing it
 
 - `power.csv` gains `lv_rung` as its last column (0 ok, 1 warned, 2 shed, 3
-  cut). The row before a cut is the last of its boot, so a card read after a dead
-  ride says whether the floor fired or the hardware ended the ride.
+  cut or boot refused). The cut and the refusal each force one row right before
+  sleeping (`PowerLog::tick(true)`); the normal one-a-minute row would never come.
+  So a card read after a dead ride says whether the floor fired or the hardware
+  ended the ride. Not yet read back off a card.
 - Log tag `LOWV`: the boot reading, every rung change, a deferred cut.
 - `CMD:LOWVOLT` (devel envs only, `ENABLE_LOWVOLT_CMD`) reports the ladder;
   `CMD:LOWVOLT SIM <mv>` feeds it a fake cell with external power forced absent,
@@ -1645,6 +1666,24 @@ framebuffer from outside an activity should call it too.
 
 A gauge data-memory write in flight (`gaugeload::busy()`) defers the cut by one
 sample, as it already defers the sleep timer.
+
+### The boot guard reads five times and skips silent reboots
+
+One read at boot is what this ladder argues against everywhere else, and it is
+taken right after the splash refresh and SD mount. So the guard takes five reads
+200 ms apart and refuses on the **highest**, the one least depressed by load. A
+silent reboot (`silentRestart()`, leaving a Wi-Fi screen) skips it: the device
+was running a moment ago under the running ladder, and one loaded read there
+turned a usable Shed-rung cell into "Battery empty" in review. A refused boot
+leaves the resume state alone, so a charged device still reopens the book.
+
+A cached "charging" can outlive a failed charger read
+(`HalPowerManager::isCharging()` keeps the last good value), and it would hold
+the ladder at Ok. Accepted: the X4 Pro reads charging off its `STAT` pin, which
+is always known, and on the T5 S3 Pro the charger and the gauge share one I2C
+bus (`BoardConfig.h`, one `i2cSda`/`i2cScl` per `batteryGauge`), so a bus that
+fails the charger read fails the voltage read too, and an implausible voltage
+counts for nothing. Read off the code, not provoked on a board.
 
 ## The board's own floor is unpriced, and it bounds every sleep state
 

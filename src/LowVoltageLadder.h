@@ -20,11 +20,14 @@
 // CW2017 VCELL on the X4 Pro -- so that is the one quantity the ladder can
 // share across the line.
 //
-// **The shape is copied, not invented.** Meshtastic (src/Power.cpp) fires its
-// shutdown only after one threshold holds for ten consecutive readings, and the
-// BQ27220 sets SYSDWN at 3150 mV held 2 s and clears it at 3250 mV (SLUUBD4A,
-// data memory 0x9240-0x9243). Both are: N samples in a row, then one
-// transition, and a release threshold above the trip threshold.
+// **The shape is copied, not invented.** Meshtastic fires its low-battery deep
+// sleep only once a reading has been below the last point of the board's OCV
+// table (3100 mV by default) for more than ten readings in a row, 20 s apart,
+// so eleven (src/Power.cpp updateLowVoltageCounter(), src/power.h
+// LOW_VOLTAGE_SHUTDOWN_READINGS, commit 48167136). The BQ27220 raises its
+// SYSDWN flag at 3150 mV held 2 s and clears it at 3250 mV (SLUUBD4A, data
+// memory 0x9240-0x9243) -- a flag on its interrupt pin, not a cut. Both are: N
+// samples in a row, then one transition, and a release above the trip.
 namespace lowvolt {
 
 enum class Rung : uint8_t {
@@ -40,8 +43,9 @@ enum class Rung : uint8_t {
 //  - kWarnMv is where the SDK's Li-ion table already puts 0 %
 //    (freeink-sdk BatteryMonitor.cpp, the sag-headroom comment on the 3450 mV
 //    anchor), so the warning and the empty icon agree.
-//  - kCutMv sits 50 mV above the BQ27220's own SYSDWN set point and 100 mV
-//    above Meshtastic's 3100 mV.
+//  - kCutMv sits 50 mV above the BQ27220's default SYSDWN set point and 100 mV
+//    above Meshtastic's default cutoff (3100 mV; each board variant may set
+//    its own table).
 //  - Every rung is at least 600 mV above the 2.5 to 2.6 V where board A's
 //    three discharges actually ended. What ends them -- a cell protection IC or
 //    the charger's depletion threshold -- is still `[open]` in BUG-040, but no

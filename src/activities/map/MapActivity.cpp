@@ -7135,6 +7135,31 @@ void MapActivity::renderLoadingTiles() { requestFrame(FrameRequest::LoadingTiles
 
 void MapActivity::renderRouteOverview() { requestFrame(FrameRequest::RouteOverview); }
 
+void MapActivity::repaintAfterOverlay() {
+  // The screen that is up, not renderCurrent() alone. The ordinary render only
+  // repaints what changed, so it left the low-voltage popup on the map
+  // (t5s3pro-b, 2026-12-08); renderCurrent() cleared it but also clears
+  // overviewShown_ (requestFrame()), which swapped a route overview for the
+  // street map -- the trap the lock-toggle path above already paid for.
+  if (overviewShown_) {
+    renderRouteOverview();
+  } else {
+    renderCurrent();
+  }
+  // A menu open over the map owns the panel. The frame just requested paints
+  // over it, so it is painted back once that frame lands (paintPopup() waits
+  // out the compose); otherwise it would stay live and invisible. Review
+  // 2026-12-08.
+  if (optionPopup_.isActive()) paintPopup();
+}
+
+void MapActivity::onLowVoltageReleased() {
+#if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
+  // Same call as onEnter(): it checks the rider's own radio switch itself.
+  loraPresenceHoldRadio(true);
+#endif
+}
+
 void MapActivity::renderViewport(int32_t latE7, int32_t lonE7, uint8_t headingStep, uint8_t seq) {
   requestFrame(FrameRequest::Viewport, latE7, lonE7, headingStep, seq);
 }

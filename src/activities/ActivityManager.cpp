@@ -413,6 +413,9 @@ bool ActivityManager::isMapActivity() const {
 }
 
 bool ActivityManager::handleForcedRefresh() { return currentActivity && currentActivity->handleForcedRefresh(); }
+void ActivityManager::onLowVoltageReleased() {
+  if (currentActivity) currentActivity->onLowVoltageReleased();
+}
 void ActivityManager::repaintAfterOverlay() {
   if (currentActivity) {
     currentActivity->repaintAfterOverlay();

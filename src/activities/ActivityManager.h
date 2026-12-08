@@ -181,6 +181,7 @@ class ActivityManager {
   bool isMapActivity() const;
   bool handleForcedRefresh();
   void repaintAfterOverlay();
+  void onLowVoltageReleased();
   bool skipLoopDelay() const;
   ScreenshotInfo getScreenshotInfo() const;
 

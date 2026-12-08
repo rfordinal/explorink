@@ -59,6 +59,8 @@ void formatAge(uint32_t seconds, char* buf, size_t bufLen) {
 
 }  // namespace
 
+void GroupActivity::onLowVoltageReleased() { loraPresenceHoldRadio(true); }
+
 void GroupActivity::onEnter() {
   Activity::onEnter();
 

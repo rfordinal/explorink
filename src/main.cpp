@@ -904,6 +904,11 @@ static uint32_t deviceWallClockUtc() {
 // mesh, the group screen -- so gating it there means nothing can bring the radio
 // back up behind the shed.
 static bool gLowVoltShed = false;
+// Set by lowVoltBootGuard() just before it sleeps. enterDeepSleep() reads it to
+// leave the resume state alone (a refused boot has no activity worth recording,
+// and overwriting the last one would send the rider Home instead of back to
+// their book once charged), and the power log reads it as rung 3.
+static bool gLowVoltBootRefused = false;
 
 #ifdef ENABLE_LORA_CMD
 // Bring-up instrument for the SX1262 on the T5 S3 Pro, and the only thing that
@@ -3466,11 +3471,13 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr) {
 #endif
 
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
-  APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
-  // Read from the live activity, before goToSleep() tears it down, for the same
-  // reason lastSleepFromReader is: afterwards there is nothing left to ask.
-  APP_STATE.lastSleepActivity =
-      activityManager.isMapActivity() ? CrossPointState::SLEEP_ACTIVITY_MAP : CrossPointState::SLEEP_ACTIVITY_OTHER;
+  if (!gLowVoltBootRefused) {
+    APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
+    // Read from the live activity, before goToSleep() tears it down, for the same
+    // reason lastSleepFromReader is: afterwards there is nothing left to ask.
+    APP_STATE.lastSleepActivity =
+        activityManager.isMapActivity() ? CrossPointState::SLEEP_ACTIVITY_MAP : CrossPointState::SLEEP_ACTIVITY_OTHER;
+  }
 
   const bool isQuickResumeSleep =
       message == nullptr &&
@@ -3586,13 +3593,14 @@ static uint32_t gLowVoltPopupClearAt = 0;
 RTC_DATA_ATTR static uint16_t gLowVoltSimMv = 0;
 #endif
 
-static void lowVoltReadCell(uint16_t& mv, bool& externalPower, bool consumeSim) {
+// Returns true when the reading is the simulated one.
+static bool lowVoltReadCell(uint16_t& mv, bool& externalPower, bool consumeSim) {
 #ifdef ENABLE_LOWVOLT_CMD
   if (gLowVoltSimMv != 0) {
     mv = gLowVoltSimMv;
     externalPower = false;
     if (consumeSim) gLowVoltSimMv = 0;
-    return;
+    return true;
   }
 #else
   (void)consumeSim;
@@ -3605,19 +3613,36 @@ static void lowVoltReadCell(uint16_t& mv, bool& externalPower, bool consumeSim) 
   // nuisance on a flat cell, and the opposite mistake -- trusting an input that
   // is not there -- is the one that runs a cell into the floor.
   externalPower = gpio.isUsbConnected();
+  return false;
 }
 
 // The boot guard. Called once from setup(), after the display is up so the
 // refusal can be seen. On a refusal it does not return: the device goes back
 // to sleep showing why.
 static void lowVoltBootGuard() {
+  // The highest of five reads over about a second, not one read. One sample is
+  // what LowVoltageLadder.h argues against for the running ladder, and here it
+  // lands right after the splash refresh and SD mount; the highest is the read
+  // least depressed by load, which is the one a refusal should rest on. Review
+  // 2026-12-08.
   uint16_t mv = 0;
   bool ext = false;
-  lowVoltReadCell(mv, ext, /*consumeSim=*/true);
-  LOG_INF("LOWV", "boot: cell %u mV, external power %d, clear above %u mV", static_cast<unsigned>(mv),
-          static_cast<int>(ext), static_cast<unsigned>(lowvolt::kBootClearMv));
+  // A simulated cell is one value; more reads would only fetch the real cell.
+  const bool simulated = lowVoltReadCell(mv, ext, /*consumeSim=*/true);
+  for (int i = 1; i < 5 && !ext && !simulated; ++i) {
+    delay(200);
+    uint16_t again = 0;
+    bool extAgain = false;
+    lowVoltReadCell(again, extAgain, /*consumeSim=*/false);
+    if (extAgain) ext = true;
+    if (lowvolt::plausible(again) && (!lowvolt::plausible(mv) || again > mv)) mv = again;
+  }
+  LOG_INF("LOWV", "boot: cell %u mV (highest of the boot reads), external power %d, clear above %u mV",
+          static_cast<unsigned>(mv), static_cast<int>(ext), static_cast<unsigned>(lowvolt::kBootClearMv));
   if (!lowvolt::bootRefused(mv, ext)) return;
   LOG_INF("LOWV", "boot refused: cell below the clear threshold, back to sleep");
+  gLowVoltBootRefused = true;
+  PowerLog::tick(/*force=*/true);  // the refusal is on the card, as rung 3
   enterDeepSleep(false, tr(STR_BATTERY_EMPTY));
 }
 
@@ -3650,10 +3675,14 @@ static void lowVoltTick() {
   }
 
   if (after == lowvolt::Rung::Ok) {
-    // Only external power releases a rung (LowVoltageLadder.h). The radio is
-    // not restarted here: whoever wanted it starts it again, now that
-    // loraStart() lets them.
+    // Only external power releases a rung (LowVoltageLadder.h). The shed
+    // cleared every hold on the radio (meshStop()), and the map and the group
+    // screen ask for it only in onEnter(), so the screen that is up asks again
+    // -- otherwise a power bank plugged in mid-ride left the group radio down
+    // until the rider happened to leave and re-enter the map. Review 2026-12-08.
+    const bool wasShed = gLowVoltShed;
     gLowVoltShed = false;
+    if (wasShed) activityManager.onLowVoltageReleased();
     return;
   }
 
@@ -3675,6 +3704,8 @@ static void lowVoltTick() {
       return;
     }
 #endif
+    // The next due row would never come: one now, so the card says rung 3.
+    PowerLog::tick(/*force=*/true);
     enterDeepSleep(false, tr(STR_BATTERY_EMPTY));
     return;  // not reached
   }
@@ -3690,7 +3721,10 @@ static void lowVoltTick() {
   if (gLowVoltPopupClearAt == 0) gLowVoltPopupClearAt = 1;
 }
 
-uint8_t lowvolt::currentRungForLog() { return static_cast<uint8_t>(gLowVoltLadder.rung()); }
+uint8_t lowvolt::currentRungForLog() {
+  if (gLowVoltBootRefused) return static_cast<uint8_t>(lowvolt::Rung::Cut);
+  return static_cast<uint8_t>(gLowVoltLadder.rung());
+}
 
 void setupDisplayAndFonts(bool seamless = false) {
   display.begin(seamless);
@@ -4012,8 +4046,12 @@ void setup() {
   // After the display is up, so a refusal can be read, and before any activity
   // is entered, so nothing has started that the refusal would interrupt.
   // Recovery mode is exempt: it exists for a device that cannot otherwise be
-  // reflashed, and it runs on whatever power the rider can give it.
-  if (!recoveryFirmwareMode) {
+  // reflashed, and it runs on whatever power the rider can give it. A silent
+  // reboot is exempt too: the device was running a moment ago under the running
+  // ladder, which needs a sustained minute below the cut, and leaving the Wi-Fi
+  // screen (silentRestart()) must not turn one loaded read into "Battery empty".
+  // Review 2026-12-08.
+  if (!recoveryFirmwareMode && !isSilentReboot) {
     lowVoltBootGuard();
   }
 
@@ -6304,12 +6342,19 @@ void loop() {
         // arrives over USB and the ladder ignores every sample taken on an
         // input. It is consumed by the next boot guard, so a simulated cut
         // refuses exactly one boot and the press after that boots normally.
+        // Until then the running ladder reads only the simulated value, so a
+        // SIM left in force hides the real cell for the whole uptime -- end
+        // every walk with `SIM 0`. `sim=` in the report says when one is in force.
         //
         // Devel-only (platformio.ini, ENABLE_LOWVOLT_CMD). The read half leaks a
         // battery voltage; SIM lets whoever holds the cable sleep the device.
         if (cmd.startsWith("LOWVOLT SIM ")) {
-          const long v = cmd.substring(12).toInt();
-          if (v != 0 && (v < lowvolt::kPlausibleMinMv || v > lowvolt::kPlausibleMaxMv)) {
+          String arg = cmd.substring(12);
+          arg.trim();
+          const long v = arg.toInt();
+          // toInt() answers 0 for "abc", and 0 means "clear": a typo must not
+          // silently drop a simulation that is in force.
+          if ((v == 0 && arg != "0") || (v != 0 && (v < lowvolt::kPlausibleMinMv || v > lowvolt::kPlausibleMaxMv))) {
             logSerial.printf("LOWVOLT_ERR:sim out of range %u..%u, or 0 to clear\n",
                              static_cast<unsigned>(lowvolt::kPlausibleMinMv),
                              static_cast<unsigned>(lowvolt::kPlausibleMaxMv));

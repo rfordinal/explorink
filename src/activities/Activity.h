@@ -73,6 +73,11 @@ class Activity {
   // on 2026-12-08 the popup stayed on the map after requestUpdate() repainted
   // the header around it. So the map overrides this with a full render.
   virtual void repaintAfterOverlay() { requestUpdate(); }
+  // External power came back after the low-voltage ladder shed the LoRa radio
+  // (main.cpp lowVoltTick()). The shed cleared every hold on the radio
+  // (meshStop()), and a screen only asks for it in onEnter(), so a screen that
+  // runs the radio asks again here. Default: nothing, most screens never hold it.
+  virtual void onLowVoltageReleased() {}
   virtual bool isHomeActivity() const { return false; }
   virtual bool handleHomeGesture() { return false; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }

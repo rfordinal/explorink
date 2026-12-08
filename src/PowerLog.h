@@ -32,10 +32,14 @@ class PowerLog {
  public:
   static constexpr uint32_t kIntervalMs = 60000;
 
+  // `force` writes a row now, whatever the interval says. For the low-voltage
+  // cut (main.cpp lowVoltTick()): the device is about to sleep, the next due
+  // row would never come, and the card must still say the floor fired.
+  //
   // Call once per main-loop iteration. Writes at most one row per kIntervalMs
   // and returns immediately the rest of the time. Silent no-op until the SD
   // card is mounted.
-  static void tick();
+  static void tick(bool force = false);
 
   // Where the rows go. Under the same on-device root as the tiles (CardRootMigration.h).
   static constexpr const char* kPath = "/explorink/power.csv";
