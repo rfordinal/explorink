@@ -4027,6 +4027,27 @@ void setup() {
   const auto wakeupReason = gpio.getWakeupReason();
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
+#if FREEINK_DEVICE_LILYGO
+      // **A cold boot on the T5 S3 Pro is never a power-button wake, so there
+      // is no hold to verify.** The firmware's power button is BOOT (GPIO0),
+      // and it wakes the chip from deep sleep (ESP_RST_DEEPSLEEP). A
+      // POWERON reset means the charger has just switched the rail on: the
+      // PWR button (S4, on the BQ25896's QON pin, no MCU pin at all) or a USB
+      // plug ending ship mode, or a cell being attached. The getWakeupReason()
+      // rule that calls POWERON without USB-detect a power-button wake was
+      // written for boards whose power button is an MCU pin; this board has
+      // no USB-detect line, so a USB plug lands here too. Verifying a BOOT
+      // hold here sent every ship-mode wake straight back to deep sleep
+      // without a repaint, measured on t5s3pro-b 2026-12-08: S4 held 3 s and
+      // a USB plug both left "Battery empty" on the panel, and the plug's log
+      // ended at "Verifying power button press duration". Nor could the rider
+      // hold BOOT through it: GPIO0 low at a power-on reset is the ROM's
+      // download mode.
+      if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && esp_reset_reason() == ESP_RST_POWERON) {
+        LOG_INF("MAIN", "Cold boot from the charger (PWR/QON, USB or a cell): no hold to verify");
+        break;
+      }
+#endif
       LOG_DBG("MAIN", "Verifying power button press duration");
       if (!gpio.verifyPowerButtonWakeup(powerHoldDurationMs(),
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP)) {
