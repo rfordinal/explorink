@@ -1527,8 +1527,9 @@ external power after a shed brings the group radio back (`t5s3pro-b`, charging
 restarted with `CMD:CHARGE OFF` / `ON`: `rung=0`, `LORA ready=1 listening=1`);
 `power.csv` off the card holds a `lv_rung=3` row at the cut (241 s) and another
 for the refused boot (4 s); leaving File Transfer silent-restarts with no
-`LOWV boot` line, so the guard was skipped. **Not walked:** the route overview
-case of the map repaint.
+`LOWV boot` line, so the guard was skipped. The route overview case of the map
+repaint was walked 2026-12-09 on `t5s3pro-b` ("A foreign popup needs a full
+repaint on the map" below).
 
 Until this, no code reacted to a draining cell. Voltage was read to display
 and to log, never to act, and a T5 S3 Pro ran its cell to 2577, 2656 and
@@ -1649,12 +1650,38 @@ from the charger ...`, and in a separate run a 2 s PWR hold brought it to Home
 with `reset=1 sim=0 batfet_dis=0` read afterwards: a power-on reset, so the rail
 had gone to zero, and the bit cleared itself on exit. The gauge kept its
 capacity through it (`Design capacity load settled in 3 ms: dc=1500 fcc=1500`):
-it sits on the cell side of the FET. **One unexplained run:** a 2 s PWR hold
-once came back to "Battery empty" instead of Home, and the USB plug after it
-reached Home. No log exists for that boot (no cable). Four runs after it, same
-2 s hold, all reached Home with `sim=0` (a cold boot: a deep-sleep wake keeps
-the simulated cell and would have been refused). So 4 of 5 PWR wakes on the
-fixed build; the odd one stays `[open]` and unreproduced. `x4pro` and `x3` walked the same day (firmware `e53e4248`): cut, refused
+it sits on the cell side of the FET.
+
+**A 2 s PWR hold wakes it every time; a short tap does not.** On 2026-12-08 one
+2 s hold of five came back to "Battery empty" and the USB plug after it reached
+Home, with no log. Re-walked 2026-12-09 on `t5s3pro-b` (firmware `6244d755`,
+code-identical to `develop` `a302947c`), cell 4.1 V:
+
+- **2 s hold after a battery-only cut: 9 of 9 reached Home**, each read back
+  `reset=1 sim=0 batfet_dis=0` with a fresh uptime. With the 4 of 5 from
+  2026-12-08 that is 13 of 14 on this build.
+- **A tap of about 0.3 s after a battery-only cut: "Battery empty" stayed.** A
+  USB plug right after it reached Home with no button. That is the 2026-12-08
+  pattern exactly: the panel holds the message because nothing woke, and the
+  plug exits ship mode on its own. `QON` has to stay low for `tSHIPMODE`
+  before the charger closes the FET: 0.9-1.3 s per SLUSC76C p.12, as the
+  parent repo's `docs/device-test-protocol.md` cites it (the datasheet is not
+  on this machine and was not re-read for this pass).
+- **A cut with the cable still in deep-sleeps, and PWR cannot wake that.**
+  One run the cable was still in at the sixth sample: `rung 0 -> 3`, then the
+  port went, with no `cut:` line in the capture. A 2 s PWR hold changed
+  nothing (PWR is the charger's button, not a wake source of the chip), and
+  neither did pulling the cable and plugging it back; the deep-sleep wake is
+  ext1 on the firmware button only (`freeink-sdk`
+  `libs/hardware/PowerManager/src/PowerManager.cpp`, `esp_sleep_enable_ext1_wakeup`).
+  BOOT woke it: a short press left "Battery empty", a 1 s hold reached Home.
+  This case cannot explain the 2026-12-08 run, because there the USB plug did
+  wake the board.
+
+So the odd run was most likely a PWR press shorter than `tSHIPMODE` -- read off
+the reproduction, not proven for that run, which left no record. A rider who
+taps PWR gets no response and has to hold it; the panel says nothing about
+which button or how long. `x4pro` and `x3` walked the same day (firmware `e53e4248`): cut, refused
 boot, boot to Home, and no `cut:` line, because there the ship-mode function
 returns before reading anything.
 
@@ -1753,7 +1780,13 @@ same day: that request clears `overviewShown_`, so a route overview came back
 as the street map, and it painted over an open map menu that then stayed live
 and invisible. It repaints the overview when the overview is up, and paints an
 open menu back after the frame (`paintPopup()`). The menu case is walked on
-`t5s3pro-b` and `x4pro`; the overview case is read off the code only.
+`t5s3pro-b` and `x4pro`. The overview case is walked on `t5s3pro-b`,
+2026-12-09 (firmware `6244d755`, code-identical to `develop` `a302947c`):
+`CMD:GOTO_MAP /explorink/trips/baba-serp.tir` drew the overview, `SIM 3300`
+reached `rung=2` after 59 s, the screenshot at 60.5 s held "Battery low" over
+the route, and the one at 67.8 s held the route overview again with no popup
+-- trip name, the route, no rider marker -- and the panel matched it by eye.
+`x4pro` has the same code path and was not walked for this case.
 
 ### Seeing it
 
