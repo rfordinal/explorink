@@ -2004,6 +2004,62 @@ USB port stayed gone, and the two rail-down traces stayed inside 34.2 to
 settles it: the same sleep with each candidate forced off, one at a time, on
 the meter.
 
+**What the other T5 S3 Pro firmwares do before deep sleep, read 2026-12-10
+(T-2146).** Three projects on this board, read at their default branch heads
+of that day. Read off the code, not measured by us.
+
+| step | LilyGo factory `ui_sleep()` | OpenTrailPaper `shutdownDevice()` | T5-Offline-GPS `powerOff()` | ours `enterDeepSleep()` |
+|---|---|---|---|---|
+| GT911 sleep command (`0x05` to `0x8040`, INT driven low) | yes | yes | yes | **no** |
+| `TOUCH_RST` (GPIO9) low and held | yes | yes | no | **no** |
+| `LORA_RST` low and held | yes | yes | no | yes |
+| GNSS/LoRa rail (expander `IO00`) off | yes | yes, then logs the readback | yes | yes (T-2145) |
+| Pins facing the dead rail driven low or pulled down | no | yes: GPS TX, LoRa CS/RST, MOSI, SCLK low; GPS RX, LoRa IRQ/BUSY, MISO pull-down | no | no |
+| Panel PMIC down | `epd_poweroff()` | waits for it, then reads the TPS65185 and the expander back and forces it down | `einkPower(0)` | `display.deepSleep()`, the `powerOff` hook drops `TPS_WAKEUP` |
+| Panel bus pins parked low | no | yes (CKV/SPV were left high) | no | no |
+| Frontlight `BL_EN` (GPIO11) low and **held** | `analogWrite(0)` only | yes | yes | `setBrightness(0)` only |
+| SD CS high and held | no | yes | no | no |
+| All wake sources cleared, then ext0 on BOOT (GPIO0) | ext0 only | yes, and the pull-up set through `rtc_gpio` | ext0 only | SDK `deepSleepUntilPowerButton()` |
+
+Sources: `Xinyuan-LilyGO/T5S3-4.7-e-paper-PRO` branch `H752-01`,
+`examples/factory/main/ui_port.cpp` `ui_sleep()`, with
+`lib/SensorLib/src/TouchDrvGT911.hpp` `sleep()`; `RaemondBW/OpenTrailPaper`
+`src/ui_dashboard.cpp` `shutdownDevice()` and `src/epd_compat.cpp`
+`epdc_park_pins()`, `epdc_power_off_verify()`; `jcyrio/T5-Offline-GPS`
+`EpaperMovingMap/EpaperMovingMap.ino` `powerOff()`. Ours: `src/main.cpp`
+`enterDeepSleep()`, `lib/hal/HalPowerManager.cpp` `startDeepSleep()`, SDK
+`libs/hardware/BoardT5S3/src/LilyGoT5S3LgfxConfig.cpp` (the power hooks),
+`libs/hardware/FrontlightManager/src/FrontlightManager.cpp` (`off()` is
+`setBrightness(0)`).
+
+**What that says about the 34 mA.**
+
+1. **The GT911 is the one thing every other firmware does and we do not.**
+   All three put it to sleep, two also hold its reset. Ours leaves it scanning
+   through deep sleep. Its current in that state is `[open]`: the Goodix
+   datasheet figure is not read yet, and the meter answers it faster.
+2. **OpenTrailPaper hit the same size of drain twice on this board.** Its
+   comments name about 30 mA "off" with the panel PMIC's rails not verifiably
+   down, and a steady about 32 mA with the panel verified off, which it then
+   blamed on the GPS/LoRa rail. Its best measured deep sleep is about 2.5 mA,
+   on the cell by coulomb count, on an epdiy build
+   (`investigations/battery-life.md`). That is a floor someone has reached on
+   this hardware; the vendor's 0.87 mA is the other one.
+3. **The panel bus is probably not our problem, but nobody checked.**
+   OpenTrailPaper's parked pins matter because, its comment says, its
+   `gpio_deep_sleep_hold_en()` froze every pad as it was, CKV and SPV high.
+   On our pinned ESP-IDF (5.5.2) that call holds only the pads that also had
+   their own `gpio_hold_en()` (`components/esp_driver_gpio/include/driver/gpio.h`,
+   the note on `gpio_deep_sleep_hold_en()`), which for us is `LORA_RST` alone,
+   so our panel pins are not held high. Whether our `powerOff` hook actually ran before sleep is not
+   read back; OpenTrailPaper found its blind wait was not enough.
+4. **Cheap to copy whatever the answer:** the frontlight pin held low and the
+   SD CS held high. Two of three do the first, one the second.
+
+So the order for T-2146: the GT911 sleep plus `TOUCH_RST` held low first, on
+the meter, the same legs as T-2145. Then a readback of the PMIC and the
+expander's port 1 before sleep. Then the frontlight and SD holds.
+
 **Two side findings from the same run.** After every wake from deep sleep,
 `CMD:` went unanswered on Home. Once (fix build) the firmware said why:
 `serial head byte 0x5B ([), 16 pending, unconsumed for 5 s -- draining it`,
