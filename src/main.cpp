@@ -531,6 +531,11 @@ static uint8_t t5s3RailUsers = 0;
 // 20 uA in standby, and five minutes of that after every map exit is a real
 // number a rider pays. `CMD:GNSS LINGER <seconds>` changes it without a
 // reflash so the cost can be measured, 0 restores the old behaviour.
+//
+// **The window ends at deep sleep, not after it.** The timer runs in the main
+// loop, which sleep stops, while the expander holds the rail -- so until
+// 2026-12-10 a sleep from the map kept the receiver powered all night
+// (t5s3RailCutForSleep(), which enterDeepSleep() now calls).
 static constexpr uint32_t kGnssRailLingerDefaultMs = 300000;
 static uint32_t gGnssRailLingerMs = kGnssRailLingerDefaultMs;
 static uint32_t gGnssRailLingerSinceMs = 0;
@@ -3531,6 +3536,45 @@ static bool lowVoltShipModeCut() {
 }
 #endif  // !SIMULATOR
 
+#if defined(ENABLE_GNSS_CMD) || defined(ENABLE_LORA_CMD)
+// Cut the shared GNSS/LoRa rail for deep sleep, whoever holds it. The last step
+// of the vendor's sequence (LilyGo T5S3-4.7-e-paper-PRO,
+// examples/factory/main/ui_port.cpp: sleep the radio, drive NRESET low, hold
+// the pad, then cut the rail), and the step this firmware was missing.
+//
+// **Why it exists: board A lost about 1 Ah asleep in one night.** Measured
+// 2026-12-09/10 on the BQ27220 gauge (CMD:BATT GAUGE): put to sleep from the
+// map with GNSS on at rm_mah 1127, woken 13.5 h later (reset=8, a deep-sleep
+// wake) at rm_mah 95 -- about 76 mA average, against the vendor's ~0.87 mA
+// for the whole board asleep. The map's exit hands the rail to the linger
+// timer (gnssPowerEnable()), deep sleep stops the timer, and the PCA9535
+// keeps its output register, so the rail stayed up all night with the
+// receiver running on it.
+//
+// Forced, not through t5s3RailHold(): that one skips the expander whenever the
+// mask already reads empty, and the mask is RAM -- a soft reset (panic,
+// ESP.restart()) zeroes it while the expander still holds the rail up. Here
+// the pin is written low whatever the mask says. A CMD:GNSS ON session ends
+// first so its UART is closed before the receiver loses power.
+static void t5s3RailCutForSleep() {
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) return;
+#ifdef ENABLE_GNSS_CMD
+  if (gnss.running()) gnss.end();  // sets the linger user again; cleared below
+#endif
+  if (!BoardT5S3::pca9535Present()) BoardT5S3::beginI2C();
+  // Level before direction, same order as t5s3RailHold(): output first would
+  // drive whatever the output register holds.
+  const bool level = BoardT5S3::writePca9535Pin(PCA9535_IO00_LORA_GPS_EN, false);
+  const bool dir = BoardT5S3::setPca9535PinMode(PCA9535_IO00_LORA_GPS_EN, OUTPUT);
+  const uint8_t usersBefore = t5s3RailUsers;
+  t5s3RailUsers = 0;
+  // A failed write is logged, never retried into a loop: the board is going to
+  // sleep either way, and the line says which sleep will drain the cell.
+  LOG_INF("MAIN", "sleep: GNSS/LoRa rail cut (users were 0x%02X, write %s)", static_cast<unsigned>(usersBefore),
+          (level && dir) ? "ok" : "FAILED -- rail may stay up asleep");
+}
+#endif
+
 // Enter deep sleep mode.
 //
 // `message`, when given, replaces the sleep screen with a full-screen line of
@@ -3613,7 +3657,7 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, boo
   // radio out of reset -- powered and on the card's bus, which is the exact
   // state this block exists to prevent.
   //
-  // The latch is the fix, and it is the vendor's own sequence
+  // The latch is half the vendor's own sequence
   // (LilyGo T5S3-4.7-e-paper-PRO, examples/factory/main/ui_port.cpp: sleep the
   // radio, drive NRESET low, hold the pad, then cut the rail). The matching
   // release lives in setup() -- a held pad ignores digitalWrite(), so without
@@ -3624,6 +3668,14 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, boo
     gpio_hold_en(static_cast<gpio_num_t>(T5S3_LORA_RST));
     gpio_deep_sleep_hold_en();
   }
+#endif
+#if defined(ENABLE_GNSS_CMD) || defined(ENABLE_LORA_CMD)
+  // The other half, and the step that was missing until 2026-12-10: cut the
+  // rail after the radio is parked and its reset is held. Without it the GNSS
+  // linger kept the rail up through a whole night's sleep
+  // (t5s3RailCutForSleep() has the measurement). The NRESET hold above stays:
+  // it is what keeps the radio off the card's bus if this write ever fails.
+  t5s3RailCutForSleep();
 #endif
 
   halTiltSensor.deepSleep();

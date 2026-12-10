@@ -1966,6 +1966,18 @@ advertising.
 `CMD:GNSS LINGER <s>` stays a bench knob so a different window can be priced
 without a reflash.
 
+**The window did not end at deep sleep, found 2026-12-10 (T-2145).** The timer
+runs in the main loop, which deep sleep stops, and the expander keeps the rail
+up through sleep. So a sleep from the map inside the window kept the receiver
+powered until the next wake: board A lost about 1030 mAh in a 13.5 h sleep,
+gauge `rm_mah` 1127 to 95. `enterDeepSleep()` now cuts the rail whoever holds
+it (`t5s3RailCutForSleep()`). **Measured 2026-12-10 on board A, USB meter at
+VBUS with charging off:** deep sleep drew 66.0 mA with the rail held and
+34.3 mA with the fix, so asleep the rail costs about 32 mA, far more than the
+7 mA it costs awake above. The other 34 mA is open. `power-management.md`,
+"Deep sleep must cut the GNSS/LoRa rail", has the legs, the fix and what is
+open.
+
 **Also found, and it matters for testing**: the module survived a firmware
 reflash. The PCA9535 holds its output across an ESP32 reset, so the rail stays
 up through a reboot and the module keeps its orbital data -- at the first map
