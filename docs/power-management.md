@@ -1901,6 +1901,77 @@ bus (`BoardConfig.h`, one `i2cSda`/`i2cScl` per `batteryGauge`), so a bus that
 fails the charger read fails the voltage read too, and an implausible voltage
 counts for nothing. Read off the code, not provoked on a board.
 
+## Deep sleep must cut the GNSS/LoRa rail (T5 S3 Pro, T-2145)
+
+**The measurement.** Board A, firmware `develop` `a302947c`, instrument the
+BQ27220 gauge over `CMD:BATT GAUGE`. Put to sleep from the map with GNSS on,
+by a PWR press, 2026-12-09 18:57: 3889 mV under 181 mA load, `rm_mah` 1127,
+soc 76 %. Woken 2026-12-10 08:27 with `reset=8` (a deep-sleep wake): 3604 mV,
+`rm_mah` 95, soc 7 %. **About 1030 mAh in 13.5 h, about 76 mA average
+asleep.** The vendor's whole-board deep sleep is about 0.87 mA (read off a
+vendor photograph, parent `docs/power-test-runbook.md`). The frontlight was
+dark all night (maintainer, 2026-12-10).
+
+**The mechanism, read off the code.** Three facts in `src/main.cpp` add up:
+
+1. `MapActivity::onExit()` calls `gnss.end()`, which calls
+   `gnssPowerEnable(false)`. Since the rail linger (`d4d32f32`, 2026-12-04)
+   that hands the rail to `kRailUserGnssLinger` instead of releasing it, so
+   the user mask stays non-zero and `t5s3RailHold()` leaves the expander pin
+   up.
+2. `enterDeepSleep()` runs the activity's exit (through `goToSleep()`), then
+   `loraStop()` and the `LORA_RST` hold. Nothing in it touched the rail.
+   `loraStop()` releases only `kRailUserLora`.
+3. The linger expires in `gnssRailLingerTick()`, in the main loop, which deep
+   sleep stops. The rail enable is PCA9535 pin `IO00`
+   (`PCA9535_IO00_LORA_GPS_EN`), and the expander keeps its output register
+   through deep sleep (the comment in `enterDeepSleep()`; `docs/gnss.md`,
+   "Also found, and it matters for testing", saw it survive a reflash).
+
+So every sleep taken from the map with the receiver on, since `d4d32f32`, kept
+the L76K and the SX1262 powered all night. Before `d4d32f32` the map exit
+dropped the rail. A `CMD:GNSS ON` session from the host held the rail through
+sleep before and after, since nothing ever released `kRailUserGnss` there.
+
+**Every sleep path goes through the one function.** PWR press, the auto-sleep
+timeout (`enterDeepSleep(true)`), the low-voltage cut and the boot guard's
+refusal (`batteryCut=true`) all call `enterDeepSleep()`. The cut's ship mode
+(`lowVoltShipModeCut()`) opens the battery FET and ends every drain, the rail
+included, but only when the charger sees no input; with input present it falls
+back to the same deep sleep. Read off the code.
+
+**The fix**, `t5s3RailCutForSleep()`, called from `enterDeepSleep()` after the
+`LORA_RST` hold: the vendor's own order (LilyGo factory
+`examples/factory/main/ui_port.cpp`: sleep the radio, drive NRESET low, hold
+the pad, then cut the rail). It ends a running `CMD:GNSS ON` session first so
+the UART closes before the receiver loses power, then writes the expander pin
+low **whatever the mask says**, and zeroes the mask. Forced on purpose:
+`t5s3RailHold()` skips the expander when the mask already reads empty, and the
+mask is RAM, so after a soft reset (panic, `ESP.restart()`) it reads empty
+while the expander still holds the rail up. The `LORA_RST` hold stays: it is
+what keeps the radio off the card's bus if the rail write ever fails. The log
+says `sleep: GNSS/LoRa rail cut (users were 0x.., write ok)`.
+
+**What the rail does not explain.** The rail's cost is measured: about 7 mA at
+VBUS on board B with the receiver tracking (`docs/gnss.md`, "What the window
+costs"), against 29 mA by datasheet. Either way it is a fraction of 76 mA.
+**So the fix is necessary and very likely not sufficient. `[open]`** --
+the remainder is unexplained. Candidates, none checked: the panel PMIC
+(TPS65185, driven through the same expander, `PCA9535_IO13_TPS_PWRUP` and
+`PCA9535_IO15_TPS_WAKEUP`) left awake by `display.deepSleep()`; the board
+waking repeatedly through the night and sleeping again, which the card's
+`power.csv` would show as boots; the SX1262 sitting powered in reset. What
+settles it is the A/B below, then the same sleep with the rail known down.
+
+**Hardware status: built, not yet run.** Firmware `gnss-rail-sleep-cut`
+`4137bed1` builds clean in `t5s3pro`, `default` and `simulator`. The A/B
+planned on board A: same start state, sleep from the map with GNSS on for 30
+to 60 min, `rm_mah` before and after, once on `a302947c` and once on the fix.
+`CMD:SDBUS` read right after the wake also says what the rail did asleep:
+`setup()` does not touch `IO00` (read off the code: only `BoardT5S3::begin()`
+writes it at boot, and this firmware never calls that), so `rail=` still holds
+the sleep's level.
+
 ## The board's own floor is unpriced, and it bounds every sleep state
 
 **Read off the code 2026-08-19. Open on hardware.**
