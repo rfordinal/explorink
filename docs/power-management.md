@@ -2078,6 +2078,51 @@ Home, so the boot-side `gpio_hold_dis()` before `gpio.begin()` works. **About
 30 mA at VBUS stays `[open]`.** The baseline matched the afternoon's 34.29 mA,
 so the instrument and the board did not drift between the runs.
 
+**The same sleep on the cell: single-digit mA, not 30. Measured 2026-12-10
+night (T-2146).** Board A, `d3cd73ab` (code-identical to `develop`
+`878b1e2a`). VBUS switched off at the cable for the whole leg: the meter read
+at most 0.029 V for the hour, and the charger said `vbus_stat=0 pg=0`. Same
+state as the meter legs: map, GNSS on, then BOOT held. The log read the rail
+cut (`users were 0x04, write ok`) and `GT911 parked (... sleep cmd ok ...)`.
+Instrument: the BQ27220's `rm_mah`, on the cell.
+
+| point | time | `rm_mah` | awake draw |
+|---|---|---|---|
+| last read before sleep | 20:55:35 | 1227 | about 93 mA, 41 s to sleep |
+| deep sleep | 20:56:16 to 21:56:37 (60.3 min) | | |
+| first read after wake | 21:57:48 | 1220 | about 85 to 93 mA, 72 s, two boots |
+
+The drop is 7 mAh, plus or minus 1 at each end. About 2.8 mAh of it is the
+113 s awake. That leaves **about 4 mAh in the hour asleep: about 4 mA, range 2
+to 6 mA.** One caveat bounds it from below: the gauge is sealed and its
+`Deadband` is unread, probably TI's 5 mA (parent `docs/t5s3-power-path.md`,
+"Deadband, 5 mA"). If it is 5 mA and the sleep current sits under it, the gauge
+integrated nothing asleep and the 4 mAh is quantization. Then the number is
+"under 5 mA" with no lower bound. Either way the reading is the same: **the
+cell sees single-digit mA in deep sleep.** The 30.1 mA at VBUS for the same
+build and state is not the board.
+
+What that means:
+
+1. **The VBUS meter is an A/B instrument here, not the rider's number.** Its
+   deltas (T-2145's 32 mA, the GT911's 4.2 mA) are real changes of state. Its
+   absolute holds about 25 mA that the cell does not pay. That 25 mA sits on
+   the VBUS path: the charger's converter at light load with `CHARGE OFF`, and
+   whatever else hangs on VBUS. What it is: `[open]`, and it does not reach a
+   rider on battery. It is not a constant offset either. Before T-2145 the
+   cell paid about 76 mA overnight against 66 mA at VBUS. After both fixes it
+   pays about 4 against 30. So the cell's own saving was about 70 mA, against
+   36 mA seen at VBUS. Why the two instruments disagree in different
+   directions: `[open]`.
+2. **On battery, 1,372 mAh (the gauge's `fcc`) at 4 mA is about 14 days
+   asleep, and at 5 mA about 11.** OpenTrailPaper's 2.5 mA and the vendor's
+   0.87 mA are still below us, but the gap is a few mA, not 30.
+3. **The gauge cannot close that gap as configured.** A longer leg narrows the
+   quantization, but not the deadband. LilyGo's factory image writes
+   `Deadband` 1 mA (parent `docs/t5s3-power-path.md`). Writing the same at
+   boot is the cheapest instrument for the last few mA, and it needs the
+   gauge unsealed first.
+
 **Two side findings from the same run.** After every wake from deep sleep,
 `CMD:` went unanswered on Home. Once (fix build) the firmware said why:
 `serial head byte 0x5B ([), 16 pending, unconsumed for 5 s -- draining it`,
