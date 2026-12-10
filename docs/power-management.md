@@ -1519,7 +1519,8 @@ cell. On each: Warn after six samples with the popup painted over 5 s later,
 Shed (LoRa `ready=1` to `ready=0` and `CMD:LORA ON` refused, T5 S3 Pro only),
 Cut to "Battery empty" on the panel, the next power press refused in the boot
 log (`boot: cell 3150 mV ... boot refused`), the press after that booting to
-Home. **Not measured:** a real cell crossing any threshold.
+Home. **A real cell** crossed every threshold once, on `x4pro`, 2026-12-09 ("A
+real cell through the ladder: X4 Pro" below). On a T5 S3 Pro, not yet.
 
 **Second pass the same day, after the review fixes** (firmware `aa77845c`, same
 three boards): an open map menu survives the popup (`t5s3pro-b`, `x4pro`);
@@ -1555,7 +1556,11 @@ All four are loaded terminal voltage on a running device.
 
 - **3450** is where the SDK's Li-ion table already puts 0 %
   (`freeink-sdk/libs/hardware/BatteryMonitor/src/BatteryMonitor.cpp`, the 3450 mV
-  anchor), so the warning and the empty icon agree.
+  anchor), so the warning and the empty icon agree **where the percent comes
+  from that table**. Not on the X4 Pro: its percent is the CW2017 gauge's own
+  `SOC` register (`HalPowerManager::getBatteryPercentage()`, the `gaugeAddr`
+  branch), and on `x4pro`'s real drain `batt_pct` read **8** at the Warn row
+  (3448 mV) and first read 0 at 3383 mV.
 - **3200** is 50 mV above the BQ27220's default `SYSDWN` set point (3150 mV,
   SLUUBD4A data memory 0x9240-0x9243) and 100 mV above Meshtastic's default
   cutoff. `SYSDWN` is a status flag on the gauge's interrupt pin and cuts
@@ -1574,6 +1579,67 @@ All four are loaded terminal voltage on a running device.
 **Price of a cut this high:** a cold cell sags several hundred mV under load
 (board A, boot 330, sub-zero: 4180 to 3525 mV in one minute), so the cut can
 leave capacity unused in winter. That is the safe failure.
+
+### A real cell through the ladder: X4 Pro
+
+**Measured on `x4pro`, 2026-12-09 to 2026-12-10**, firmware
+`lowvolt-shipmode-x4pro` (`e53e4248`; its only difference from `develop`
+`a302947c` is the `#if FREEINK_DEVICE_LILYGO` block in `setup()`, which the
+`x4pro` env does not define). Instrument: the card's `power.csv`, pulled over
+File Transfer afterwards. `batt_mv` there is the CW2017 gauge's `VCELL`,
+`batt_pct` its `SOC` register, one row a minute plus the forced rows. The
+rows are in the parent repo, `docs/power-runs/run11-2026-12-09-x4pro-lowvolt-drain.csv`.
+
+Load: the map up with BLE advertising and no phone (`ble=1`; the map's
+`preventAutoSleep()` kept it awake all night), frontlight at 100 % (the boot
+log's `FrontlightMgr apply: brightness=100`). Unplugged at about 17:04 from a
+full cell, 4286 mV.
+
+| event | uptime | `batt_mv` | `batt_pct` | `lv_rung` |
+|---|---|---|---|---|
+| unplugged | ~250 s | 4282 to 4259 | 100 | 0 |
+| Warn | 36747 s (10 h 12 min) | 3448 | 8 | 1 |
+| Shed | 40349 s (11 h 12 min) | 3339 | 0 | 2 |
+| Cut, forced row | 41283 s (11 h 28 min) | 3182 | 0 | 3 |
+| refused boot, forced row | 3 s | 3274 | 0 | 3 |
+| boot on the cable | 3 s | 3529 | 0 | 0 |
+| boot on the cell after 32 min of charge | 3 s | 3575 | 18 | 0 |
+
+- **Each rung reached its row one row after the first steady row below its
+  threshold**, as six samples a minute apart from it predict: Warn after 3449
+  (36687 s), Shed after 3348 (40289 s). Warn to Shed 60 min, Shed to Cut
+  15.6 min, Warn to Cut 75.6 min at this load. The cell falls off the knee
+  below about 3330 mV: 3339 to 3182 mV in the last 16 min, 3 to 5 mV a minute
+  at the start of that span and 13 to 18 at the end.
+- **The cut fired 33 to 93 s after the first sample below 3200 mV**: the row at
+  41190 s read 3205, the one at 41250 s read 3192, and the forced row came at
+  41283 s. Six samples 10 s apart is 60 s, so the count ran as designed.
+- **The panel held "Battery empty. Charge to use."** the next morning. The cut
+  is deep sleep here: no battery disconnect is known on the X4 Pro ("The cut"
+  below).
+- **One power press on the cell, about three hours later, was refused.** The
+  boot guard's forced row reads 3274 mV: the cell had rebounded 92 mV at rest
+  and was still under the 3300 mV clear threshold, which is the case the
+  threshold exists for. The panel kept the message. No serial log of that boot
+  exists (no cable); the row is the evidence.
+- **A USB plug alone does not bring an X4 Pro back from the cut.** The plug
+  woke the chip, the boot log ended at `Verifying power button press duration`,
+  and the board went back to sleep before the guard ran: no `power.csv` row, no
+  repaint. A power press with the cable in then booted to Home with `LOWV boot:
+  cell 3529 mV ... external power 1`; the guard never refuses on external power
+  (`lowvolt::bootRefused()`). So the rider plugs in and presses, which is how
+  the X4 Pro wakes from any sleep. The T5 S3 Pro differs: its cold boot skips
+  the hold check, so a plug boots it.
+- **After 32 min on the cable** (3529 to 3737 mV and 0 to 18 % while charging,
+  charger-raised readings), the board was slept, unplugged and woken on the
+  cell: Home at 3575 mV, `rung=0`, then the map on battery for about five minutes and
+  File Transfer, `uptime` unbroken at 402 s (`/api/status`). No re-trip, no
+  boot loop.
+
+**Not measured here:** the board's draw during the night's deep sleep after
+the cut, and the cell's resting voltage at any moment (every reading is under
+some load). A full cell with the cable in read `ext=0` at the start: see
+"External power is detected imperfectly" below.
 
 ### Why a rung needs a minute, and why it never releases on voltage
 
@@ -1764,6 +1830,11 @@ cannot happen, because a charger in front of a cell below 3.45 V is charging.
 On a bench, `CMD:CHARGE OFF` then `ON` restarts charging on a T5 S3 Pro and
 releases the rung within one sample (measured on `t5s3pro-b`); elsewhere, reset
 the board after a SIM walk.
+
+The X4 Pro reads the same way: on 2026-12-09 `x4pro` answered `CMD:LOWVOLT`
+with `ext=1` at 4293 mV and, two minutes later with the cable still in,
+`ext=0` at 4286 mV, once its charger had terminated. So the ladder counts
+samples on a full X4 Pro sitting on its cable. Harmless at 4.2 V.
 
 ### A foreign popup needs a full repaint on the map
 
