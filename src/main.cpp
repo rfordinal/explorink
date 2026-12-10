@@ -3575,6 +3575,64 @@ static void t5s3RailCutForSleep() {
 }
 #endif
 
+#if FREEINK_DEVICE_LILYGO
+// Park the GT911 touch controller for deep sleep (T5 S3 Pro, T-2146).
+//
+// Why: nothing else stops it. The GT911 sits on the always-on 3V3 with no
+// switched rail on this board (BoardConfig LILYGO_T5_PRO_GT911: powerEnable
+// unassigned), so the SDK's powerDownRailsForSleep() has nothing to cut and the
+// controller keeps scanning the glass all night. With the GNSS/LoRa rail cut
+// (T-2145), board A still drew 34.3 mA at VBUS in deep sleep, 2026-12-10, USB
+// meter, charging off. Every other firmware for this board parks it first:
+// LilyGo's factory ui_sleep(), OpenTrailPaper's shutdownDevice() and
+// T5-Offline-GPS's powerOff() all send the GT911 sleep command (SensorLib
+// TouchDrvGT911::sleep(): INT driven low, then 0x05 to command register 0x8040),
+// and the first two also hold TOUCH_RST low through the sleep. This copies the
+// vendor's sequence.
+//
+// The reset hold has a boot half: a held pad ignores digitalWrite(), so the
+// GT911's reset-and-address dance in beginGt911() would be a no-op and touch
+// would never come back. setup() releases this pad before gpio.begin() for that
+// reason, the same pairing LORA_RST has.
+static void t5s3TouchSleepForSleep() {
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) return;
+  const auto& t = BoardConfig::ACTIVE.touch;
+  if (t.reset < 0) return;
+
+  uint8_t addr = 0;
+  for (const uint8_t a : {t.i2cAddress, t.i2cAddressAlt}) {
+    if (a == 0) continue;
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      addr = a;
+      break;
+    }
+  }
+  bool cmdOk = false;
+  if (addr != 0) {
+    if (t.irq >= 0) {
+      pinMode(t.irq, OUTPUT);
+      digitalWrite(t.irq, LOW);
+    }
+    Wire.beginTransmission(addr);
+    Wire.write(0x80);  // command register 0x8040, high byte first
+    Wire.write(0x40);
+    Wire.write(0x05);  // enter sleep
+    cmdOk = (Wire.endTransmission() == 0);
+  }
+
+  // Reset held low whatever the command did: a GT911 that missed the sleep
+  // command is still stopped by its reset, which is the stronger of the two.
+  gpio_hold_dis(static_cast<gpio_num_t>(t.reset));
+  pinMode(t.reset, OUTPUT);
+  digitalWrite(t.reset, LOW);
+  gpio_hold_en(static_cast<gpio_num_t>(t.reset));
+  gpio_deep_sleep_hold_en();
+  LOG_INF("MAIN", "sleep: GT911 parked (addr 0x%02X, sleep cmd %s, RST%d held low)", static_cast<unsigned>(addr),
+          addr == 0 ? "skipped, no ACK" : (cmdOk ? "ok" : "FAILED"), static_cast<int>(t.reset));
+}
+#endif
+
 // Enter deep sleep mode.
 //
 // `message`, when given, replaces the sleep screen with a full-screen line of
@@ -3676,6 +3734,12 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, boo
   // (t5s3RailCutForSleep() has the measurement). The NRESET hold above stays:
   // it is what keeps the radio off the card's bus if this write ever fails.
   t5s3RailCutForSleep();
+#endif
+#if FREEINK_DEVICE_LILYGO
+  // After the rail cut: both run on the same I2C bus, and the expander write
+  // matters more if the bus is going to misbehave. t5s3TouchSleepForSleep()
+  // has the measurement.
+  t5s3TouchSleepForSleep();
 #endif
 
   halTiltSensor.deepSleep();
@@ -3955,6 +4019,16 @@ void setup() {
   loraServiceBegin();
 #endif
 
+#if FREEINK_DEVICE_LILYGO
+  // Before gpio.begin(), which runs the GT911's reset-and-address dance:
+  // enterDeepSleep() holds TOUCH_RST low (t5s3TouchSleepForSleep()), a held pad
+  // ignores digitalWrite(), and without this release touch would never come back
+  // after a sleep. The hold outlives the wake, which is why it is released here
+  // and not left to the deep-sleep hold switch further down.
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && BoardConfig::ACTIVE.touch.reset >= 0) {
+    gpio_hold_dis(static_cast<gpio_num_t>(BoardConfig::ACTIVE.touch.reset));
+  }
+#endif
   gpio.begin();
   powerManager.begin();
   frontlight.begin();
