@@ -1950,27 +1950,67 @@ low **whatever the mask says**, and zeroes the mask. Forced on purpose:
 mask is RAM, so after a soft reset (panic, `ESP.restart()`) it reads empty
 while the expander still holds the rail up. The `LORA_RST` hold stays: it is
 what keeps the radio off the card's bus if the rail write ever fails. The log
-says `sleep: GNSS/LoRa rail cut (users were 0x.., write ok)`.
+says `sleep: GNSS/LoRa rail cut (users were 0x.., write ok)`, but that line
+never reaches a USB host: the port drops before it flushes, and the existing
+`Entering deep sleep` line a few calls later is missing the same way. The proof
+that the cut ran is `CMD:SDBUS` after the wake, below.
 
-**What the rail does not explain.** The rail's cost is measured: about 7 mA at
-VBUS on board B with the receiver tracking (`docs/gnss.md`, "What the window
-costs"), against 29 mA by datasheet. Either way it is a fraction of 76 mA.
-**So the fix is necessary and very likely not sufficient. `[open]`** --
-the remainder is unexplained. Candidates, none checked: the panel PMIC
-(TPS65185, driven through the same expander, `PCA9535_IO13_TPS_PWRUP` and
-`PCA9535_IO15_TPS_WAKEUP`) left awake by `display.deepSleep()`; the board
-waking repeatedly through the night and sleeping again, which the card's
-`power.csv` would show as boots; the SX1262 sitting powered in reset. What
-settles it is the A/B below, then the same sleep with the rail known down.
+**The fix, measured on hardware, 2026-12-10.** Board A, instrument the FNB58
+USB meter (`tools/usbmeter_read.py` in the parent repo) on VBUS, with
+`CMD:CHARGE OFF` first. Charging off opens the BATFET, so VBUS carries the
+whole board and the cell is out of the path (`docs/charge-control.md`). Each
+leg: map with GNSS on, sleep by the button the firmware logs as `Power (6)`,
+cable in, then the mean of 100 to 140 s of deep sleep, starting 20 s after the
+USB port dropped.
 
-**Hardware status: built, not yet run.** Firmware `gnss-rail-sleep-cut`
-`4137bed1` builds clean in `t5s3pro`, `default` and `simulator`. The A/B
-planned on board A: same start state, sleep from the map with GNSS on for 30
-to 60 min, `rm_mah` before and after, once on `a302947c` and once on the fix.
-`CMD:SDBUS` read right after the wake also says what the rail did asleep:
-`setup()` does not touch `IO00` (read off the code: only `BoardT5S3::begin()`
-writes it at boot, and this firmware never calls that), so `rail=` still holds
-the sleep's level.
+| leg | firmware | rail asleep | VBUS asleep | `rail=` after wake |
+|---|---|---|---|---|
+| A | `a302947c`, linger 300 s (default) | held | **66.0 mA** (64.5..75.3) | 1 |
+| control | `a302947c`, `CMD:GNSS LINGER 0` | cut by the linger path | **34.3 mA** (34.2..34.5) | -- |
+| fix | `gnss-rail-sleep-cut` `4137bed1`, linger 300 s | cut by `t5s3RailCutForSleep()` | **34.3 mA** (34.2..34.4) | 0 |
+
+So the fix does what the control does on the old build: it saves about
+**32 mA at VBUS asleep**, half the sleep draw. Awake on the map the same board
+drew about 106 mA at VBUS. The overnight cell drain (76 mA) and leg A (66 mA at
+5.04 V, about 330 mW) are the same size, so this VBUS number tracks the cell
+drain closely enough for an A/B. It is not the cell current: the charger's own
+conversion sits in it.
+
+**The rail's sleep cost is bigger than its awake cost. `[open]`** 32 mA asleep
+against about 7 mA awake with the receiver tracking (`docs/gnss.md`, "What the
+window costs", board B, also at VBUS). In sleep the SX1262 is in reset
+(`LORA_RST` held low) and the L76K has no UART partner. Either could draw more
+there than awake; not separated.
+
+**The gauge cannot run this A/B.** A 40 min gauge leg on `a302947c`, same
+state, cable out, read `rm_mah` 1196 to 1181. That gives 17 to 26 mA depending
+on when the cable came out, against 66 mA on the meter for the same state.
+The BQ27220's 5 mA deadband (parent `docs/usb-power-meter.md`, "The gauge's
+floor is a lie") also means a leg near the vendor's 1 mA would read no change
+at all. Use the gauge only for overnight-scale drains, like the 76 mA that
+found this.
+
+**What the rail does not explain: 34 mA at VBUS stays in deep sleep, on both
+builds. `[open]`** It is about 40 times the vendor's 0.87 mA. The 2026-12-04
+estimate of the rail's cost (7 mA) had made the rail look like a tenth of the
+problem. The meter shows it was half, and the other half is still there.
+Candidates, none checked: the panel PMIC (TPS65185, driven through the same
+expander, `PCA9535_IO13_TPS_PWRUP` and `PCA9535_IO15_TPS_WAKEUP`) left awake by
+`display.deepSleep()`; another expander output left driving a load; the
+charger's own draw with the BATFET open and VBUS present, which a VBUS meter
+cannot separate from the board. The board did not boot during any leg: the
+USB port stayed gone, and the two rail-down traces stayed inside 34.2 to
+34.5 mA. What
+settles it: the same sleep with each candidate forced off, one at a time, on
+the meter.
+
+**Two side findings from the same run.** After every wake from deep sleep,
+`CMD:` went unanswered on Home. Once (fix build) the firmware said why:
+`serial head byte 0x5B ([), 16 pending, unconsumed for 5 s -- draining it`,
+and it still did not answer after the drain. A DTR/RTS pulse brought it back
+both times (parent `docs/synchro.md`, "One stray byte wedges `CMD:`"). And
+`CMD:CHARGE ON` leaves the charger watchdog at `wd_s=0`, by design (see the
+`CHARGE` handler).
 
 ## The board's own floor is unpriced, and it bounds every sleep state
 
