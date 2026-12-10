@@ -1950,10 +1950,11 @@ low **whatever the mask says**, and zeroes the mask. Forced on purpose:
 mask is RAM, so after a soft reset (panic, `ESP.restart()`) it reads empty
 while the expander still holds the rail up. The `LORA_RST` hold stays: it is
 what keeps the radio off the card's bus if the rail write ever fails. The log
-says `sleep: GNSS/LoRa rail cut (users were 0x.., write ok)`, but that line
-never reaches a USB host: the port drops before it flushes, and the existing
-`Entering deep sleep` line a few calls later is missing the same way. The proof
-that the cut ran is `CMD:SDBUS` after the wake, below.
+says `sleep: GNSS/LoRa rail cut (users were 0x.., write ok)`. Do not count on
+seeing it over USB: the port drops as the chip sleeps, and on 2026-12-10 the
+last lines (this one, `Entering deep sleep`) reached the host in one sleep of
+three on board A. The proof that the cut ran is `CMD:SDBUS` after the wake,
+below.
 
 **The fix, measured on hardware, 2026-12-10.** Board A, instrument the FNB58
 USB meter (`tools/usbmeter_read.py` in the parent repo) on VBUS, with
@@ -2057,14 +2058,36 @@ Sources: `Xinyuan-LilyGO/T5S3-4.7-e-paper-PRO` branch `H752-01`,
    SD CS held high. Two of three do the first, one the second.
 
 So the order for T-2146: the GT911 sleep plus `TOUCH_RST` held low first, on
-the meter, the same legs as T-2145. Then a readback of the PMIC and the
-expander's port 1 before sleep. Then the frontlight and SD holds.
+the meter, the same legs as T-2145 (done: 4.2 mA, below). Then a readback of
+the PMIC and the expander's port 1 before sleep. Then the frontlight and SD
+holds.
+
+**The GT911, measured 2026-12-10 evening (T-2146).** Board A, same
+instrument and legs as T-2145 above, both legs within ten minutes:
+
+| leg | firmware | VBUS asleep (60 s on) |
+|---|---|---|
+| baseline | `develop` `b5597523` (rail cut, GT911 left running) | **34.32 mA** (34.21..34.46) |
+| GT911 parked | `t2146-sleep-floor-prior-art` `d3cd73ab` | **30.13 mA** (30.05..30.20) |
+
+So parking the GT911 (`t5s3TouchSleepForSleep()`: sleep command, then
+`TOUCH_RST` held low) saves **about 4.2 mA at VBUS**. Real, and well short of
+the 34 mA. The log read `sleep: GT911 parked (addr 0x5D, sleep cmd ok, RST9
+held low)`. Touch came back after the wake: three taps logged within 5 s of
+Home, so the boot-side `gpio_hold_dis()` before `gpio.begin()` works. **About
+30 mA at VBUS stays `[open]`.** The baseline matched the afternoon's 34.29 mA,
+so the instrument and the board did not drift between the runs.
 
 **Two side findings from the same run.** After every wake from deep sleep,
 `CMD:` went unanswered on Home. Once (fix build) the firmware said why:
 `serial head byte 0x5B ([), 16 pending, unconsumed for 5 s -- draining it`,
 and it still did not answer after the drain. A DTR/RTS pulse brought it back
-both times (parent `docs/synchro.md`, "One stray byte wedges `CMD:`"). And
+both times (parent `docs/synchro.md`, "One stray byte wedges `CMD:`"). It
+happened again after the evening's GT911 wake (`0x5B`, 17 pending). `0x5B` is
+`[`, the first byte of every line this firmware logs, so the bytes look like
+the board's own output coming back. Hypothesis, not tested: the host tty echoes
+the boot log back in the moment between the capture opening the port and
+setting raw mode. And
 `CMD:CHARGE ON` leaves the charger watchdog at `wd_s=0`, by design (see the
 `CHARGE` handler).
 
