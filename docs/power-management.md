@@ -555,6 +555,101 @@ is failing every time on this build, the bars will sit at whatever they were
 on the last connect and never move, which is still wrong, just a different
 wrong. That underlying failure is still open, still here.
 
+## Temperature in power.csv
+
+**Added 2026-12-12, T-2147. Built, host-tested, not yet run on a board.**
+Every cold-weather claim before this rested on a rider's word: the T5 S3 Pro
+failed on a ride at about -5 C and no row on its card said so (parent
+`docs/TODO.md`, BUG-040). `power.csv` now ends with two columns after
+`lv_rung`:
+
+| column | source | unit |
+|---|---|---|
+| `gauge_temp_c` | the fuel gauge's temperature register (`src/BoardTemps.cpp`, `gaugeDeciC()`) | C, one decimal |
+| `die_temp_c` | the ESP32's on-chip sensor (`src/BoardTemps.cpp`, `dieDeciC()`) | C, one decimal |
+
+**An empty field means no reading**: no source on this board, a failed read, or
+a value outside -50.0..130.0 C (`src/TempReading.h`, `plausibleOrNone()`). It
+is never written as `0.0`, because 0.0 C is a real winter reading. The window
+exists for the two words a failed BQ27220 read produces, `0x0000` (-273.1 C)
+and `0xFFFF` (+6280.4 C).
+
+**Neither column is the air.** They err in different directions, so both are
+logged and named rather than one picked.
+
+### What `gauge_temp_c` reads, per board
+
+| board | gauge | register | what it measures |
+|---|---|---|---|
+| T5 S3 Pro | BQ27220 | `Temperature()`, 0x06, 0.1 K | the gauge's internal sensor when Operation Config A `[TEMPS]` is clear, a thermistor when it is set (SLUUBD4A Table 2-5). Clear in both known tables, unread on a board, see below |
+| X3 | BQ27220 | same | same. Its gauge carries TI's default 3000 mAh (`src/main.cpp`, above `cellMah()`), which suggests TI's default Operation Config A as well. A guess until read |
+| X4 Pro | CW2017 | `TEMP`, 0x06, one byte | a battery NTC on the gauge's `TS` pin, per the CW2017 datasheet. `[open]`, see below |
+| X4 | none (ADC) | -- | empty |
+
+**Both tables we know of select the gauge's own sensor; a bench read
+confirms it per board.** SLUUBD4A's default for Operation Config A is
+`0x0484` (data memory 0x9206), and LilyGo's factory table for the T5 S3 Pro
+writes `0x0C8C` (parent `docs/t5s3-power-path.md`, "LilyGo's own repo for this
+exact board does provision the gauge"). Both have bit 7 of the high byte,
+`[TEMPS]`, clear (SLUUBD4A 4.1.2, Table 4-2), so `Temperature()` is the
+gauge's internal sensor on the PCB, not the cell. What a given board's gauge
+actually holds is still a read, not a derivation, so `CMD:BATT` now prints
+`temp_c` (0x06) beside `int_temp_c` (0x28, `InternalTemperature()`, always the
+internal sensor, SLUUBD4A 2.19). Equal on a board settles it there. On the
+T5 S3 Pro the battery connector's NTC pin goes to the BQ25896 charger's divider
+(parent `docs/t5s3-power-path.md`, "The NTC divider"), not to the gauge --
+read off the schematic, not tested.
+
+The register is unsigned 0.1 K. Subtracting 2731 leaves a +0.05 C bias, half
+the register's resolution (`src/TempReading.h`, `bq27220DeciKToDeciC()`).
+
+**SLUUBD4A contradicts itself about `[WRTEMP]`.** Table 2-5 heads that column
+"Operation Config B [WRTEMP]"; section 4.1.2 puts `WRTEMP` at bit 0 of
+Operation Config A's high byte. Nothing here sets it, so it does not change
+the reading, but read 4.1.2 before writing it.
+
+**The CW2017 reading is `[open]` twice.** The register map came from Ghidra
+on the X4 Pro's OEM firmware (`freeink-sdk`
+`libs/hardware/BatteryMonitor/src/BatteryMonitor.cpp`, the CW2017 block), and
+that map has no TEMP entry. Address 0x06 and the formula `-40 + raw / 2` C
+come from CellWise's CW2017 datasheet (CW2017-DS V1.0) as found by a research
+pass on 2026-12-12; nobody here has opened that PDF yet. What a CW2017 reads
+with no NTC on `TS` is not documented there either, and nobody knows whether
+the X4 Pro's cell carries one. The first X4 Pro row settles part of it: a
+value that follows the room is an NTC, a pinned value is not.
+
+### What `die_temp_c` reads
+
+The ESP32's internal sensor, through the IDF driver (`esp_driver_tsens`,
+pinned IDF 5.5.2). Same code on the C3 and the S3: both have
+`SOC_TEMP_SENSOR_SUPPORTED` and the same range table.
+
+- **Range and error**, from the pinned IDF
+  (`components/soc/esp32s3/temperature_sensor_periph.c` and the `esp32c3`
+  twin): +-1 C over -10..80 C, +-2 C over -30..50 C, +-3 C over -40..20 C. The
+  sensor measures -40..125 C
+  (`hal/esp32s3/include/hal/temperature_sensor_ll.h`,
+  `TEMPERATURE_SENSOR_LL_MEASURE_MIN/MAX`).
+- **The install range does not clip a cold reading.** It is installed for
+  -10..80 C, the 1 C range, and the IDF re-selects the range on every read
+  that falls outside it (`components/esp_hw_support/sar_periph_ctrl_common.c`,
+  `temp_sensor_get_raw_value()`).
+- **Enabled only for each read**, then disabled. Arduino's `temperatureRead()`
+  (`cores/esp32/esp32-hal-misc.c`) enables it once and never disables it,
+  which holds the SAR power claim for the whole boot
+  (`sar_periph_ctrl_common.c`, `temperature_sensor_power_acquire()`). On the
+  C3 that claim is shared with the ADC through a reference count
+  (`adc_apb_periph_claim()`), so the X4's battery ADC is not disturbed.
+- **It runs warm.** The sensor sits in the chip doing the work, so under load
+  it reads above the board around it. By how much on our boards is
+  unmeasured. A leg with the board idle and a leg on the map at the same
+  room temperature would put a number on it.
+
+### Cost
+
+One I2C read and one sensor read a minute, with the row
+(`src/PowerLog.cpp`). About 10 more bytes a row on the card.
+
 ## Charging cannot be turned off in software (X4)
 
 **Read off the board profile, 2026-08-11.** `XTEINK_X4` in

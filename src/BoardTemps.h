@@ -13,10 +13,12 @@
 // - gauge: the fuel gauge's own reading. On a BQ27220 (T5 S3 Pro, X3) that is
 //   Temperature(), which is the gauge's internal die sensor unless Operation
 //   Config A [TEMPS] selects a thermistor (SLUUBD4A Table 2-5, 4.1.2; default
-//   0x0484 has TEMPS clear). Which one a given board's data memory selects is
-//   `[open]` -- CMD:BATT prints Temperature() beside InternalTemperature() to
-//   settle it. On the X4 Pro's CW2017 it is TEMP (0x06), which reads a battery
-//   NTC on the TS pin. The X4 has no gauge and logs none.
+//   0x0484 has TEMPS clear, and so does LilyGo's 0x0C8C). What a given board's
+//   gauge holds is still read, not assumed: CMD:BATT prints Temperature()
+//   beside InternalTemperature(), and equal means the gauge's own die. On
+//   the X4 Pro's CW2017 it is TEMP (0x06), which reads a battery NTC on the
+//   TS pin [open: docs/power-management.md, "Temperature in power.csv"]. The
+//   X4 has no gauge and logs none.
 // - die: the ESP32's on-chip sensor. Every board has one. It sits inside the
 //   chip doing the work, so under load it reads above the board around it.
 //
