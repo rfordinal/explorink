@@ -7,8 +7,10 @@
 #include <Logging.h>
 #include <PowerTelemetry.h>
 
+#include "BoardTemps.h"
 #include "GnssAccess.h"
 #include "LowVoltageLadder.h"
+#include "TempReading.h"
 
 namespace {
 
@@ -72,6 +74,13 @@ constexpr const char* kHeader =
     // after a dead ride says whether the floor fired or the hardware ended it --
     // the question run10 could only answer by the absence of any floor at all.
     ",lv_rung"
+    // After lv_rung, for the same reason lv_rung went last. Tenths of a degree
+    // C, empty when the board has no such source or the read failed -- never
+    // 0.0, which is a real winter reading. Two columns because neither is the
+    // air and they err in opposite directions (BoardTemps.h): the gauge's
+    // reading, and the ESP32 die, which runs warm under load. T-2147: every
+    // cold-weather claim before this rested on a rider's word (BUG-040).
+    ",gauge_temp_c,die_temp_c"
     "\n";
 
 // 0 = BLE stack down, 1 = advertising with nobody connected, 2 = a central is
@@ -167,6 +176,12 @@ void PowerLog::tick(bool force) {
               static_cast<unsigned>(gfix.quality));
 #endif
   file.printf(",%u", static_cast<unsigned>(lowvolt::currentRungForLog()));
+  // The widest value formatDeciC() lets through is "-50.0" (TempReading.h).
+  char gaugeText[8];
+  char dieText[8];
+  tempreading::formatDeciC(boardtemps::gaugeDeciC(), gaugeText, sizeof(gaugeText));
+  tempreading::formatDeciC(boardtemps::dieDeciC(), dieText, sizeof(dieText));
+  file.printf(",%s,%s", gaugeText, dieText);
   file.print('\n');
 
   // Explicit: the row must be on the card before the next one is due, and this
