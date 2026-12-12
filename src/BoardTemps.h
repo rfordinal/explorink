@@ -7,8 +7,8 @@
 //
 // **Two sources, because neither is the air.** The Prague ride failed at
 // about -5 C and no row on the card could say so (parent docs/TODO.md,
-// BUG-040). Neither source below is an ambient thermometer, and they err in
-// different directions, so both are logged and named rather than one picked:
+// BUG-040). Neither source below is an ambient thermometer, and they sit in
+// different places, so both are logged and named rather than one picked:
 //
 // - gauge: the fuel gauge's own reading. On a BQ27220 (T5 S3 Pro, X3) that is
 //   Temperature(), which is the gauge's internal die sensor unless Operation

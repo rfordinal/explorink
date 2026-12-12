@@ -574,7 +574,7 @@ is never written as `0.0`, because 0.0 C is a real winter reading. The window
 exists for the two words a failed BQ27220 read produces, `0x0000` (-273.1 C)
 and `0xFFFF` (+6280.4 C).
 
-**Neither column is the air.** They err in different directions, so both are
+**Neither column is the air.** They sit in different places, so both are
 logged and named rather than one picked.
 
 ### What `gauge_temp_c` reads, per board
