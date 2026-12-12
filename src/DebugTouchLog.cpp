@@ -9,6 +9,14 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(__XTENSA__)
+#include <esp_cpu_utils.h>
+#include <esp_debug_helpers.h>
+#include <esp_memory_utils.h>
+#include <esp_private/freertos_debug.h>
+#include <xtensa_context.h>
+#endif
+
 namespace DebugTouchLog {
 namespace {
 
@@ -342,7 +350,9 @@ uint32_t gapCount[kGapBuckets] = {};
 uint32_t worstUs[kWorstGaps] = {};
 uint32_t worstAtMs[kWorstGaps] = {};
 uint32_t gapTotal = 0;
-uint32_t lastUpdateUs = 0;
+// volatile: the gap watcher reads it from the other core, and its address never
+// escapes this file, so without it the compiler may keep one read for good.
+volatile uint32_t lastUpdateUs = 0;
 
 // 2 ms: below it the wait is the mutex hand-off itself, not a frame being
 // waited out, and keeping those would fill the table with noise.
@@ -353,7 +363,90 @@ uintptr_t renderWaitPc[kWorstGaps] = {};
 uint32_t renderWaitOverFloor = 0;
 uint32_t renderWaitOver100ms = 0;
 
+constexpr uint8_t kTraces = 8;
+constexpr uint8_t kTraceDepth = 12;
+struct GapTrace {
+  uint32_t atMs;
+  uint32_t gapMs;
+  uint8_t state;  // eTaskState
+  uint8_t depth;
+  uint32_t pc[kTraceDepth];
+};
+GapTrace traces[kTraces] = {};
+uint8_t traceCount = 0;
+uint32_t tracesDropped = 0;
+portMUX_TYPE traceLock = portMUX_INITIALIZER_UNLOCKED;
+TaskHandle_t watchedLoop = nullptr;
+
+#if defined(__XTENSA__)
+void sampleLoopStack(uint32_t gapUs) {
+  GapTrace t = {};
+  t.atMs = millis();
+  t.gapMs = gapUs / 1000;
+  t.state = static_cast<uint8_t>(eTaskGetState(watchedLoop));
+  if (t.state != eRunning) {
+    TaskSnapshot_t snap = {};
+    if (vTaskGetSnapshot(watchedLoop, &snap) == pdTRUE) {
+      const auto* frame = reinterpret_cast<const XtExcFrame*>(snap.pxTopOfStack);
+      esp_backtrace_frame_t walk = {};
+      walk.pc = frame->pc;
+      walk.sp = frame->a1;
+      walk.next_pc = frame->a0;
+      // Every dereference below is behind esp_stack_ptr_is_sane(): if the task
+      // starts running mid-walk the values go stale, and a stale value must cost a
+      // wrong address in the table, never a load from outside RAM.
+      if (esp_stack_ptr_is_sane(walk.sp)) {
+        t.pc[t.depth++] = esp_cpu_process_stack_pc(walk.pc);
+        while (t.depth < kTraceDepth && walk.next_pc != 0 && esp_backtrace_get_next_frame(&walk)) {
+          t.pc[t.depth++] = esp_cpu_process_stack_pc(walk.pc);
+        }
+      }
+    }
+  }
+  portENTER_CRITICAL(&traceLock);
+  if (traceCount < kTraces) {
+    traces[traceCount++] = t;
+  } else {
+    ++tracesDropped;
+  }
+  portEXIT_CRITICAL(&traceLock);
+}
+
+void gapWatchTask(void*) {
+  uint32_t gapStartedAt = 0;
+  uint8_t samplesThisGap = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(50));
+    const uint32_t last = lastUpdateUs;
+    if (last == 0) continue;
+    const uint32_t gapUs = micros() - last;
+    if (gapUs < 300000) continue;
+    if (gapStartedAt != last) {
+      gapStartedAt = last;
+      samplesThisGap = 0;
+    }
+    // 300, 700, 1,100 ms in: the first says where it went, the later two whether
+    // it is still in the same place.
+    if (samplesThisGap >= 3 || gapUs < 300000u + 400000u * samplesThisGap) continue;
+    ++samplesThisGap;
+    sampleLoopStack(gapUs);
+  }
+}
+#endif
+
 }  // namespace
+
+void startGapWatch() {
+#if defined(__XTENSA__)
+  if (watchedLoop != nullptr) return;
+  watchedLoop = xTaskGetCurrentTaskHandle();
+  // The other core from the loop's, so the watcher runs while the loop is busy
+  // computing too; priority 2 so ordinary core-0 work cannot hold it off for a
+  // whole gap. 3 KB: one GapTrace on the stack plus the walk.
+  const BaseType_t otherCore = xPortGetCoreID() == 0 ? 1 : 0;
+  xTaskCreatePinnedToCore(gapWatchTask, "gapwatch", 3072, nullptr, 2, nullptr, otherCore);
+#endif
+}
 
 void noteRenderLockWait(uint32_t waitUs, uintptr_t callerPc) {
   if (waitUs < kRenderWaitFloorUs) return;
@@ -377,6 +470,7 @@ void noteRenderLockWait(uint32_t waitUs, uintptr_t callerPc) {
 }
 
 void noteUpdate() {
+  startGapWatch();
   const uint32_t now = micros();
   const uint32_t previous = lastUpdateUs;
   lastUpdateUs = now;
@@ -434,6 +528,24 @@ void reportGaps(Print& out) {
     if (renderWaitUs[i] == 0) break;
     out.printf("%u,%u,0x%08x\n", static_cast<unsigned>(renderWaitUs[i]), static_cast<unsigned>(renderWaitAtMs[i]),
                static_cast<unsigned>(renderWaitPc[i]));
+  }
+  GapTrace copy[kTraces];
+  uint8_t copied;
+  uint32_t dropped;
+  portENTER_CRITICAL(&traceLock);
+  copied = traceCount;
+  dropped = tracesDropped;
+  for (uint8_t i = 0; i < copied; ++i) copy[i] = traces[i];
+  traceCount = 0;
+  tracesDropped = 0;
+  portEXIT_CRITICAL(&traceLock);
+  out.printf("GAPTRACE:count=%u,dropped=%u (at_ms,gap_ms,state,pcs; state 0 running 1 ready 2 blocked 3 suspended)\n",
+             static_cast<unsigned>(copied), static_cast<unsigned>(dropped));
+  for (uint8_t i = 0; i < copied; ++i) {
+    out.printf("%u,%u,%u,", static_cast<unsigned>(copy[i].atMs), static_cast<unsigned>(copy[i].gapMs),
+               static_cast<unsigned>(copy[i].state));
+    for (uint8_t d = 0; d < copy[i].depth; ++d) out.printf(" 0x%08x", static_cast<unsigned>(copy[i].pc[d]));
+    out.printf("\n");
   }
   out.printf("LOOPGAP_END\n");
 

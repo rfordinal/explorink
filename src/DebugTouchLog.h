@@ -126,6 +126,28 @@ void reportGaps(Print& out);
 // one.
 void noteRenderLockWait(uint32_t waitUs, uintptr_t callerPc);
 
+// Where the loop task IS while the sampler goes unread (T-266 step 1).
+//
+// The first bench on 2026-12-12 answered the question above with a zero: no
+// main-task `RenderLock` wait over 2 ms on either S3 board, while the T5 S3 Pro
+// still lost 0.5 to 1 s of input after every map frame. Reading the loop for
+// the culprit is the slow way, so this asks the stack instead. A watcher task on
+// the other core checks the sampler every 50 ms; once a gap passes 300 ms it
+// snapshots the loop task's saved stack and keeps up to twelve return addresses,
+// at 300, 700 and 1,100 ms into the gap. `CMD:LOOPGAP` prints them as
+// `GAPTRACE` lines for `addr2line`.
+//
+// The state is printed with the trace because it changes what the trace means.
+// Blocked: the addresses are where it waits, and they are exact. Ready: it was
+// switched out mid-work, also exact. Running: its live frame is in the other
+// core's registers, so the saved one is stale and no addresses are kept -- the
+// state alone then says "computing, not waiting".
+//
+// Xtensa only (the S3 boards this flag is set on); the frame walk is the one
+// esp_backtrace_print_all_tasks() uses, components/esp_system/port/arch/xtensa/
+// debug_helpers.c, in the pinned ESP-IDF.
+void startGapWatch();
+
 #endif  // ENABLE_TOUCHLOG_CMD
 
 }  // namespace DebugTouchLog

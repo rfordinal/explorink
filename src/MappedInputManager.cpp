@@ -3,6 +3,7 @@
 #include "DebugTouchLog.h"
 
 #include <GfxRenderer.h>
+#include <Logging.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -140,6 +141,21 @@ constexpr unsigned long HOME_KEY_DOUBLE_TAP_WINDOW_MS = 500;
 // question decides whether the real answer is a minimum press width or rejecting
 // stale frames; this window is a filter over a noisy stream either way.
 constexpr unsigned long HOME_KEY_REFRACTORY_MS = 500;
+
+// One line per home-key event, raw and resolved, for the T-266 thumb counts.
+// Without it the log shows only a lock toggle, so a tap that became a Confirm, a
+// second tap swallowed by the refractory window and a hold that was ignored all
+// look the same: nothing. `since` is the gap to the previous raw tap, which is
+// what a missed double tap has to be judged against.
+#ifdef ENABLE_TOUCHLOG_CMD
+unsigned long lastRawHomeTapMs = 0;
+void logHomeKey(const char* event, unsigned long now) {
+  LOG_INF("HKEY", "%s since_tap=%lu", event, lastRawHomeTapMs != 0 ? now - lastRawHomeTapMs : 0UL);
+}
+#define HOMEKEY_LOG(event, now) logHomeKey(event, now)
+#else
+#define HOMEKEY_LOG(event, now) ((void)0)
+#endif
 }  // namespace
 
 bool MappedInputManager::hasTouch() const { return gpio.hasTouch(); }
@@ -195,16 +211,24 @@ void MappedInputManager::pumpHomeKey() const {
     if (!homeTapConsumedSinceDown) {
       homeLongResolved = true;
       homeRefractoryUntil = now + HOME_KEY_REFRACTORY_MS;
+      HOMEKEY_LOG("hold", now);
+    } else {
+      HOMEKEY_LOG("hold_ignored", now);
     }
     return;
   }
 
   if (gpio.wasHomeKeyTapped()) {
     homeTapConsumedSinceDown = true;
+    HOMEKEY_LOG("raw_tap", now);
+#ifdef ENABLE_TOUCHLOG_CMD
+    lastRawHomeTapMs = now;
+#endif
     // Inside the refractory window this is the tail of a gesture already
     // resolved, not a new one.
     if (homeRefractoryUntil != 0 && static_cast<long>(now - homeRefractoryUntil) < 0) {
       homeTapPendingSince = 0;
+      HOMEKEY_LOG("tap_swallowed_refractory", now);
       return;
     }
     if (homeTapPendingSince != 0) {
@@ -213,6 +237,7 @@ void MappedInputManager::pumpHomeKey() const {
       homeTapPendingSince = 0;
       homeDoubleTapResolved = true;
       homeRefractoryUntil = now + HOME_KEY_REFRACTORY_MS;
+      HOMEKEY_LOG("double", now);
     } else {
       homeTapPendingSince = now;
       // millis() can be 0 for one tick after boot, and 0 is this field's "no tap
@@ -235,6 +260,7 @@ void MappedInputManager::pumpHomeKey() const {
     // control that is still listened to, for exactly one thing.
     homeConfirmResolved = !TouchPolicy::locked();
     homeRefractoryUntil = now + HOME_KEY_REFRACTORY_MS;
+    HOMEKEY_LOG(homeConfirmResolved ? "confirm" : "confirm_dropped_locked", now);
   }
 }
 
