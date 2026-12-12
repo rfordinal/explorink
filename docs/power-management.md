@@ -557,7 +557,9 @@ wrong. That underlying failure is still open, still here.
 
 ## Temperature in power.csv
 
-**Added 2026-12-12, T-2147. Built, host-tested, not yet run on a board.**
+**Added 2026-12-12, T-2147. Run indoors on a T5 S3 Pro (board A) and an X4
+Pro the same day; not yet run outdoors cold**, which is what the columns are
+for.
 Every cold-weather claim before this rested on a rider's word: the T5 S3 Pro
 failed on a ride at about -5 C and no row on its card said so (parent
 `docs/TODO.md`, BUG-040). `power.csv` now ends with two columns after
@@ -581,7 +583,7 @@ logged and named rather than one picked.
 
 | board | gauge | register | what it measures |
 |---|---|---|---|
-| T5 S3 Pro | BQ27220 | `Temperature()`, 0x06, 0.1 K | the gauge's internal sensor when Operation Config A `[TEMPS]` is clear, a thermistor when it is set (SLUUBD4A Table 2-5). Clear in both known tables, unread on a board, see below |
+| T5 S3 Pro | BQ27220 | `Temperature()`, 0x06, 0.1 K | the gauge's internal sensor when Operation Config A `[TEMPS]` is clear, a thermistor when it is set (SLUUBD4A Table 2-5). Clear in both known tables, and board A reads its internal sensor (measured, below) |
 | X3 | BQ27220 | same | same. Its gauge carries TI's default 3000 mAh (`src/main.cpp`, above `cellMah()`), which suggests TI's default Operation Config A as well. A guess until read |
 | X4 Pro | CW2017 | `TEMP`, 0x06, one byte | a battery NTC on the gauge's `TS` pin, per the CW2017 datasheet. `[open]`, see below |
 | X4 | none (ADC) | -- | empty |
@@ -595,7 +597,9 @@ exact board does provision the gauge"). Both have bit 7 of the high byte,
 gauge's internal sensor on the PCB, not the cell. What a given board's gauge
 actually holds is still a read, not a derivation, so `CMD:BATT` now prints
 `temp_c` (0x06) beside `int_temp_c` (0x28, `InternalTemperature()`, always the
-internal sensor, SLUUBD4A 2.19). Equal on a board settles it there. On the
+internal sensor, SLUUBD4A 2.19). Equal on a board settles it there.
+**Board A, 2026-12-12: `temp_c=27.8 int_temp_c=27.8`**, so `gauge_temp_c` on
+that board is the gauge's die on the PCB. Board B and the X3 are unread. On the
 T5 S3 Pro the battery connector's NTC pin goes to the BQ25896 charger's divider
 (parent `docs/t5s3-power-path.md`, "The NTC divider"), not to the gauge --
 read off the schematic, not tested.
@@ -615,8 +619,14 @@ that map has no TEMP entry. Address 0x06 and the formula `-40 + raw / 2` C
 come from CellWise's CW2017 datasheet (CW2017-DS V1.0) as found by a research
 pass on 2026-12-12; nobody here has opened that PDF yet. What a CW2017 reads
 with no NTC on `TS` is not documented there either, and nobody knows whether
-the X4 Pro's cell carries one. The first X4 Pro row settles part of it: a
-value that follows the room is an NTC, a pinned value is not.
+the X4 Pro's cell carries one.
+
+**The first X4 Pro rows, 2026-12-12, indoors, cable in, 100 %:** 29.0, 29.0,
+29.5 C. That is a plausible temperature moving in the register's 0.5 C steps,
+not a rail: raw 0 would read -40.0 and raw 255 would read 87.5. It does not
+prove an NTC. Only a change of surroundings does: a value that follows a cold
+room is an NTC, a value that stays put is not. Board A's gauge read 27.8 C on
+the same desk at the same time.
 
 ### What `die_temp_c` reads
 
@@ -640,10 +650,20 @@ pinned IDF 5.5.2). Same code on the C3 and the S3: both have
   (`sar_periph_ctrl_common.c`, `temperature_sensor_power_acquire()`). On the
   C3 that claim is shared with the ADC through a reference count
   (`adc_apb_periph_claim()`), so the X4's battery ADC is not disturbed.
-- **It runs warm.** The sensor sits in the chip doing the work, so under load
-  it reads above the board around it. By how much on our boards is
-  unmeasured. A leg with the board idle and a leg on the map at the same
-  room temperature would put a number on it.
+- **It runs warm, and it follows the load within a minute.** The sensor sits
+  in the chip doing the work. Measured 2026-12-12, indoors, against the
+  gauge column in the same row:
+
+  | board | row | `cpu_mhz` | gauge | die | die minus gauge |
+  |---|---|---|---|---|---|
+  | T5 S3 Pro A | Home, idle | 80 | 27.8 | 28.2 | +0.4 |
+  | T5 S3 Pro A | Home, buttons pressed | 240 | 27.8 | 29.2 | +1.4 |
+  | X4 Pro | Home, idle | 80 | 29.0 | 29.1 | +0.1 |
+  | X4 Pro | File Transfer, Wi-Fi up | 240 | 29.5 | 35.1 | +5.6 |
+
+  So an idle row is within about 1 C of the gauge, and a row written with
+  Wi-Fi up is not usable as a board temperature. Read `die_temp_c` together
+  with `cpu_mhz` and the screen. The map with BLE has not been measured.
 
 ### Cost
 
