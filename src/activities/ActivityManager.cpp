@@ -482,13 +482,13 @@ namespace {
 // The caller's address is read in the constructors below, which name the call
 // site only because they are out of line: this file is the only one that defines
 // them and the build has no LTO, so no caller can inline them away.
-void takeRenderingMutex([[maybe_unused]] uintptr_t callerPc) {
+void takeRenderingMutex(SemaphoreHandle_t mutex, [[maybe_unused]] uintptr_t callerPc) {
 #ifdef ENABLE_TOUCHLOG_CMD
   const uint32_t start = micros();
-  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
+  xSemaphoreTake(mutex, portMAX_DELAY);
   DebugTouchLog::noteRenderLockWait(micros() - start, callerPc);
 #else
-  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
+  xSemaphoreTake(mutex, portMAX_DELAY);
 #endif
 }
 
@@ -504,12 +504,12 @@ uintptr_t callerAddress(void* raw) {
 }  // namespace
 
 RenderLock::RenderLock() {
-  takeRenderingMutex(callerAddress(__builtin_return_address(0)));
+  takeRenderingMutex(activityManager.renderingMutex, callerAddress(__builtin_return_address(0)));
   isLocked = true;
 }
 
 RenderLock::RenderLock([[maybe_unused]] Activity&) {
-  takeRenderingMutex(callerAddress(__builtin_return_address(0)));
+  takeRenderingMutex(activityManager.renderingMutex, callerAddress(__builtin_return_address(0)));
   isLocked = true;
 }
 
