@@ -273,6 +273,55 @@ ever exists. Every implementation surveyed in "How other systems do it" does
 exactly that, and mainline Linux drives this same chip from the interrupt that is
 wired to GPIO10 on this board and read by nothing.
 
+## Where the loop waits, 2026-12-12
+
+`[measured]` X4 Pro and T5 S3 Pro board A, `develop` `2b05310a` plus the
+instrument below. Raw replies, the bench script and a verdict per file:
+`measurements/2026-12-12-loopgap-s3/`.
+
+**The map render is no longer the gap, and `RenderLock` is not either.** Zero
+main-task `RenderLock` waits over 2 ms, on both boards, in every run. A full
+frame on the X4 Pro leaves the loop at its 57 ms cadence (worst 96 ms over 60
+frames). The T-2032 picture -- 3.25 s gaps lined up with compose windows on a
+September tree -- does not reproduce on today's `develop`.
+
+**What is left is the panel, driven from the main task.** Every remaining gap
+over 300 ms was traced to one shape: a `displayBufferWindow()` called from
+`MapActivity::loop()`, and the panel driver waiting for the refresh to finish
+before it returns.
+
+| board | caller on the main task | driver wait | gap |
+|---|---|---|---|
+| X4 Pro | `moveMarker()`, `MapActivity.cpp:7544` | `Uc8279X4Driver::displayFinish()` -> `EpdBus::waitRefreshComplete()` | 0.63 s, every marker move |
+| T5 S3 Pro | `moveMarker()`, `MapActivity.cpp:7544` | `LgfxEpdDriver::display()` -> `Panel_EPD::waitDisplay()` | 1.1 s, every marker move |
+| T5 S3 Pro | `updateHeaderStatus()`, `MapActivity.cpp:2204` | same | 0.5 to 1.3 s, with no input at all: 17 gaps over 1 s in 10 idle minutes, and every one traced was this call |
+| T5 S3 Pro | `updateDebugOverlay()`, `MapActivity.cpp:3231` | same | about 0.5 s per frame; only with `mapDebugInfo` on |
+
+A marker move is what a ride mostly is: a fix that does not leave the window
+moves the marker, and only every twelfth re-anchors a frame. So on a T5 S3 Pro
+the key is deaf for about 1.1 s out of every fix interval.
+
+**And the thumb agrees.** 20 double taps by hand during marker moves on the T5
+S3 Pro: 15 toggled the lock, 6 did not (21 attempts in the log). All six are a
+gap: four show the press and the release read within 20 ms of each other,
+straight after a `marker move` line -- both taps collapsed into one edge inside
+the wait; one lost its second tap to a marker move that started just after the
+first; one had its second press read 587 ms after the first tap, past the
+500 ms window, and the refractory filter swallowed it. No Confirm fired, but
+only because all six happened on a locked panel. `[open]` All six were unlock
+attempts and all seven lock attempts passed; at this count that is about a
+one-in-twenty coincidence, not a finding.
+
+**One gap is not the panel.** Once a minute or so on the T5 S3 Pro the loop task
+sits *ready* in its own `delay()` (`main.cpp`, end of `loop()`) for 0.9 to 1.1 s:
+runnable, and not run. The render task shares its core and its priority
+(`ActivityManager::begin()`: core 1, priority 1), which should time-slice. What
+holds core 1 is `[open]`: the trace does not yet name the task running there.
+
+What this means for the plan: a GT911 reader task would read through all of the
+above, and moving the panel wait off the main task would remove it for every
+input, buttons included. Which comes first is T-266's step 3 decision.
+
 ## What is in place today, and why it is a patch
 
 `src/MappedInputManager.cpp`, `pumpHomeKey()` holds the first tap for a 500 ms
@@ -531,6 +580,31 @@ again.
 A first attempt hooked `MappedInputManager::update()` and reported zero samples
 forever: in this firmware only two activities call it, and `loop()` calls
 `gpio.update()` directly.
+
+**Two more blocks in the same reply, since 2026-12-12** (`src/DebugTouchLog.h`
+has the why of each):
+
+- `RENDERLOCK_WAIT` / `RENDERLOCK_WORST`: every loop-task `RenderLock` take over
+  2 ms, the ten worst with the caller's address and `millis()`, so a wait can be
+  lined up with the gap it made.
+- `GAPTRACE`: a watcher task on the other core snapshots the loop task's saved
+  stack 300, 700 and 1,100 ms into any gap and keeps up to twelve return
+  addresses plus the task state. Blocked or ready means the addresses are where
+  it is; running means it is computing and the saved frame is stale, so none are
+  kept. Eight samples per read, the rest counted in `dropped=`. Xtensa only.
+
+Decode either with the **flashed build's own ELF**:
+`xtensa-esp32s3-elf-addr2line -pfC -e firmware.elf <pc-1>`. A trace names the
+waiting call to the line, which reading the loop could not: that is how
+"Where the loop waits, 2026-12-12" was found in one bench run.
+
+**Send nothing the screen will not eat.** `pos` and `info` are map-console words.
+Off the map nothing consumes them, and `main.cpp`'s stuck-head drain (the block
+just before the `CMD:` reader) removes one byte at a time, each after its own
+five-second wait, so a few dozen stray lines block every `CMD:` for tens of
+minutes. It cost two board resets on 2026-12-12: once when a T5 S3 Pro's first
+`confirm` stopped on the satellite screen, once when a stray glass tap opened the
+map menu mid-bench.
 
 ### `delay<N>`, and why the capture arms itself
 

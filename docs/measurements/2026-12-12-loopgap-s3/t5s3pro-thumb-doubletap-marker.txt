@@ -1,0 +1,271 @@
+[575381] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[577347] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[579379] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[581344] [DBG] [MAP] marker move to 357,542 (h0 rel 0), 4/12 before a clean frame
+[583363] [DBG] [MAP] marker move to 357,467 (h0 rel 0), 5/12 before a clean frame
+[585384] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[587348] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[589381] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[591358] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[595377] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[597342] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[599373] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[601340] [DBG] [MAP] marker move to 357,542 (h0 rel 0), 4/12 before a clean frame
+[603364] [DBG] [MAP] marker move to 357,467 (h0 rel 0), 5/12 before a clean frame
+[605386] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[607350] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[609385] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[611352] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[615339] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[617360] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[619391] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[621823] [DBG] [MAP] marker move to 357,542 (h0 rel 0), 4/12 before a clean frame
+[623399] [DBG] [MAP] marker move to 357,467 (h0 rel 0), 5/12 before a clean frame
+[625363] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[627384] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[629358] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[631379] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[636166] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[637363] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[639396] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[641364] [DBG] [MAP] marker move to 357,542 (h0 rel 0), 4/12 before a clean frame
+[643383] [DBG] [MAP] marker move to 357,467 (h0 rel 0), 5/12 before a clean frame
+[645350] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[647371] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[649402] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[651367] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[655396] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[657361] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[660070] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[661372] [DBG] [MAP] marker move to 357,542 (h0 rel 0), 4/12 before a clean frame
+[663391] [DBG] [MAP] marker move to 357,467 (h0 rel 0), 5/12 before a clean frame
+[665363] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[667385] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[669361] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[672422] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[675370] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[677401] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[679376] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[681660] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[683394] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[685413] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[687365] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[689394] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[691412] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[695405] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[697367] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[699396] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[701419] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[704059] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[705419] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[707383] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[709413] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[711376] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[715367] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[717385] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[719415] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[721378] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[723400] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[725423] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[727385] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[729414] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[731380] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[735398] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[737418] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[739393] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[742100] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[743406] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[745426] [DBG] [MAP] marker move to 406,467 (h0 rel 0), 6/12 before a clean frame
+[745482] [DBG] [INPUT] home key pressed
+[746188] [DBG] [INPUT] home key long-pressed
+[746188] [INF] [HKEY] hold since_tap=0
+[746188] [INF] [BTN] Home key hold: frontlight 30%
+[746799] [DBG] [MAP] marker move to 406,393 (h0 rel 0), 7/12 before a clean frame
+[748331] [DBG] [INPUT] home key pressed
+[748804] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[748816] [DBG] [INPUT] home key tapped
+[748816] [INF] [HKEY] raw_tap since_tap=0
+[749327] [INF] [HKEY] confirm_dropped_locked since_tap=511
+[750801] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[751930] [DBG] [INPUT] home key pressed
+[752004] [DBG] [INPUT] home key tapped
+[752004] [INF] [HKEY] raw_tap since_tap=3188
+[752198] [DBG] [INPUT] home key pressed
+[752276] [DBG] [INPUT] home key tapped
+[752276] [INF] [HKEY] raw_tap since_tap=272
+[752276] [INF] [HKEY] double since_tap=0
+[752363] [INF] [BTN] Home key: touch unlocked
+[754943] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[755331] [DBG] [INPUT] home key pressed
+[755395] [DBG] [INPUT] home key tapped
+[755395] [INF] [HKEY] raw_tap since_tap=3119
+[755537] [DBG] [INPUT] home key pressed
+[755602] [DBG] [INPUT] home key tapped
+[755602] [INF] [HKEY] raw_tap since_tap=207
+[755602] [INF] [HKEY] double since_tap=0
+[755712] [INF] [BTN] Home key: touch locked
+[756811] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[758118] [DBG] [INPUT] home key pressed
+[758178] [DBG] [INPUT] home key tapped
+[758179] [INF] [HKEY] raw_tap since_tap=2577
+[758317] [DBG] [INPUT] home key pressed
+[758805] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[758817] [DBG] [INPUT] home key tapped
+[758817] [INF] [HKEY] raw_tap since_tap=638
+[758817] [INF] [HKEY] double since_tap=0
+[758903] [INF] [BTN] Home key: touch unlocked
+[760809] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[760937] [DBG] [INPUT] home key pressed
+[761022] [DBG] [INPUT] home key tapped
+[761022] [INF] [HKEY] raw_tap since_tap=2205
+[761203] [DBG] [INPUT] home key pressed
+[761216] [DBG] [INPUT] home key tapped
+[761216] [INF] [HKEY] raw_tap since_tap=194
+[761216] [INF] [HKEY] double since_tap=0
+[761389] [INF] [BTN] Home key: touch locked
+[762809] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[763916] [DBG] [INPUT] home key pressed
+[763977] [DBG] [INPUT] home key tapped
+[763977] [INF] [HKEY] raw_tap since_tap=2761
+[764123] [DBG] [INPUT] home key pressed
+[764160] [DBG] [INPUT] home key tapped
+[764160] [INF] [HKEY] raw_tap since_tap=183
+[764160] [INF] [HKEY] double since_tap=0
+[764304] [INF] [BTN] Home key: touch unlocked
+[765267] [DBG] [MAP] marker move to 405,467 (h0 rel 0), 6/12 before a clean frame
+[766050] [DBG] [INPUT] home key pressed
+[766111] [DBG] [INPUT] home key tapped
+[766111] [INF] [HKEY] raw_tap since_tap=1951
+[766264] [DBG] [INPUT] home key pressed
+[766305] [DBG] [INPUT] home key tapped
+[766306] [INF] [HKEY] raw_tap since_tap=194
+[766306] [INF] [HKEY] double since_tap=0
+[766484] [INF] [BTN] Home key: touch locked
+[767443] [DBG] [MAP] marker move to 405,393 (h0 rel 0), 7/12 before a clean frame
+[768805] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[769089] [DBG] [INPUT] home key pressed
+[769150] [DBG] [INPUT] home key tapped
+[769150] [INF] [HKEY] raw_tap since_tap=2845
+[769278] [DBG] [INPUT] home key pressed
+[769342] [DBG] [INPUT] home key tapped
+[769343] [INF] [HKEY] raw_tap since_tap=193
+[769343] [INF] [HKEY] double since_tap=0
+[769523] [INF] [BTN] Home key: touch unlocked
+[770812] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[771651] [DBG] [INPUT] home key pressed
+[771712] [DBG] [INPUT] home key tapped
+[771712] [INF] [HKEY] raw_tap since_tap=2369
+[771850] [DBG] [INPUT] home key pressed
+[771899] [DBG] [INPUT] home key tapped
+[771899] [INF] [HKEY] raw_tap since_tap=187
+[771899] [INF] [HKEY] double since_tap=0
+[772070] [INF] [BTN] Home key: touch locked
+[774813] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[774827] [DBG] [INPUT] home key pressed
+[774846] [DBG] [INPUT] home key tapped
+[774846] [INF] [HKEY] raw_tap since_tap=2947
+[775350] [INF] [HKEY] confirm_dropped_locked since_tap=504
+[776807] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[777492] [DBG] [INPUT] home key pressed
+[777544] [DBG] [INPUT] home key tapped
+[777544] [INF] [HKEY] raw_tap since_tap=2698
+[777673] [DBG] [INPUT] home key pressed
+[777731] [DBG] [INPUT] home key tapped
+[777731] [INF] [HKEY] raw_tap since_tap=187
+[777731] [INF] [HKEY] double since_tap=0
+[777877] [INF] [BTN] Home key: touch unlocked
+[778836] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[779818] [DBG] [INPUT] home key pressed
+[779918] [DBG] [INPUT] home key tapped
+[779918] [INF] [HKEY] raw_tap since_tap=2187
+[780065] [DBG] [INPUT] home key pressed
+[780126] [DBG] [INPUT] home key tapped
+[780126] [INF] [HKEY] raw_tap since_tap=208
+[780126] [INF] [HKEY] double since_tap=0
+[780295] [INF] [BTN] Home key: touch locked
+[781258] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[782809] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[782823] [DBG] [INPUT] home key pressed
+[782844] [DBG] [INPUT] home key tapped
+[782844] [INF] [HKEY] raw_tap since_tap=2718
+[783356] [INF] [HKEY] confirm_dropped_locked since_tap=512
+[784818] [DBG] [MAP] marker move to 405,467 (h0 rel 0), 6/12 before a clean frame
+[785362] [DBG] [INPUT] home key pressed
+[785463] [DBG] [INPUT] home key tapped
+[785463] [INF] [HKEY] raw_tap since_tap=2619
+[785593] [DBG] [INPUT] home key pressed
+[785657] [DBG] [INPUT] home key tapped
+[785658] [INF] [HKEY] raw_tap since_tap=195
+[785658] [INF] [HKEY] double since_tap=0
+[785833] [INF] [BTN] Home key: touch unlocked
+[786816] [DBG] [MAP] marker move to 405,393 (h0 rel 0), 7/12 before a clean frame
+[787881] [DBG] [INPUT] home key pressed
+[787978] [DBG] [INPUT] home key tapped
+[787978] [INF] [HKEY] raw_tap since_tap=2320
+[788101] [DBG] [INPUT] home key pressed
+[788174] [DBG] [INPUT] home key tapped
+[788174] [INF] [HKEY] raw_tap since_tap=196
+[788174] [INF] [HKEY] double since_tap=0
+[788344] [INF] [BTN] Home key: touch locked
+[789307] [DBG] [MAP] marker move to 455,393 (h0 rel 0), 8/12 before a clean frame
+[790817] [DBG] [MAP] marker move to 455,319 (h0 rel 0), 9/12 before a clean frame
+[790831] [DBG] [INPUT] home key pressed
+[790852] [DBG] [INPUT] home key tapped
+[790852] [INF] [HKEY] raw_tap since_tap=2678
+[790889] [DBG] [INPUT] home key pressed
+[790950] [DBG] [INPUT] home key tapped
+[790950] [INF] [HKEY] raw_tap since_tap=98
+[790950] [INF] [HKEY] double since_tap=0
+[791097] [INF] [BTN] Home key: touch unlocked
+[793682] [DBG] [INPUT] home key pressed
+[793760] [DBG] [INPUT] home key tapped
+[793760] [INF] [HKEY] raw_tap since_tap=2810
+[793883] [DBG] [INPUT] home key pressed
+[793944] [DBG] [INPUT] home key tapped
+[793944] [INF] [HKEY] raw_tap since_tap=184
+[793944] [INF] [HKEY] double since_tap=0
+[794113] [INF] [BTN] Home key: touch locked
+[795076] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[796815] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[796829] [DBG] [INPUT] home key pressed
+[796849] [DBG] [INPUT] home key tapped
+[796849] [INF] [HKEY] raw_tap since_tap=2905
+[797349] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[798810] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[799418] [DBG] [INPUT] home key pressed
+[799493] [DBG] [INPUT] home key tapped
+[799493] [INF] [HKEY] raw_tap since_tap=2644
+[800080] [DBG] [INPUT] home key pressed
+[800080] [INF] [HKEY] confirm_dropped_locked since_tap=587
+[800096] [DBG] [INPUT] home key tapped
+[800096] [INF] [HKEY] raw_tap since_tap=603
+[800096] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[800814] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[802225] [DBG] [INPUT] home key pressed
+[802325] [DBG] [INPUT] home key tapped
+[802325] [INF] [HKEY] raw_tap since_tap=2229
+[802811] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[802825] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[804821] [DBG] [MAP] marker move to 405,467 (h0 rel 0), 6/12 before a clean frame
+[805495] [DBG] [INPUT] home key pressed
+[805569] [DBG] [INPUT] home key tapped
+[805569] [INF] [HKEY] raw_tap since_tap=3244
+[805711] [DBG] [INPUT] home key pressed
+[805800] [DBG] [INPUT] home key tapped
+[805800] [INF] [HKEY] raw_tap since_tap=231
+[805800] [INF] [HKEY] double since_tap=0
+[805949] [INF] [BTN] Home key: touch unlocked
+[806910] [DBG] [MAP] marker move to 405,393 (h0 rel 0), 7/12 before a clean frame
+[808814] [DBG] [MAP] marker move to 454,393 (h0 rel 0), 8/12 before a clean frame
+[811438] [DBG] [MAP] marker move to 454,319 (h0 rel 0), 9/12 before a clean frame
+[815438] [DBG] [MAP] marker move to 258,616 (h0 rel 0), 1/12 before a clean frame
+[817403] [DBG] [MAP] marker move to 307,616 (h0 rel 0), 2/12 before a clean frame
+[819897] [DBG] [MAP] marker move to 307,542 (h0 rel 0), 3/12 before a clean frame
+[821410] [DBG] [MAP] marker move to 356,542 (h0 rel 0), 4/12 before a clean frame
+[823433] [DBG] [MAP] marker move to 356,467 (h0 rel 0), 5/12 before a clean frame
+[825400] [DBG] [MAP] marker move to 405,467 (h0 rel 0), 6/12 before a clean frame
+[826044] [DBG] [INPUT] home key pressed
+[826815] [DBG] [MAP] marker move to 405,393 (h0 rel 0), 7/12 before a clean frame
+[826829] [DBG] [INPUT] home key long-pressed
+[826830] [INF] [HKEY] hold since_tap=21030
+[826830] [INF] [BTN] Home key hold: frontlight 0%
