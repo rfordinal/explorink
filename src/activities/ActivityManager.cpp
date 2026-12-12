@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "CrossPointSettings.h"
+#include "DebugTouchLog.h"
 #include "GnssAccess.h"
 #include "OpdsServerStore.h"
 #include "boot_sleep/BootActivity.h"
@@ -476,13 +477,39 @@ void ActivityManager::requestUpdateAndWait() {
 
 // RenderLock
 
-RenderLock::RenderLock() {
+namespace {
+// Timed take for CMD:LOOPGAP (DebugTouchLog::noteRenderLockWait has the why).
+// The caller's address is read in the constructors below, which name the call
+// site only because they are out of line: this file is the only one that defines
+// them and the build has no LTO, so no caller can inline them away.
+void takeRenderingMutex([[maybe_unused]] uintptr_t callerPc) {
+#ifdef ENABLE_TOUCHLOG_CMD
+  const uint32_t start = micros();
   xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
+  DebugTouchLog::noteRenderLockWait(micros() - start, callerPc);
+#else
+  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
+#endif
+}
+
+uintptr_t callerAddress(void* raw) {
+  auto pc = reinterpret_cast<uintptr_t>(raw);
+#if defined(__XTENSA__)
+  // Windowed ABI: the top two bits of a return address hold the call size, not
+  // address. Restore the instruction-bus prefix so addr2line takes it as is.
+  pc = (pc & 0x3fffffff) | 0x40000000;
+#endif
+  return pc;
+}
+}  // namespace
+
+RenderLock::RenderLock() {
+  takeRenderingMutex(callerAddress(__builtin_return_address(0)));
   isLocked = true;
 }
 
 RenderLock::RenderLock([[maybe_unused]] Activity&) {
-  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
+  takeRenderingMutex(callerAddress(__builtin_return_address(0)));
   isLocked = true;
 }
 

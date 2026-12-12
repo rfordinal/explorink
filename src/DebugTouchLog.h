@@ -109,6 +109,23 @@ void noteUpdate();
 // by reading, doing the thing, and reading again.
 void reportGaps(Print& out);
 
+// How long the main task waits to take `RenderLock` (T-266 step 1, T-2032).
+//
+// `CMD:LOOPGAP` says the loop went unsampled for up to 3.25 s on a T5 S3 Pro
+// with the map render already on its own task (docs/lora-bringup.md). The
+// suspect is a main-task `RenderLock` taken while the render task holds it for a
+// whole frame; there are about 250 mentions of `RenderLock` in `src/`, so reading
+// the code cannot name the one that blocks. This does: every wait over
+// `kRenderWaitFloorUs` is kept with the caller's return address, and the ten
+// worst are printed inside the `CMD:LOOPGAP` report with their `millis()`, so a
+// slow wait can be lined up with the gap it caused. Decode an address with
+// `addr2line -e firmware.elf <pc>` against the flashed build's own ELF.
+//
+// Only the Arduino loop task is recorded: a wait on another task cannot delay
+// `gpio.update()`, and counting it would put a culprit in the table that is not
+// one.
+void noteRenderLockWait(uint32_t waitUs, uintptr_t callerPc);
+
 #endif  // ENABLE_TOUCHLOG_CMD
 
 }  // namespace DebugTouchLog

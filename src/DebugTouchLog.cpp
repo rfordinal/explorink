@@ -7,6 +7,7 @@
 #include <Wire.h>
 
 #include <cstdlib>
+#include <cstring>
 
 namespace DebugTouchLog {
 namespace {
@@ -343,7 +344,37 @@ uint32_t worstAtMs[kWorstGaps] = {};
 uint32_t gapTotal = 0;
 uint32_t lastUpdateUs = 0;
 
+// 2 ms: below it the wait is the mutex hand-off itself, not a frame being
+// waited out, and keeping those would fill the table with noise.
+constexpr uint32_t kRenderWaitFloorUs = 2000;
+uint32_t renderWaitUs[kWorstGaps] = {};
+uint32_t renderWaitAtMs[kWorstGaps] = {};
+uintptr_t renderWaitPc[kWorstGaps] = {};
+uint32_t renderWaitOverFloor = 0;
+uint32_t renderWaitOver100ms = 0;
+
 }  // namespace
+
+void noteRenderLockWait(uint32_t waitUs, uintptr_t callerPc) {
+  if (waitUs < kRenderWaitFloorUs) return;
+  // Name compare, not a stored handle: Arduino's loopTaskHandle is not exported
+  // by every core version this tree builds against, and the cost is paid only
+  // on a wait already longer than 2 ms.
+  if (strcmp(pcTaskGetName(nullptr), "loopTask") != 0) return;
+  ++renderWaitOverFloor;
+  if (waitUs >= 100000) ++renderWaitOver100ms;
+  if (waitUs <= renderWaitUs[kWorstGaps - 1]) return;
+  uint8_t at = kWorstGaps - 1;
+  while (at > 0 && renderWaitUs[at - 1] < waitUs) {
+    renderWaitUs[at] = renderWaitUs[at - 1];
+    renderWaitAtMs[at] = renderWaitAtMs[at - 1];
+    renderWaitPc[at] = renderWaitPc[at - 1];
+    --at;
+  }
+  renderWaitUs[at] = waitUs;
+  renderWaitAtMs[at] = millis();
+  renderWaitPc[at] = callerPc;
+}
 
 void noteUpdate() {
   const uint32_t now = micros();
@@ -396,6 +427,14 @@ void reportGaps(Print& out) {
     if (worstUs[i] == 0) break;
     out.printf("%u,%u\n", static_cast<unsigned>(worstUs[i]), static_cast<unsigned>(worstAtMs[i]));
   }
+  out.printf("RENDERLOCK_WAIT:over2ms=%u,over100ms=%u\n", static_cast<unsigned>(renderWaitOverFloor),
+             static_cast<unsigned>(renderWaitOver100ms));
+  out.printf("RENDERLOCK_WORST:us,at_ms,pc\n");
+  for (uint8_t i = 0; i < kWorstGaps; ++i) {
+    if (renderWaitUs[i] == 0) break;
+    out.printf("%u,%u,0x%08x\n", static_cast<unsigned>(renderWaitUs[i]), static_cast<unsigned>(renderWaitAtMs[i]),
+               static_cast<unsigned>(renderWaitPc[i]));
+  }
   out.printf("LOOPGAP_END\n");
 
   for (uint8_t i = 0; i < kGapBuckets; ++i) gapCount[i] = 0;
@@ -405,6 +444,13 @@ void reportGaps(Print& out) {
   }
   gapTotal = 0;
   lastUpdateUs = 0;
+  for (uint8_t i = 0; i < kWorstGaps; ++i) {
+    renderWaitUs[i] = 0;
+    renderWaitAtMs[i] = 0;
+    renderWaitPc[i] = 0;
+  }
+  renderWaitOverFloor = 0;
+  renderWaitOver100ms = 0;
 }
 
 }  // namespace DebugTouchLog
