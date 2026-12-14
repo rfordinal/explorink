@@ -544,6 +544,24 @@ So the gap needs radio traffic during a tile read, which is why it is rare and
 why no bench without a mesh around showed it. Any board where the card shares
 a bus with a radio that runs above priority 1 has the same shape.
 
+**OpenTrailPaper, the same board, cannot have this gap** (`52feb4f`, read
+2026-12-14). Its SX1262 shares the card's bus too, and one recursive mutex
+covers both (`src/sd_bus.h`; `src/lora_radio.cpp` takes it per radio transfer).
+But three things differ:
+
+| | OpenTrailPaper | ours before the fix |
+|---|---|---|
+| who reads input | the UI task, which also renders | the loop task; the render task only renders |
+| input task's priority | 2 (`main.cpp:676`, `"ui"`) | 1 |
+| radio task's priority | 2 (`main.cpp:670`, `"mesh"`), equal to the UI | 3, above both |
+| a render that meets input | aborts the frame on a touch IRQ (`ui_dashboard.cpp`, "frame dropped for a touch") | runs to the end |
+
+Whatever the UI task inherits there, input rides along with it, because input
+and render are one task. Ours split them in T-2024, so the render task can be
+lifted above the input task by a third one. The fix keeps the split and restores
+their invariant instead: the task that reads input never sits below the radio
+task (`main.cpp`, `kLoopTaskPriority`).
+
 This gap is over step 3's 300 ms gate. The 10 double taps of that run still all
 toggled; a double tap made inside such a gap collapses to one edge.
 
