@@ -1,5 +1,7 @@
 #include "MapActivity.h"
 
+#include <BoardConfig.h>
+
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
 #include "components/icons/map_header_icons.h"
 #include "lora/LoraPresence.h"
@@ -4773,11 +4775,13 @@ bool MapActivity::restoreMenuBackdrop() {
   drawMapButtonHints();
   // Two windows, not one band from the dialog's top edge to the bottom of the
   // panel. The band was the cheaper thing to write and the more expensive thing
-  // to run: the driver allocates (w/8)*h bytes for a window, and a full-width
-  // band from a centred dialog is (ScreenW/8) * (ScreenH + DialogH)/2 -- 45,696
-  // bytes on a 540x960 T5 S3 Pro, past what windowRefreshAffordable() will allow
-  // on a map screen. Refused, every close fell back to a full re-render, which
-  // is exactly the redraw the backdrop exists to avoid.
+  // to run: Ssd1677Driver allocates (w/8)*h bytes for a window, and a
+  // full-width band from a centred dialog is (ScreenW/8) * (ScreenH + DialogH)/2
+  // -- 45,696 bytes at 540x960, past what windowRefreshAffordable() allowed on a
+  // map screen. Refused, every close fell back to a full re-render, which is
+  // exactly the redraw the backdrop exists to avoid. (The T5 S3 Pro's driver
+  // allocates nothing per window since 2026-12-14, so the gate no longer refuses
+  // there; two small windows are still less panel work than one tall band.)
   //
   // The popup only ever dirties three places: its own frame, the hint band, and
   // the side-hint strip below. Refreshing those three costs a third of the band
@@ -6128,6 +6132,14 @@ Rect MapActivity::pinEdgeArea() const {
 
 bool MapActivity::windowRefreshAffordable(int w, int h) const {
   if (w <= 0 || h <= 0) return false;
+#if FREEINK_DRIVER_LGFX_EPD
+  // The raw-parallel driver allocates nothing per window: it expands the band
+  // into a canvas allocated once at boot (LgfxEpdDriver::displayWindow). The
+  // heap test below guards Ssd1677Driver's per-window buffer, and on the T5 S3
+  // Pro it would refuse a real window for a reason this board does not have
+  // (t5s3-partial-refresh.md, section 6).
+  return true;
+#endif
   // The driver's own arithmetic: one bit per pixel, rows padded to whole bytes
   // (Ssd1677Driver::displayWindow). Rounded up rather than down -- the point is
   // to refuse early, not to be exact.
