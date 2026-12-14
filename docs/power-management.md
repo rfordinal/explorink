@@ -477,7 +477,7 @@ Two outcomes, and they point at different work:
 
 **Added 2026-08-11.** Two instruments, one vocabulary:
 
-- **`/trailink/power.csv` on the SD card**, one row per minute
+- **`/explorink/power.csv` on the SD card**, one row per minute
   (`src/PowerLog.cpp`, `PowerLog::kIntervalMs`). Written on every screen, from
   boot, with no phone and no cable needed. This is the only instrument that
   works for the baseline that matters most -- the device on battery with
@@ -554,6 +554,132 @@ signal". This does not touch `ble_gap_conn_rssi()` itself -- if the HCI call
 is failing every time on this build, the bars will sit at whatever they were
 on the last connect and never move, which is still wrong, just a different
 wrong. That underlying failure is still open, still here.
+
+## Temperature in power.csv
+
+**Added 2026-12-12, T-2147. Run indoors on a T5 S3 Pro (board A) and an X4
+Pro the same day, and on an X3 on 2026-12-14; not yet run outdoors cold**,
+which is what the columns are for.
+Every cold-weather claim before this rested on a rider's word: the T5 S3 Pro
+failed on a ride at about -5 C and no row on its card said so (parent
+`docs/TODO.md`, BUG-040). `power.csv` now ends with two columns after
+`lv_rung`:
+
+| column | source | unit |
+|---|---|---|
+| `gauge_temp_c` | the fuel gauge's temperature register (`src/BoardTemps.cpp`, `gaugeDeciC()`) | C, one decimal |
+| `die_temp_c` | the ESP32's on-chip sensor (`src/BoardTemps.cpp`, `dieDeciC()`) | C, one decimal |
+
+**An empty field means no reading**: no source on this board, a failed read, or
+a value outside -50.0..130.0 C (`src/TempReading.h`, `plausibleOrNone()`). It
+is never written as `0.0`, because 0.0 C is a real winter reading. The window
+exists for the two words a failed BQ27220 read produces, `0x0000` (-273.1 C)
+and `0xFFFF` (+6280.4 C).
+
+**Neither column is the air.** They sit in different places, so both are
+logged and named rather than one picked.
+
+### What `gauge_temp_c` reads, per board
+
+| board | gauge | register | what it measures |
+|---|---|---|---|
+| T5 S3 Pro | BQ27220 | `Temperature()`, 0x06, 0.1 K | the gauge's internal sensor when Operation Config A `[TEMPS]` is clear, a thermistor when it is set (SLUUBD4A Table 2-5). Clear in both known tables, and board A reads its internal sensor (measured, below) |
+| X3 | BQ27220 | same | same. Its gauge carries TI's default 3000 mAh (`src/main.cpp`, above `cellMah()`), and it reads its internal sensor (measured, below) |
+| X4 Pro | CW2017 | `TEMP`, 0x06, one byte | a battery NTC on the gauge's `TS` pin, per the CW2017 datasheet. `[open]`, see below |
+| X4 | none (ADC) | -- | empty |
+
+**Both tables we know of select the gauge's own sensor; a bench read
+confirms it per board.** SLUUBD4A's default for Operation Config A is
+`0x0484` (data memory 0x9206), and LilyGo's factory table for the T5 S3 Pro
+writes `0x0C8C` (parent `docs/t5s3-power-path.md`, "LilyGo's own repo for this
+exact board does provision the gauge"). Both have bit 7 of the high byte,
+`[TEMPS]`, clear (SLUUBD4A 4.1.2, Table 4-2), so `Temperature()` is the
+gauge's internal sensor on the PCB, not the cell. What a given board's gauge
+actually holds is still a read, not a derivation, so `CMD:BATT` now prints
+`temp_c` (0x06) beside `int_temp_c` (0x28, `InternalTemperature()`, always the
+internal sensor, SLUUBD4A 2.19). Equal on a board settles it there.
+**Board A, 2026-12-12: `temp_c=27.8 int_temp_c=27.8`**, so `gauge_temp_c` on
+that board is the gauge's die on the PCB. **X3, 2026-12-14: `temp_c=24.9
+int_temp_c=24.9`**, same answer. Board B is unread. On the
+T5 S3 Pro the battery connector's NTC pin goes to the BQ25896 charger's divider
+(parent `docs/t5s3-power-path.md`, "The NTC divider"), not to the gauge --
+read off the schematic, not tested.
+
+**Reading a gauge directly:** `CMD:BATT` is compiled in where
+`ENABLE_BATT_CMD` is set, `env:t5s3pro` and `env:default` (`platformio.ini`),
+so a T5 S3 Pro, X3 or X4 answers it. `env:x4pro` leaves it out: read the X4
+Pro off its card, File Transfer, Join a Network,
+`curl 'http://<ip>/download?path=/explorink/power.csv'`.
+
+The register is unsigned 0.1 K. Subtracting 2731 leaves a +0.05 C bias, half
+the register's resolution (`src/TempReading.h`, `bq27220DeciKToDeciC()`).
+
+**SLUUBD4A contradicts itself about `[WRTEMP]`.** Table 2-5 heads that column
+"Operation Config B [WRTEMP]"; section 4.1.2 puts `WRTEMP` at bit 0 of
+Operation Config A's high byte. Nothing here sets it, so it does not change
+the reading, but read 4.1.2 before writing it.
+
+**The CW2017 reading is `[open]` twice.** The register map came from Ghidra
+on the X4 Pro's OEM firmware (`freeink-sdk`
+`libs/hardware/BatteryMonitor/src/BatteryMonitor.cpp`, the CW2017 block), and
+that map has no TEMP entry. Address 0x06 and the formula `-40 + raw / 2` C
+come from CellWise's CW2017 datasheet (CW2017-DS V1.0) as found by a research
+pass on 2026-12-12; nobody here has opened that PDF yet. What a CW2017 reads
+with no NTC on `TS` is not documented there either, and nobody knows whether
+the X4 Pro's cell carries one.
+
+**The first X4 Pro rows, 2026-12-12, indoors, cable in, 100 %:** 29.0, 29.0,
+29.5 C. That is a plausible temperature moving in the register's 0.5 C steps,
+not a rail: raw 0 would read -40.0 and raw 255 would read 87.5. It does not
+prove an NTC. Only a change of surroundings does: a value that follows a cold
+room is an NTC, a value that stays put is not. Board A's gauge read 27.8 C on
+the same desk at the same time.
+
+### What `die_temp_c` reads
+
+The ESP32's internal sensor, through the IDF driver (`esp_driver_tsens`,
+pinned IDF 5.5.2). Same code on the C3 and the S3: both have
+`SOC_TEMP_SENSOR_SUPPORTED` and the same range table.
+
+- **Range and error**, from the pinned IDF
+  (`components/soc/esp32s3/temperature_sensor_periph.c` and the `esp32c3`
+  twin): +-1 C over -10..80 C, +-2 C over -30..50 C, +-3 C over -40..20 C. The
+  sensor measures -40..125 C
+  (`hal/esp32s3/include/hal/temperature_sensor_ll.h`,
+  `TEMPERATURE_SENSOR_LL_MEASURE_MIN/MAX`).
+- **The install range does not clip a cold reading.** It is installed for
+  -10..80 C, the 1 C range, and the IDF re-selects the range on every read
+  that falls outside it (`components/esp_hw_support/sar_periph_ctrl_common.c`,
+  `temp_sensor_get_raw_value()`).
+- **Enabled only for each read**, then disabled. Arduino's `temperatureRead()`
+  (`cores/esp32/esp32-hal-misc.c`) enables it once and never disables it,
+  which holds the SAR power claim for the whole boot
+  (`sar_periph_ctrl_common.c`, `temperature_sensor_power_acquire()`). On the
+  C3 that claim is shared with the ADC through a reference count
+  (`adc_apb_periph_claim()`), so the X4's battery ADC is not disturbed.
+- **It runs warm, and it follows the load within a minute.** The sensor sits
+  in the chip doing the work. Measured 2026-12-12, indoors, against the
+  gauge column in the same row:
+
+  | board | row | `cpu_mhz` | gauge | die | die minus gauge |
+  |---|---|---|---|---|---|
+  | T5 S3 Pro A | Home, idle | 80 | 27.8 | 28.2 | +0.4 |
+  | T5 S3 Pro A | Home, buttons pressed | 240 | 27.8 | 29.2 | +1.4 |
+  | X4 Pro | Home, idle | 80 | 29.0 | 29.1 | +0.1 |
+  | X4 Pro | File Transfer, Wi-Fi up | 240 | 29.5 | 35.1 | +5.6 |
+  | X3 | first row after boot | 160 | 24.9 | 27.3 | +2.4 |
+  | X3 | Home, idle, four rows | 10 | 24.6..24.9 | 26.3 | +1.4..+1.7 |
+  | X3 | File Transfer, Wi-Fi up | 160 | 24.6 | 31.3 | +6.7 |
+
+  The X3 rows are 2026-12-14, a different day and desk, so compare them
+  within the board only. So an idle row is within about 2 C of the gauge, and
+  a row written with Wi-Fi up is not usable as a board temperature. Read `die_temp_c` together
+  with `cpu_mhz` and the screen. The map with BLE has not been measured.
+
+### Cost
+
+One I2C read and one sensor read a minute, with the row
+(`src/PowerLog.cpp`). About 10 more bytes a row on the card.
 
 ## Charging cannot be turned off in software (X4)
 
@@ -812,8 +938,8 @@ connected the whole time:
 
 | Ride | Log | Duration | Battery drop | Implied avg draw |
 |---|---|---|---|---|
-| 1 | `docs/rides/trailink-gps-20260807-142303.jsonl` (parent repo) | 34 min | 4% = 26 mAh | ~46 mA |
-| 2 | `docs/rides/trailink-gps-20260807-173058.jsonl` (parent repo) | 46.6 min | 2% = 13 mAh | ~17 mA |
+| 1 | `docs/rides/explorink-gps-20260807-142303.jsonl` (parent repo) | 34 min | 4% = 26 mAh | ~46 mA |
+| 2 | `docs/rides/explorink-gps-20260807-173058.jsonl` (parent repo) | 46.6 min | 2% = 13 mAh | ~17 mA |
 
 Neither is a clean isolated sample of the plan's "Map screen, phone connected,
 fix every 10 s" row (`optimization/07-power-and-lifecycle.md`, step 1): both
@@ -845,7 +971,7 @@ meter (the plan's step 1) is still the number to trust over either of these.
 **Measured on hardware 2026-09-03**, one ride, map screen up, phone connected,
 frontlight at 40 %, GNSS enabled by the rider. Build `0.2.0-t5s3pro`. The log is
 boot 55 of the device's `power.csv`, pulled over the web server
-(`GET /download?path=/trailink/power.csv`).
+(`GET /download?path=/explorink/power.csv`).
 
 **This is the first device in the project with a real fuel gauge on the ride**,
 so it is the first ride whose draw does not come from a voltage slope. That
@@ -1511,6 +1637,631 @@ Three consequences:
   watching for `32.768kHz XTAL not detected`) is the right way, and X4 Pro is now the
   only board worth running it on.
 
+## The low-voltage floor (T-2142)
+
+**Measured on three boards 2026-12-08, one per environment that compiles it**
+(`t5s3pro-b`, `x4pro`, `x3`), with `CMD:LOWVOLT SIM` standing in for a draining
+cell. On each: Warn after six samples with the popup painted over 5 s later,
+Shed (LoRa `ready=1` to `ready=0` and `CMD:LORA ON` refused, T5 S3 Pro only),
+Cut to "Battery empty" on the panel, the next power press refused in the boot
+log (`boot: cell 3150 mV ... boot refused`), the press after that booting to
+Home. **A real cell** crossed every threshold once, on `x4pro`, 2026-12-09 ("A
+real cell through the ladder: X4 Pro" below). On a T5 S3 Pro, not yet.
+
+**Second pass the same day, after the review fixes** (firmware `aa77845c`, same
+three boards): an open map menu survives the popup (`t5s3pro-b`, `x4pro`);
+external power after a shed brings the group radio back (`t5s3pro-b`, charging
+restarted with `CMD:CHARGE OFF` / `ON`: `rung=0`, `LORA ready=1 listening=1`);
+`power.csv` off the card holds a `lv_rung=3` row at the cut (241 s) and another
+for the refused boot (4 s); leaving File Transfer silent-restarts with no
+`LOWV boot` line, so the guard was skipped. The route overview case of the map
+repaint was walked 2026-12-09 on `t5s3pro-b` ("A foreign popup needs a full
+repaint on the map" below).
+
+Until this, no code reacted to a draining cell. Voltage was read to display
+and to log, never to act, and a T5 S3 Pro ran its cell to 2577, 2656 and
+2505 mV across two firmware versions with hardware ending each discharge
+(parent `docs/BUGS.md`, BUG-040). The ESP32 brownout detector is not that floor:
+it watches the chip's rail after the 3V3 regulator, not the cell, and it resets
+with no hysteresis.
+
+The decisions are in `src/LowVoltageLadder.h`, platform-free, covered by
+`test/low_voltage_ladder`. The I/O is `lowVoltTick()` and `lowVoltBootGuard()` in
+`src/main.cpp`.
+
+### The rungs
+
+| rung | trips below | what it does |
+|---|---|---|
+| Warn | 3450 mV | one popup, "Battery low", painted over after 5 s |
+| Shed | 3350 mV | `loraStop()`, and `loraStart()` refuses until external power |
+| Cut | 3200 mV | "Battery empty. Charge to use." on the panel, then ship mode on a T5 S3 Pro with no input, deep sleep otherwise |
+| boot guard | 3300 mV at boot | the same message, back to sleep, nothing started |
+
+All four are loaded terminal voltage on a running device.
+
+- **3450** is where the SDK's Li-ion table already puts 0 %
+  (`freeink-sdk/libs/hardware/BatteryMonitor/src/BatteryMonitor.cpp`, the 3450 mV
+  anchor), so the warning and the empty icon agree **where the percent comes
+  from that table**. Not on the X4 Pro: its percent is the CW2017 gauge's own
+  `SOC` register (`HalPowerManager::getBatteryPercentage()`, the `gaugeAddr`
+  branch), and on `x4pro`'s real drain `batt_pct` read **8** at the Warn row
+  (3448 mV) and first read 0 at 3383 mV.
+- **3200** is 50 mV above the BQ27220's default `SYSDWN` set point (3150 mV,
+  SLUUBD4A data memory 0x9240-0x9243) and 100 mV above Meshtastic's default
+  cutoff. `SYSDWN` is a status flag on the gauge's interrupt pin and cuts
+  nothing. Meshtastic's cutoff is the last point of each board's OCV table, 3100
+  mV by default, overridden per variant (`src/Power.cpp`, `src/power.h`,
+  commit `48167136`).
+- **3300** clears the boot 100 mV above the cut, the BQ27220's own `SYSDWN`
+  hysteresis. A cell that tripped the cut under load and rebounded a little at
+  rest must not boot into the same load and trip again a minute later.
+- **Every rung is 600 mV or more above the 2.5 to 2.6 V** where board A's
+  discharges ended. What ends them (a cell protection IC, or the charger's
+  depletion threshold) is still `[open]` in BUG-040, and T-2142 was marked
+  blocked on it. It does not block these numbers: no candidate for that floor
+  sits anywhere near 3.2 V.
+
+**Price of a cut this high:** a cold cell sags several hundred mV under load
+(board A, boot 330, sub-zero: 4180 to 3525 mV in one minute), so the cut can
+leave capacity unused in winter. That is the safe failure.
+
+### A real cell through the ladder: X4 Pro
+
+**Measured on `x4pro`, 2026-12-09 to 2026-12-10**, firmware
+`lowvolt-shipmode-x4pro` (`e53e4248`; its only difference from `develop`
+`a302947c` is the `#if FREEINK_DEVICE_LILYGO` block in `setup()`, which the
+`x4pro` env does not define). Instrument: the card's `power.csv`, pulled over
+File Transfer afterwards. `batt_mv` there is the CW2017 gauge's `VCELL`,
+`batt_pct` its `SOC` register, one row a minute plus the forced rows. The
+rows are in the parent repo, `docs/power-runs/run11-2026-12-09-x4pro-lowvolt-drain.csv`.
+
+Load: the map up with BLE advertising and no phone (`ble=1`; the map's
+`preventAutoSleep()` kept it awake all night), frontlight at 100 % (the boot
+log's `FrontlightMgr apply: brightness=100`). Unplugged at about 17:04 from a
+full cell, 4286 mV.
+
+| event | uptime | `batt_mv` | `batt_pct` | `lv_rung` |
+|---|---|---|---|---|
+| unplugged | ~250 s | 4282 to 4259 | 100 | 0 |
+| Warn | 36747 s (10 h 12 min) | 3448 | 8 | 1 |
+| Shed | 40349 s (11 h 12 min) | 3339 | 0 | 2 |
+| Cut, forced row | 41283 s (11 h 28 min) | 3182 | 0 | 3 |
+| refused boot, forced row | 3 s | 3274 | 0 | 3 |
+| boot on the cable | 3 s | 3529 | 0 | 0 |
+| boot on the cell after 32 min of charge | 3 s | 3575 | 18 | 0 |
+
+- **Each rung reached its row one row after the first steady row below its
+  threshold**, as six samples a minute apart from it predict: Warn after 3449
+  (36687 s), Shed after 3348 (40289 s). Warn to Shed 60 min, Shed to Cut
+  15.6 min, Warn to Cut 75.6 min at this load. The cell falls off the knee
+  below about 3330 mV: 3339 to 3182 mV in the last 16 min, 3 to 5 mV a minute
+  at the start of that span and 13 to 18 at the end.
+- **The cut fired 33 to 93 s after the first sample below 3200 mV**: the row at
+  41190 s read 3205, the one at 41250 s read 3192, and the forced row came at
+  41283 s. Six samples 10 s apart is 60 s, so the count ran as designed.
+- **The panel held "Battery empty. Charge to use."** the next morning. The cut
+  is deep sleep here: no battery disconnect is known on the X4 Pro ("The cut"
+  below).
+- **One power press on the cell, about three hours later, was refused.** The
+  boot guard's forced row reads 3274 mV: the cell had rebounded 92 mV at rest
+  and was still under the 3300 mV clear threshold, which is the case the
+  threshold exists for. The panel kept the message. No serial log of that boot
+  exists (no cable); the row is the evidence.
+- **A USB plug alone does not bring an X4 Pro back from the cut.** The plug
+  woke the chip, the boot log ended at `Verifying power button press duration`,
+  and the board went back to sleep before the guard ran: no `power.csv` row, no
+  repaint. A power press with the cable in then booted to Home with `LOWV boot:
+  cell 3529 mV ... external power 1`; the guard never refuses on external power
+  (`lowvolt::bootRefused()`). So the rider plugs in and presses, which is how
+  the X4 Pro wakes from any sleep. The T5 S3 Pro differs: its cold boot skips
+  the hold check, so a plug boots it.
+- **After 32 min on the cable** (3529 to 3737 mV and 0 to 18 % while charging,
+  charger-raised readings), the board was slept, unplugged and woken on the
+  cell: Home at 3575 mV, `rung=0`, then the map on battery for about five minutes and
+  File Transfer, `uptime` unbroken at 402 s (`/api/status`). No re-trip, no
+  boot loop.
+
+**Not measured here:** the board's draw during the night's deep sleep after
+the cut, and the cell's resting voltage at any moment (every reading is under
+some load). A full cell with the cable in read `ext=0` at the start: see
+"External power is detected imperfectly" below.
+
+### Why a rung needs a minute, and why it never releases on voltage
+
+A rung trips on **6 consecutive samples 10 s apart** below its threshold. One
+sample above restarts the count. Board A's own log has a 648 mV step between two
+one-minute rows, and a panel refresh sags the cell for its whole waveform; a dip
+must not add up to a rung. Same shape as Meshtastic's counter, which fires on
+the eleventh reading in a row 20 s apart (`counter > 10`, about 3.5 minutes),
+and the gauge's `SYSDWN` 2 s hold.
+
+A rung **only climbs while on battery**. Shedding load raises the terminal
+voltage, and so does a cell warming in a pocket; neither puts charge back.
+Releasing on that would warn, shed, re-enable and warn again. Only external
+power releases the ladder, and with an input present it does not count samples
+at all: the T5 S3 Pro's gauge then reads the BQ25896's regulated node near 4.2 V,
+not the cell (parent `docs/TODO.md`, T-583).
+
+A failed read (0, or outside 2000..5000 mV) neither counts nor resets. Resetting
+would let a flaky bus hold the cut off forever; counting would let it trip one.
+
+### What is shed, and what is deliberately not
+
+Only LoRa. BLE is the position source on a phone-fed board and the GNSS receiver
+is on a T5 S3 Pro: dropping either turns the device into a map with no dot, the
+one thing it exists to show. Wi-Fi only runs inside a screen the rider opened on
+purpose, and the cut tears it down. The frontlight is the next candidate (tens
+of mA, "The frontlight is tens of milliamps, not 8" above) and is not shed: at
+night it is what makes the map readable at all. When external power releases
+the ladder, the screen that is up asks for the radio again
+(`Activity::onLowVoltageReleased()`, the map and the group screen): the shed's
+`meshStop()` cleared every hold, and those screens ask only in `onEnter()`.
+
+### How the references do it
+
+Read 2026-12-08, each at the commit named. Same five questions for each.
+
+| project | commit | sustain | shed first | boot guard | cut |
+|---|---|---|---|---|---|
+| Meshtastic | `48167136` | `counter > 10` readings 20 s apart, below the last point of the board's OCV table (3100 mV default) | nothing | none: a flat node boots, runs ~3.5 min, sleeps again | deep sleep; `PPM->shutdown()` (`BATFET_DIS`) on BQ25896 boards for a sleep-forever, its `t5s3_epaper` variant included (`src/sleep.cpp`); 2.6 V PMU killswitch on AXP boards only |
+| CrossPoint upstream | `0528c2f7` | none | skips the sleep-time Wi-Fi join below 20 % (`src/main.cpp`) | none | none |
+| OpenTrailPaper | `1a1a2a13` | none | none | none | none: a flat cell is a `reset("brownout")` (`sim/README.md`) |
+| LilyGo factory firmware | `87436b5c` | none | none | none | `PPM.shutdown()` from the UI only (`examples/factory/main/ui_port.cpp`) |
+| T5-Offline-GPS | `2684d548` | none | none | none | manual deep sleep |
+
+**Same shape:** Meshtastic's consecutive-reading counter, reset by one good
+reading or by USB, is ours. **Nobody did:** a graded ladder, a boot guard, a
+rung held until external power, anything for cold sag, or a check for an
+input before `BATFET_DIS`. **Same write now:** the cut on
+the T5 S3 Pro, where both Meshtastic and the vendor use `BATFET_DIS`. **Not a cut, do not copy:** the vendor's
+`setSysPowerDownVoltage(3300)` writes `SYS_MIN`, the rail the charger holds
+while it has an input (SLUSC76C 9.2.6.1). Ideas only; Meshtastic is GPL.
+
+### The cut: ship mode on the T5 S3 Pro, deep sleep everywhere else
+
+Both go through `enterDeepSleep(false, message, /*batteryCut=*/true)` -- the
+normal sleep path, the sleep screen replaced by the message, quick resume off
+for that one sleep. The boot guard's refusal takes the same path.
+
+**Deep sleep is not off.** On the X4 it is a real battery disconnect already
+(the GPIO13 latch in `HalPowerManager::startDeepSleep()`). On the X3, X4 Pro
+and T5 S3 Pro the board keeps drawing its unmeasured floor ("The board's own
+floor is unpriced" below), and on board A that drain ran on until the charger's
+own depletion cut, after which only USB brought the board back (parent
+`docs/BUGS.md`, BUG-040).
+
+**Walked on `t5s3pro-b` 2026-12-08** (firmware `6244d755`, `CMD:LOWVOLT SIM
+3150`): with the cable in, the cut and the refused boot both deep-slept with
+`cut: deep sleep, not ship mode (reads_ok=1 reg0b=0x5E reg11=0x99)` -- adapter,
+charge terminated, `PG_STAT` 1, `VBUS_GD` 1, while the ladder read `ext=0`, so
+the charger's own bits caught the terminated charge `isUsbConnected()` misses --
+and `batfet_dis=0` after. With the cable pulled before the sixth sample, "Battery
+empty" stayed on the panel; a USB plug brought the board to Home with `Cold boot
+from the charger ...`, and in a separate run a 2 s PWR hold brought it to Home
+with `reset=1 sim=0 batfet_dis=0` read afterwards: a power-on reset, so the rail
+had gone to zero, and the bit cleared itself on exit. The gauge kept its
+capacity through it (`Design capacity load settled in 3 ms: dc=1500 fcc=1500`):
+it sits on the cell side of the FET.
+
+**A 2 s PWR hold wakes it every time; a short tap does not.** On 2026-12-08 one
+2 s hold of five came back to "Battery empty" and the USB plug after it reached
+Home, with no log. Re-walked 2026-12-09 on `t5s3pro-b` (firmware `6244d755`,
+code-identical to `develop` `a302947c`), cell 4.1 V:
+
+- **2 s hold after a battery-only cut: 9 of 9 reached Home**, each read back
+  `reset=1 sim=0 batfet_dis=0` with a fresh uptime. With the 4 of 5 from
+  2026-12-08 that is 13 of 14 on this build.
+- **A tap of about 0.3 s after a battery-only cut: "Battery empty" stayed.** A
+  USB plug right after it reached Home with no button. That is the 2026-12-08
+  pattern exactly: the panel holds the message because nothing woke, and the
+  plug exits ship mode on its own. `QON` has to stay low for `tSHIPMODE`
+  before the charger closes the FET: 0.9-1.3 s per SLUSC76C p.12, as the
+  parent repo's `docs/device-test-protocol.md` cites it (the datasheet is not
+  on this machine and was not re-read for this pass).
+- **A cut with the cable still in deep-sleeps, and PWR cannot wake that.**
+  One run the cable was still in at the sixth sample: `rung 0 -> 3`, then the
+  port went, with no `cut:` line in the capture. A 2 s PWR hold changed
+  nothing (PWR is the charger's button, not a wake source of the chip), and
+  neither did pulling the cable and plugging it back; the deep-sleep wake is
+  ext1 on the firmware button only (`freeink-sdk`
+  `libs/hardware/PowerManager/src/PowerManager.cpp`, `esp_sleep_enable_ext1_wakeup`).
+  BOOT woke it: a short press left "Battery empty", a 1 s hold reached Home.
+  This case cannot explain the 2026-12-08 run, because there the USB plug did
+  wake the board.
+
+So the odd run was most likely a PWR press shorter than `tSHIPMODE` -- read off
+the reproduction, not proven for that run, which left no record. A rider who
+taps PWR gets no response and has to hold it; the panel says nothing about
+which button or how long. `x4pro` and `x3` walked the same day (firmware `e53e4248`): cut, refused
+boot, boot to Home, and no `cut:` line, because there the ship-mode function
+returns before reading anything.
+
+**On the T5 S3 Pro the cut opens the battery FET**, `lowVoltShipModeCut()` in
+`src/main.cpp`: the BQ25896's `REG09` bit 5 `BATFET_DIS`, ship mode. SYS falls
+to zero and the cell feeds only the charger's and the gauge's quiescent draw.
+It runs last, after `display.deepSleep()`, so the panel holds "Battery empty"
+with no power and nothing is mid-transaction when the rail goes. Two ways back,
+both a power-on reset:
+
+- **The PWR button.** `S4` sits on the charger's `QON` pin (parent
+  `docs/devices/lilygo-t5-s3-pro.md`), and `QON` held low for `tSHIPMODE`,
+  0.9-1.3 s, exits ship mode (SLUSC76C 9.2.10.2, p.12). Nothing on the ESP32
+  side can wake it: it has no supply.
+- **Plugging in.** "Plug in adapter" is the first exit event on the same list.
+
+**Both wakes are cold boots, and a cold boot is not verified as a power-button
+hold on this board** (`setup()`, the `WakeupReason::PowerButton` case). With no
+USB-detect line, `HalGPIO::getWakeupReason()` calls any `POWERON` reset a
+power-button wake, and the hold check then waits for the firmware's power
+button, BOOT (GPIO0). The rider is pressing S4, which no MCU pin can see, or
+plugging in, so the first build sent every ship-mode wake straight back to deep
+sleep with no repaint: on `t5s3pro-b` a 3 s S4 hold and a USB plug both left
+"Battery empty" on the panel, and the plug's log ended at `Verifying power button
+press duration`. Holding BOOT through it is no answer either: GPIO0 low at a
+power-on reset is the ROM's download mode. On this board a `POWERON` reset only
+ever comes from the charger switching the rail on, so it boots without the
+check. A USB plug into a board in ship mode therefore boots it to Home, not
+only to charging.
+
+**Ship mode only when the charger itself reports no input**,
+`lowvolt::cutAction()` in `src/LowVoltageLadder.h`, host-tested. Three bits
+must all read zero: `REG0B` `VBUS_STAT` (bits 7:5) and `PG_STAT` (bit 2),
+SLUSC76C Table 17, and `REG11` `VBUS_GD` (bit 7), Table 23. No one of them is
+enough: `VBUS_GD` is set first, at poor-source qualification (9.2.3.2);
+`PG_STAT` only after input type detection (9.2.3.3); and `VBUS_STAT` keeps its
+previous value when `AUTO_DPDM_EN` is off (9.2.3.3). Never
+`gpio.isUsbConnected()`, which reads "charging" and misses a terminated or
+JEITA-suspended charge with USB plugged in. Any input, a failed read, or another
+board means deep sleep, which is the old behaviour and strands nothing. The
+reason it matters: `BATFET_DIS` is honoured with VBUS present (parent
+`docs/t5s3-power-path.md`, measured 2026-09-12), so with an input the board
+would keep running off USB with its cell disconnected and not charging.
+
+The write sets `BATFET_DIS` and clears `BATFET_DLY` (bit 3, reset value 0) in
+one read-modify-write; a delayed turn-off (`tSM_DLY`, 10-15 s) would outlast the
+check that follows. **Still running two seconds after the write** means the cut
+did not happen -- a failed write, or an input that arrived between the check and
+the write. The bit is then cleared again and the board deep-sleeps, with a
+`LOWV` error line.
+
+Prior art does the same write: LilyGo's factory firmware powers off with
+`PPM.shutdown()` (`examples/factory/main/ui_port.cpp`, `ui_shutdown()`), which is
+`REG09 |= 0x20` and nothing else; Meshtastic calls `PPM->shutdown()` in
+`doDeepSleep()` under `HAS_PPM`, set by `variants/esp32s3/t5s3_epaper/variant.h`,
+and only for "sleep forever", because a timed wake needs the RTC (commit
+`48167136`). LilyGo's library says the board "cannot be turned off when USB is
+connected" (`PowersBQ25896.tpp:897-899`). True of the board, not of the bit: the
+2026-09-12 bench read `BATFET_DIS` back as 1 with VBUS present, and the board
+kept running off USB. That is the case the input check exists for.
+
+**Not used:** the SGM41562's ship mode (`BatteryMonitor::enterShipMode()`,
+Picco only today). The X3 has no known battery cut: upstream left it out of the
+GPIO13 latch (`HalPowerManager::startDeepSleep()`, upstream `9b388513`), and
+whether its board has one is unread.
+
+### External power is detected imperfectly, and the gap is accepted
+
+`gpio.isUsbConnected()` falls back to "charging" on boards with no USB-detect
+line (X4 Pro, T5 S3 Pro). An input present while the charger declines to charge
+-- a cold cell under JEITA does exactly that -- reads as no input, so the ladder
+may cut a device USB is running. A nuisance on a flat cell; the opposite mistake
+runs a cell into the floor.
+
+The same fallback means **a charger that has terminated reads as no input**, so
+a rung reached on a full cell (only possible with `CMD:LOWVOLT SIM`) is not
+released by the cable that is plugged in: `t5s3pro-b` stayed at `rung=2` with
+`ext=0` at 4113 mV after `SIM 0`, 2026-12-08. On a real draining cell this
+cannot happen, because a charger in front of a cell below 3.45 V is charging.
+On a bench, `CMD:CHARGE OFF` then `ON` restarts charging on a T5 S3 Pro and
+releases the rung within one sample (measured on `t5s3pro-b`); elsewhere, reset
+the board after a SIM walk.
+
+The X4 Pro reads the same way: on 2026-12-09 `x4pro` answered `CMD:LOWVOLT`
+with `ext=1` at 4293 mV and, two minutes later with the cable still in,
+`ext=0` at 4286 mV, once its charger had terminated. So the ladder counts
+samples on a full X4 Pro sitting on its cable. Harmless at 4.2 V.
+
+### A foreign popup needs a full repaint on the map
+
+The first board pass left "Battery low" on the T5 S3 Pro's map for good:
+`requestUpdate()` repainted the header around it and nothing else, because the
+map's render only redraws what changed. The console's `redraw` verb, which is
+`renderCurrent()`, cleared it. So `Activity::repaintAfterOverlay()` exists:
+`requestUpdate()` by default, a full repaint on the map. Confirmed on
+`t5s3pro-b` and `x4pro` after the fix. Anything else that draws over the
+framebuffer from outside an activity should call it too.
+
+The map's version is not `renderCurrent()` alone, which the review found the
+same day: that request clears `overviewShown_`, so a route overview came back
+as the street map, and it painted over an open map menu that then stayed live
+and invisible. It repaints the overview when the overview is up, and paints an
+open menu back after the frame (`paintPopup()`). The menu case is walked on
+`t5s3pro-b` and `x4pro`. The overview case is walked on `t5s3pro-b`,
+2026-12-09 (firmware `6244d755`, code-identical to `develop` `a302947c`):
+`CMD:GOTO_MAP /explorink/trips/baba-serp.tir` drew the overview, `SIM 3300`
+reached `rung=2` after 59 s, the screenshot at 60.5 s held "Battery low" over
+the route, and the one at 67.8 s held the route overview again with no popup
+-- trip name, the route, no rider marker -- and the panel matched it by eye.
+`x4pro` has the same code path and was not walked for this case.
+
+### Seeing it
+
+- `power.csv` gains `lv_rung` as its last column (0 ok, 1 warned, 2 shed, 3
+  cut or boot refused). The cut and the refusal each force one row right before
+  sleeping (`PowerLog::tick(true)`); the normal one-a-minute row would never come.
+  So a card read after a dead ride says whether the floor fired or the hardware
+  ended the ride. Read back off `t5s3pro-b`'s card, 2026-12-08. The row carries
+  the real `batt_mv` even during a `SIM` walk: the log reads the cell, not the
+  ladder's input.
+- Log tag `LOWV`: the boot reading, every rung change, a deferred cut.
+- `CMD:LOWVOLT` (devel envs only, `ENABLE_LOWVOLT_CMD`) reports the ladder;
+  `CMD:LOWVOLT SIM <mv>` feeds it a fake cell with external power forced absent,
+  because the host sending it is on USB. The value is `RTC_DATA_ATTR`, so it
+  survives the cut's deep sleep, and the boot guard consumes it: a simulated
+  empty cell refuses exactly one boot, and the next press boots normally. A board
+  that could not be woken would have to be opened, and none is. **A ship-mode
+  cut loses it**: the wake is a power-on reset and RTC memory goes with the
+  rail, so on a T5 S3 Pro on battery the boot after the cut reads the real cell.
+  `reset=` in the report is `esp_reset_reason()` as a number (`esp_system.h`:
+  1 `POWERON`, 8 `DEEPSLEEP`), which tells the two cuts apart afterwards.
+
+A gauge data-memory write in flight (`gaugeload::busy()`) defers the cut by one
+sample, as it already defers the sleep timer.
+
+### The boot guard reads five times and skips silent reboots
+
+One read at boot is what this ladder argues against everywhere else, and it is
+taken right after the splash refresh and SD mount. So the guard takes five reads
+200 ms apart and refuses on the **highest**, the one least depressed by load. A
+silent reboot (`silentRestart()`, leaving a Wi-Fi screen) skips it: the device
+was running a moment ago under the running ladder, and one loaded read there
+turned a usable Shed-rung cell into "Battery empty" in review. A refused boot
+leaves the resume state alone, so a charged device still reopens the book.
+
+A cached "charging" can outlive a failed charger read
+(`HalPowerManager::isCharging()` keeps the last good value), and it would hold
+the ladder at Ok. Accepted: the X4 Pro reads charging off its `STAT` pin, which
+is always known, and on the T5 S3 Pro the charger and the gauge share one I2C
+bus (`BoardConfig.h`, one `i2cSda`/`i2cScl` per `batteryGauge`), so a bus that
+fails the charger read fails the voltage read too, and an implausible voltage
+counts for nothing. Read off the code, not provoked on a board.
+
+## Deep sleep must cut the GNSS/LoRa rail (T5 S3 Pro, T-2145)
+
+**The measurement.** Board A, firmware `develop` `a302947c`, instrument the
+BQ27220 gauge over `CMD:BATT GAUGE`. Put to sleep from the map with GNSS on,
+by a PWR press, 2026-12-09 18:57: 3889 mV under 181 mA load, `rm_mah` 1127,
+soc 76 %. Woken 2026-12-10 08:27 with `reset=8` (a deep-sleep wake): 3604 mV,
+`rm_mah` 95, soc 7 %. **About 1030 mAh in 13.5 h, about 76 mA average
+asleep.** The vendor's whole-board deep sleep is about 0.87 mA (read off a
+vendor photograph, parent `docs/power-test-runbook.md`). The frontlight was
+dark all night (maintainer, 2026-12-10).
+
+**The mechanism, read off the code.** Three facts in `src/main.cpp` add up:
+
+1. `MapActivity::onExit()` calls `gnss.end()`, which calls
+   `gnssPowerEnable(false)`. Since the rail linger (`d4d32f32`, 2026-12-04)
+   that hands the rail to `kRailUserGnssLinger` instead of releasing it, so
+   the user mask stays non-zero and `t5s3RailHold()` leaves the expander pin
+   up.
+2. `enterDeepSleep()` runs the activity's exit (through `goToSleep()`), then
+   `loraStop()` and the `LORA_RST` hold. Nothing in it touched the rail.
+   `loraStop()` releases only `kRailUserLora`.
+3. The linger expires in `gnssRailLingerTick()`, in the main loop, which deep
+   sleep stops. The rail enable is PCA9535 pin `IO00`
+   (`PCA9535_IO00_LORA_GPS_EN`), and the expander keeps its output register
+   through deep sleep (the comment in `enterDeepSleep()`; `docs/gnss.md`,
+   "Also found, and it matters for testing", saw it survive a reflash).
+
+So every sleep taken from the map with the receiver on, since `d4d32f32`, kept
+the L76K and the SX1262 powered all night. Before `d4d32f32` the map exit
+dropped the rail. A `CMD:GNSS ON` session from the host held the rail through
+sleep before and after, since nothing ever released `kRailUserGnss` there.
+
+**Every sleep path goes through the one function.** PWR press, the auto-sleep
+timeout (`enterDeepSleep(true)`), the low-voltage cut and the boot guard's
+refusal (`batteryCut=true`) all call `enterDeepSleep()`. The cut's ship mode
+(`lowVoltShipModeCut()`) opens the battery FET and ends every drain, the rail
+included, but only when the charger sees no input; with input present it falls
+back to the same deep sleep. Read off the code.
+
+**The fix**, `t5s3RailCutForSleep()`, called from `enterDeepSleep()` after the
+`LORA_RST` hold: the vendor's own order (LilyGo factory
+`examples/factory/main/ui_port.cpp`: sleep the radio, drive NRESET low, hold
+the pad, then cut the rail). It ends a running `CMD:GNSS ON` session first so
+the UART closes before the receiver loses power, then writes the expander pin
+low **whatever the mask says**, and zeroes the mask. Forced on purpose:
+`t5s3RailHold()` skips the expander when the mask already reads empty, and the
+mask is RAM, so after a soft reset (panic, `ESP.restart()`) it reads empty
+while the expander still holds the rail up. The `LORA_RST` hold stays: it is
+what keeps the radio off the card's bus if the rail write ever fails. The log
+says `sleep: GNSS/LoRa rail cut (users were 0x.., write ok)`. Do not count on
+seeing it over USB: the port drops as the chip sleeps, and on 2026-12-10 the
+last lines (this one, `Entering deep sleep`) reached the host in one sleep of
+three on board A. The proof that the cut ran is `CMD:SDBUS` after the wake,
+below.
+
+**The fix, measured on hardware, 2026-12-10.** Board A, instrument the FNB58
+USB meter (`tools/usbmeter_read.py` in the parent repo) on VBUS, with
+`CMD:CHARGE OFF` first. Charging off opens the BATFET, so VBUS carries the
+whole board and the cell is out of the path (`docs/charge-control.md`). Each
+leg: map with GNSS on, sleep by the button the firmware logs as `Power (6)`,
+cable in, then the mean of 100 to 140 s of deep sleep, starting 20 s after the
+USB port dropped.
+
+| leg | firmware | rail asleep | VBUS asleep | `rail=` after wake |
+|---|---|---|---|---|
+| A | `a302947c`, linger 300 s (default) | held | **66.0 mA** (64.5..75.3) | 1 |
+| control | `a302947c`, `CMD:GNSS LINGER 0` | cut by the linger path | **34.3 mA** (34.2..34.5) | -- |
+| fix | `gnss-rail-sleep-cut` `4137bed1`, linger 300 s | cut by `t5s3RailCutForSleep()` | **34.3 mA** (34.2..34.4) | 0 |
+
+So the fix does what the control does on the old build: it saves about
+**32 mA at VBUS asleep**, half the sleep draw. Awake on the map the same board
+drew about 106 mA at VBUS. The overnight cell drain (76 mA) and leg A (66 mA at
+5.04 V, about 330 mW) are the same size, so this VBUS number tracks the cell
+drain closely enough for an A/B. It is not the cell current: the charger's own
+conversion sits in it.
+
+**The rail's sleep cost is bigger than its awake cost. `[open]`** 32 mA asleep
+against about 7 mA awake with the receiver tracking (`docs/gnss.md`, "What the
+window costs", board B, also at VBUS). In sleep the SX1262 is in reset
+(`LORA_RST` held low) and the L76K has no UART partner. Either could draw more
+there than awake; not separated.
+
+**The gauge cannot run this A/B.** A 40 min gauge leg on `a302947c`, same
+state, cable out, read `rm_mah` 1196 to 1181. That gives 17 to 26 mA depending
+on when the cable came out, against 66 mA on the meter for the same state.
+The BQ27220's 5 mA deadband (parent `docs/usb-power-meter.md`, "The gauge's
+floor is a lie") also means a leg near the vendor's 1 mA would read no change
+at all. Use the gauge only for overnight-scale drains, like the 76 mA that
+found this.
+
+**What the rail does not explain: 34 mA at VBUS stays in deep sleep, on both
+builds. `[open]`** It is about 40 times the vendor's 0.87 mA. The 2026-12-04
+estimate of the rail's cost (7 mA) had made the rail look like a tenth of the
+problem. The meter shows it was half, and the other half is still there.
+Candidates, none checked: the panel PMIC (TPS65185, driven through the same
+expander, `PCA9535_IO13_TPS_PWRUP` and `PCA9535_IO15_TPS_WAKEUP`) left awake by
+`display.deepSleep()`; another expander output left driving a load; the
+charger's own draw with the BATFET open and VBUS present, which a VBUS meter
+cannot separate from the board. The board did not boot during any leg: the
+USB port stayed gone, and the two rail-down traces stayed inside 34.2 to
+34.5 mA. What
+settles it: the same sleep with each candidate forced off, one at a time, on
+the meter.
+
+**What the other T5 S3 Pro firmwares do before deep sleep, read 2026-12-10
+(T-2146).** Three projects on this board, read at their default branch heads
+of that day. Read off the code, not measured by us.
+
+| step | LilyGo factory `ui_sleep()` | OpenTrailPaper `shutdownDevice()` | T5-Offline-GPS `powerOff()` | ours `enterDeepSleep()` |
+|---|---|---|---|---|
+| GT911 sleep command (`0x05` to `0x8040`, INT driven low) | yes | yes | yes | **no** |
+| `TOUCH_RST` (GPIO9) low and held | yes | yes | no | **no** |
+| `LORA_RST` low and held | yes | yes | no | yes |
+| GNSS/LoRa rail (expander `IO00`) off | yes | yes, then logs the readback | yes | yes (T-2145) |
+| Pins facing the dead rail driven low or pulled down | no | yes: GPS TX, LoRa CS/RST, MOSI, SCLK low; GPS RX, LoRa IRQ/BUSY, MISO pull-down | no | no |
+| Panel PMIC down | `epd_poweroff()` | waits for it, then reads the TPS65185 and the expander back and forces it down | `einkPower(0)` | `display.deepSleep()`, the `powerOff` hook drops `TPS_WAKEUP` |
+| Panel bus pins parked low | no | yes (CKV/SPV were left high) | no | no |
+| Frontlight `BL_EN` (GPIO11) low and **held** | `analogWrite(0)` only | yes | yes | `setBrightness(0)` only |
+| SD CS high and held | no | yes | no | no |
+| All wake sources cleared, then ext0 on BOOT (GPIO0) | ext0 only | yes, and the pull-up set through `rtc_gpio` | ext0 only | SDK `deepSleepUntilPowerButton()` |
+
+Sources: `Xinyuan-LilyGO/T5S3-4.7-e-paper-PRO` branch `H752-01`,
+`examples/factory/main/ui_port.cpp` `ui_sleep()`, with
+`lib/SensorLib/src/TouchDrvGT911.hpp` `sleep()`; `RaemondBW/OpenTrailPaper`
+`src/ui_dashboard.cpp` `shutdownDevice()` and `src/epd_compat.cpp`
+`epdc_park_pins()`, `epdc_power_off_verify()`; `jcyrio/T5-Offline-GPS`
+`EpaperMovingMap/EpaperMovingMap.ino` `powerOff()`. Ours: `src/main.cpp`
+`enterDeepSleep()`, `lib/hal/HalPowerManager.cpp` `startDeepSleep()`, SDK
+`libs/hardware/BoardT5S3/src/LilyGoT5S3LgfxConfig.cpp` (the power hooks),
+`libs/hardware/FrontlightManager/src/FrontlightManager.cpp` (`off()` is
+`setBrightness(0)`).
+
+**What that says about the 34 mA.**
+
+1. **The GT911 is the one thing every other firmware does and we do not.**
+   All three put it to sleep, two also hold its reset. Ours leaves it scanning
+   through deep sleep. Its current in that state is `[open]`: the Goodix
+   datasheet figure is not read yet, and the meter answers it faster.
+2. **OpenTrailPaper hit the same size of drain twice on this board.** Its
+   comments name about 30 mA "off" with the panel PMIC's rails not verifiably
+   down, and a steady about 32 mA with the panel verified off, which it then
+   blamed on the GPS/LoRa rail. Its best measured deep sleep is about 2.5 mA,
+   on the cell by coulomb count, on an epdiy build
+   (`investigations/battery-life.md`). That is a floor someone has reached on
+   this hardware; the vendor's 0.87 mA is the other one.
+3. **The panel bus is probably not our problem, but nobody checked.**
+   OpenTrailPaper's parked pins matter because, its comment says, its
+   `gpio_deep_sleep_hold_en()` froze every pad as it was, CKV and SPV high.
+   On our pinned ESP-IDF (5.5.2) that call holds only the pads that also had
+   their own `gpio_hold_en()` (`components/esp_driver_gpio/include/driver/gpio.h`,
+   the note on `gpio_deep_sleep_hold_en()`), which for us is `LORA_RST` alone,
+   so our panel pins are not held high. Whether our `powerOff` hook actually ran before sleep is not
+   read back; OpenTrailPaper found its blind wait was not enough.
+4. **Cheap to copy whatever the answer:** the frontlight pin held low and the
+   SD CS held high. Two of three do the first, one the second.
+
+So the order for T-2146: the GT911 sleep plus `TOUCH_RST` held low first, on
+the meter, the same legs as T-2145 (done: 4.2 mA, below). Then a readback of
+the PMIC and the expander's port 1 before sleep. Then the frontlight and SD
+holds.
+
+**The GT911, measured 2026-12-10 evening (T-2146).** Board A, same
+instrument and legs as T-2145 above, both legs within ten minutes:
+
+| leg | firmware | VBUS asleep (60 s on) |
+|---|---|---|
+| baseline | `develop` `b5597523` (rail cut, GT911 left running) | **34.32 mA** (34.21..34.46) |
+| GT911 parked | `t2146-sleep-floor-prior-art` `d3cd73ab` | **30.13 mA** (30.05..30.20) |
+
+So parking the GT911 (`t5s3TouchSleepForSleep()`: sleep command, then
+`TOUCH_RST` held low) saves **about 4.2 mA at VBUS**. Real, and well short of
+the 34 mA. The log read `sleep: GT911 parked (addr 0x5D, sleep cmd ok, RST9
+held low)`. Touch came back after the wake: three taps logged within 5 s of
+Home, so the boot-side `gpio_hold_dis()` before `gpio.begin()` works. **About
+30 mA at VBUS stays `[open]`.** The baseline matched the afternoon's 34.29 mA,
+so the instrument and the board did not drift between the runs.
+
+**The same sleep on the cell: single-digit mA, not 30. Measured 2026-12-10
+night (T-2146).** Board A, `d3cd73ab` (code-identical to `develop`
+`878b1e2a`). VBUS switched off at the cable for the whole leg: the meter read
+at most 0.029 V for the hour, and the charger said `vbus_stat=0 pg=0`. Same
+state as the meter legs: map, GNSS on, then BOOT held. The log read the rail
+cut (`users were 0x04, write ok`) and `GT911 parked (... sleep cmd ok ...)`.
+Instrument: the BQ27220's `rm_mah`, on the cell.
+
+| point | time | `rm_mah` | awake draw |
+|---|---|---|---|
+| last read before sleep | 20:55:35 | 1227 | about 93 mA, 41 s to sleep |
+| deep sleep | 20:56:16 to 21:56:37 (60.3 min) | | |
+| first read after wake | 21:57:48 | 1220 | about 85 to 93 mA, 72 s, two boots |
+
+The drop is 7 mAh, plus or minus 1 at each end. About 2.8 mAh of it is the
+113 s awake. That leaves **about 4 mAh in the hour asleep: about 4 mA, range 2
+to 6 mA.** One caveat bounds it from below: the gauge is sealed and its
+`Deadband` is unread, probably TI's 5 mA (parent `docs/t5s3-power-path.md`,
+"Deadband, 5 mA"). If it is 5 mA and the sleep current sits under it, the gauge
+integrated nothing asleep and the 4 mAh is quantization. Then the number is
+"under 5 mA" with no lower bound. Either way the reading is the same: **the
+cell sees single-digit mA in deep sleep.** The 30.1 mA at VBUS for the same
+build and state is not the board.
+
+What that means:
+
+1. **The VBUS meter is an A/B instrument here, not the rider's number.** Its
+   deltas (T-2145's 32 mA, the GT911's 4.2 mA) are real changes of state. Its
+   absolute holds about 25 mA that the cell does not pay. That 25 mA sits on
+   the VBUS path: the charger's converter at light load with `CHARGE OFF`, and
+   whatever else hangs on VBUS. What it is: `[open]`, and it does not reach a
+   rider on battery. It is not a constant offset either. Before T-2145 the
+   cell paid about 76 mA overnight against 66 mA at VBUS. After both fixes it
+   pays about 4 against 30. So the cell's own saving was about 70 mA, against
+   36 mA seen at VBUS. Why the two instruments disagree in different
+   directions: `[open]`.
+2. **On battery, 1,372 mAh (the gauge's `fcc`) at 4 mA is about 14 days
+   asleep, and at 5 mA about 11.** OpenTrailPaper's 2.5 mA and the vendor's
+   0.87 mA are still below us, but the gap is a few mA, not 30.
+3. **The gauge cannot close that gap as configured.** A longer leg narrows the
+   quantization, but not the deadband. LilyGo's factory image writes
+   `Deadband` 1 mA (parent `docs/t5s3-power-path.md`). Writing the same at
+   boot is the cheapest instrument for the last few mA, and it needs the
+   gauge unsealed first.
+
+**Two side findings from the same run.** After every wake from deep sleep,
+`CMD:` went unanswered on Home. Once (fix build) the firmware said why:
+`serial head byte 0x5B ([), 16 pending, unconsumed for 5 s -- draining it`,
+and it still did not answer after the drain. A DTR/RTS pulse brought it back
+both times (parent `docs/synchro.md`, "One stray byte wedges `CMD:`"). It
+happened again after the evening's GT911 wake (`0x5B`, 17 pending). `0x5B` is
+`[`, the first byte of every line this firmware logs, so the bytes look like
+the board's own output coming back. Hypothesis, not tested: the host tty echoes
+the boot log back in the moment between the capture opening the port and
+setting raw mode. And
+`CMD:CHARGE ON` leaves the charger watchdog at `wd_s=0`, by design (see the
+`CHARGE` handler).
+
 ## The board's own floor is unpriced, and it bounds every sleep state
 
 **Read off the code 2026-08-19. Open on hardware.**
@@ -1828,6 +2579,71 @@ disconnects (this fix is unverified on hardware as of this write-up), and what
 connected-idle current draw looks like with latency 4 instead of 9 -- exactly
 the numbers `power.csv`/`stats` above can catch once one is run with this code
 on.
+
+## The fast set asked for a range, and Android picked its slow end (2026-08-20)
+
+**Measured on an X4 against an S24**, one wallet document over BLE, phone-side log and
+device serial captured together.
+
+The transfer-active request was `12-24 units` (15-30 ms). A connection parameter request
+is a **range**, and the central picks: Android picked 24. The device serial says it
+plainly, with this device's own 20 s supervision timeout as the fingerprint that the
+value came from *this* request being honoured rather than from the phone changing its
+mind:
+
+```
+conn params: requested fast set (12-24 units, latency 0) for a transfer in flight
+conn params: interval 12 units (15 ms), latency 0, timeout 500
+conn params: interval 24 units (30 ms), latency 0, timeout 2000
+```
+
+Throughput follows the interval one for one, inside a single transfer:
+
+| file | size | interval in force | rate |
+|---|---|---|---|
+| manifest | 46 kB | 30 ms | 4.03 kB/s |
+| fit page | 47 kB | 15 ms | **7.27 kB/s** |
+| fit planes | 141 kB | 15 ms | **7.56 kB/s** |
+| detail page | 188 kB | 30 ms | 3.89 kB/s |
+| detail planes | 141 kB | 30 ms | 3.89 kB/s |
+
+So **the "fast" request was what halved the transfer.** The phone had already negotiated
+15 ms through its own `requestConnectionPriority(HIGH)`; every `begin` frame then handed
+the central permission to go back to 30 ms.
+
+**The fix:** `kConnParamsFastMaxUnits` is 12, the same as the min. A single-value range
+has no slow end to pick.
+
+**What it costs, stated rather than waved away.** A central that will not schedule 15 ms
+used to be able to grant 24 (30 ms); now it rejects the request instead, and the link
+keeps whatever is already in force. With no app-side `CONNECTION_PRIORITY_HIGH` that can
+be the idle set at up to 50 ms, which is *slower* than the old worst case. There is no
+retry either: the request fires once per transfer-begin edge, and a NimBLE rejection
+shows up only in NimBLE's own log because `updateConnParams` returns void. Acceptable
+today because the Android app holds HIGH for the whole queue; not acceptable for a client
+that does not.
+
+**iOS, written down now rather than discovered later.** Apple's QA1931 wants
+Interval Max >= Interval Min + 15 ms, so a single-value request is outside what an iPhone
+accepts. A CoreBluetooth client needs its own priority equivalent, or this constant needs
+a second value for that case.
+
+Two things this cost before it was found, both worth keeping in mind next time:
+
+- **A phone-side fix was tried first and measured *worse*.** Holding
+  `CONNECTION_PRIORITY_HIGH` for the whole queue instead of per asset is correct on its
+  own terms and is in the app now, but 582 kB in 143.8 s is 4.05 kB/s against 4.67 kB/s
+  for 575 kB in 123.2 s -- because the device kept overriding it. The central cannot win an
+  argument with a peripheral request it is willing to honour.
+- **The first diagnosis was wrong, and the log said so.** The 30 ms line was read as the
+  *idle* set winning a race with the fast one. It was not: the idle set carries
+  `latency 4` and that line says `latency 0`. Read the whole line, not the number that
+  matches the hypothesis.
+
+Still open: how much of a real ride's disconnect behaviour changes with a 15 ms interval
+held for a whole multi-megabyte transfer. The supervision-timeout arithmetic is
+unaffected ((1+0) * 15 ms * 2 = 30 ms against 20 s), but battery cost at 15 ms held
+longer has not been measured.
 
 ## Letting the map screen throttle hung the device solid (2026-08-16, reverted)
 
@@ -2330,6 +3146,51 @@ the loop was alive), months after the device's last flash. The same DTR/RTS
 reset + send-inside-the-3s-boot-window recipe worked. So this is not a C3-only
 or fresh-flash-only quirk -- same symptom on a different chip, after arbitrary
 idle time, not just right after upload.
+
+**Third occurrence, 2026-11-03, on an X4 Pro (ESP32-S3).** Same shape again:
+`CMD:SCREENSHOT` and `CMD:BUTTON` both answered nothing while the `[MEM]`
+heartbeat kept printing on schedule, about ten seconds after a flash. The boot
+log read `[5467] [PWR] Going to low-power mode (80 MHz)` -- **80 MHz, not 10**,
+because this is a PSRAM board and 80 is its floor. The commands that failed
+were all sent after that line; a screenshot taken inside the boot window had
+worked a minute earlier.
+
+That is worth recording precisely because it does **not** fit "the low clock
+deafens the RX" cleanly: 80 MHz is eight times the clock the original X4
+observation blamed, and the symptom is identical. So if the clock is involved
+at all, it is **being in the throttled state** rather than any particular MHz
+number. The experiment proposed above is still the one that would settle it,
+and still has not been run.
+
+One thing that fits the throttled-state reading without proving it:
+`docs/serial-button-injection.md` records that an injected press counts as user
+input in `loop()` for both the auto-sleep deadline and the CPU throttle. That
+explains why a board stays responsive for a long walk through the UI once the
+first command lands -- every press un-throttles it again -- and why a board
+that has already gone deaf cannot be rescued by sending one, since the press
+would have to arrive through the channel that is not listening. It is a
+consistent story, not evidence: nothing here rules out a cause that merely
+correlates with the throttle.
+
+The recipe worked first try, same as both earlier times: reset with
+`esptool --chip esp32s3 --port <by-id> --no-stub chip-id`, then send the
+command about 3 s later -- after `Entering activity: Home` (2.4 s on this
+board) and before the low-power switch (5.5 s). Sending immediately on reset
+is too early: the app is not up and the reply never comes.
+
+**And be careful reaching for a "passive" pyserial reader to watch what the
+device says instead.** It appears to reset the board even with `dtr`/`rts` set
+false before `open()`: on 2026-11-03 a 12-second capture came back holding the
+boot log from `[587]` to `[10009]` and then nothing, on a board that had been
+reset by esptool a minute or more earlier -- the shape of a board that booted
+*when the port opened*, not one that had been up a while.
+
+**Observed once, and the obvious alternative is not excluded**: the board may
+have reset itself seconds before the read for an unrelated reason. What would
+settle it: open the port while a known-high `[MEM]` timestamp is ticking and
+see whether the timestamps restart from zero. Until then, treat a pyserial
+capture as possibly disturbing what it observes, and prefer a tool that already
+handles the port (`tools/screenshot_gate.py`, `tools/mapcmd.py`).
 ## The fix
 
 **Every `CMD:` handler runs at full CPU.** `main.cpp` calls
@@ -2423,3 +3284,88 @@ Two caveats, both of which decide whether a number means anything:
 - It needs a cell attached at all. Whether this board has one is **assumed** as
   of 2026-09-01, from conversation rather than from the device -- see
   `gnss.md`, "The experiment was run", for the two free ways to check.
+
+## The gauge is told what cell it is attached to, at boot
+
+Added 2026-11-26, T-2076. Until then a LilyGo T5 S3 Pro reported **58 %** on a
+cell the charger had already terminated.
+
+**The mechanism.** A BQ27220 nobody has programmed carries TI's factory
+`Design Capacity` and `Learned Full Charge Capacity` of **3000 mAh**, and
+`StateOfCharge()` is `RemainingCapacity()` over `FullChargeCapacity()`
+(SLUUBD4A 2.21). The LilyGo cell is **1500 mAh** by LilyGo's own parameter
+table, so a full pack reads about half. The gauge cannot correct itself here: it
+syncs RM to FCC only at a charge termination it qualifies, which needs
+`AverageCurrent()` below `Taper Current` (100 mA), while the BQ25896 stops at
+`ITERM` = 256 mA -- the current steps 256 mA to zero and `[FC]` never sets. Full
+mechanism in the parent repo's `docs/t5s3-power-path.md`, "A full cell reads
+half".
+
+**Why it is a boot-time job and not a bench command.** Both boards were
+provisioned by hand with `CMD:BATT PROVISION WRITE` on 2026-11-23 and
+2026-11-24, and **both were back at 3000/3000 three days later** -- read out of
+the data memory itself, not off a register shadow. The gauge returns to its
+defaults whenever it loses power, and a rider cannot run a console command.
+
+**What runs.** `gaugeload::tick()` in `src/main.cpp`, one step of the SDK's
+`BatteryMonitor::loadDesignCapacity()` per `loop()` iteration. A full run is
+about 8 s and never blocks; a gauge that already matches retires the tick for
+that boot. The procedure is the SDK's, the capacity is the board profile's, and
+this firmware contributes only the decision to call it and on which boards.
+Measured on board B: 3000/3000 at 63 % before, **1500/1500 at 95 %** after.
+
+**`FullChargeCapacity()` lags the data memory by minutes.** It is loaded from
+there "on initialization" (SLUUBD4A 1.1.2), and that reload far outlasts the
+status bit that announces the end of the write. Measured 2026-11-26 by polling a second
+board on purpose: the write landed at 15:03, `fcc` still read 3000 at 15:05:11
+and read 1500 at 15:07:55 -- **between 1.9 and 4.6 minutes**. Read inside that
+window the loader looks like it writes Design Capacity and abandons FCC, a wrong
+conclusion that was acted on for an afternoon. **Never judge a capacity write by
+one read taken straight after it.**
+
+The same impatience bites one level earlier: the register read taken the moment
+the loader reports done answered `0xFF00` once, printed as `dc=65280 mAh`.
+`readCapacities()` retries for up to two seconds and refuses a capacity no cell
+in this line has.
+
+So the log states two moments:
+
+```
+INF GAUGE: Design capacity load settled in 9318 ms: dc=1500 fcc=3000 mAh (cell is 1500)
+INF GAUGE: Capacity after 120 s: dc=1500 fcc=1500 mAh (was 1500/3000)
+```
+
+Registers, never a percentage. The first version printed `BatteryMonitor`'s
+percentage and read **100 %** while the gauge itself said 63 %, because a
+percentage falls back to voltage when the gauge read fails -- the one line meant
+to make a silent refusal visible was hiding one.
+
+**The loader seals the gauge** (`Control()` `0x0030` is its last act), and that
+locked `CMD:BATT PROVISION` out: it read the CEDV block before unsealing, and a
+sealed part answers with plausible bytes and a bad checksum. Two fixes on our
+side. The command now unseals to read and re-seals afterwards, so a dry run on a
+sealed gauge is not quite read-only and says `unsealed=1`. And
+`gaugedm::unseal()` waits **1500 ms** between the key words instead of 5 ms:
+both documented key pairs failed at 5 ms while the SDK's own sequence, which
+waits 1500 ms between every `Control()` word, got into the same part minutes
+earlier. SLUUBD4A 6.1's pair is tried first, against 3.3's normative text, on
+the evidence that upstream and Linux's `bq27xxx` table both use it.
+
+**It is gated to the LilyGo T5 S3 Pro, and that gate is measured.** A real X3
+was read on 2026-11-26: `CMD:BATT DM 0x929F` answers `u16=0x0BB8`, TI's 3000,
+with `0x929D` the same and the gauge **unsealed** -- so a write would go
+straight through. The SDK's X3 profiles pass **650 mAh**, the **X4's**
+spec-sheet figure with no Xteink source behind it for the X3, and both ship in
+the same `env:default` binary. The write is persistent and the gauge learns
+`FullChargeCapacity` back down by at most 256 mAh per cycle (SLUUBD4A 1.1.3).
+Widening the gate needs an Xteink figure for that cell first -- parent repo,
+T-2089.
+
+**Hardware pass, 2026-11-26, one board per environment.** `t5s3pro-b`
+(`env:t5s3pro`) went 3000/3000 at 63 % to **1500/1500 at 95 %**, and a later
+boot logged `Design capacity load settled in 3 ms` -- the no-op path. The X3
+(`env:default`) printed **no `GAUGE` line at all** and its `0x929F` reads
+byte-identical before and after the flash, so the board gate is proven rather
+than argued. The X4 Pro (`env:x4pro`) boots clean with the tick retiring
+silently. The unseal fix was proven on the gauge the loader had sealed:
+`BATT_PROV:match dc=1500 fcc=1500 sec=3 writes=0 unsealed=1`.

@@ -125,9 +125,7 @@ void BaseTheme::drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX,
   renderer.drawLine(boltX + 1, boltY + 7, boltX + 2, boltY + 7, false);
 }
 
-void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const {
-  const bool charging = gpio.isUsbConnected();
-
+void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage, bool charging) const {
   const int maxFillWidth = rect.width - 5;
   const int fillHeight = rect.height - 4;
   if (maxFillWidth <= 0 || fillHeight <= 0) {
@@ -152,9 +150,37 @@ void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t
   }
 }
 
+int BaseTheme::batteryIconStep(uint16_t percentage, int iconWidth, bool charging) const {
+  // The same arithmetic fillBatteryIcon() fills with, deliberately duplicated
+  // next to it rather than factored out: the fill is a pixel count and not the
+  // percentage, so the glyph moves once per (100 / maxFillWidth) percent --
+  // ten steps at the shipped batteryWidth of 15. Keep the two in step,
+  // including the charging clamp below.
+  const int maxFillWidth = iconWidth - 5;
+  if (maxFillWidth <= 0) return 0;
+  int filledWidth = percentage * maxFillWidth / 100 + 1;
+  if (filledWidth > maxFillWidth) filledWidth = maxFillWidth;
+  // Mirrors fillBatteryIcon()'s minFillForBolt: while charging the fill never
+  // drops below 8 px, so every percentage under roughly 70 draws the same
+  // glyph and reports the same step.
+  constexpr int minFillForBolt = 8;
+  if (charging && filledWidth < minFillForBolt) {
+    filledWidth = std::min(minFillForBolt, maxFillWidth);
+  }
+  return filledWidth;
+}
+
 void BaseTheme::drawBatteryLeft(const GfxRenderer& renderer, Rect rect, const bool showPercentage) const {
   // Left aligned: icon on left, percentage on right (reader mode)
+  // Read once, here, and remembered: lastBatteryDrawn() is how a caller that
+  // repaints this glyph on change knows what the glyph it is comparing against
+  // was actually drawn from.
   const uint16_t percentage = powerManager.getBatteryPercentage();
+  // gpio.isUsbConnected(), not powerManager.isCharging(): on a board with no
+  // usbDetect pin the former resolves to the latter anyway, and on the X3 it
+  // does not -- the glyph and anything tracking it have to ask one question.
+  const bool charging = gpio.isUsbConnected();
+  lastBatteryDrawn_ = BatteryReading{percentage, charging};
   const int y = rect.y + 6;
 
   if (showPercentage) {
@@ -164,13 +190,21 @@ void BaseTheme::drawBatteryLeft(const GfxRenderer& renderer, Rect rect, const bo
 
   const Rect iconRect{rect.x, y, rect.width, rect.height};
   drawBatteryOutline(renderer, rect.x, y, rect.width, rect.height);
-  fillBatteryIcon(renderer, iconRect, percentage);
+  fillBatteryIcon(renderer, iconRect, percentage, charging);
 }
 
 void BaseTheme::drawBatteryRight(const GfxRenderer& renderer, Rect rect, const bool showPercentage) const {
   // Right aligned: percentage on left, icon on right (UI headers)
   // rect.x is already positioned for the icon (drawHeader calculated it)
+  // Read once, here, and remembered: lastBatteryDrawn() is how a caller that
+  // repaints this glyph on change knows what the glyph it is comparing against
+  // was actually drawn from.
   const uint16_t percentage = powerManager.getBatteryPercentage();
+  // gpio.isUsbConnected(), not powerManager.isCharging(): on a board with no
+  // usbDetect pin the former resolves to the latter anyway, and on the X3 it
+  // does not -- the glyph and anything tracking it have to ask one question.
+  const bool charging = gpio.isUsbConnected();
+  lastBatteryDrawn_ = BatteryReading{percentage, charging};
   const int y = rect.y + 6;
 
   if (showPercentage) {
@@ -181,7 +215,7 @@ void BaseTheme::drawBatteryRight(const GfxRenderer& renderer, Rect rect, const b
 
   const Rect iconRect{rect.x, y, rect.width, rect.height};
   drawBatteryOutline(renderer, rect.x, y, rect.width, rect.height);
-  fillBatteryIcon(renderer, iconRect, percentage);
+  fillBatteryIcon(renderer, iconRect, percentage, charging);
 }
 
 void BaseTheme::drawProgressBar(const GfxRenderer& renderer, Rect rect, const size_t current,
@@ -281,16 +315,50 @@ Rect BaseTheme::buttonHintsRect(const GfxRenderer& renderer) const {
   return Rect{0, renderer.getScreenHeight() - height, renderer.getScreenWidth(), height};
 }
 
-Rect BaseTheme::sideButtonHintsRect(const GfxRenderer& renderer) const {
+int BaseTheme::sideButtonHintsFootprints(const GfxRenderer& renderer, Rect out[2]) const {
   const int screenWidth = renderer.getScreenWidth();
-  if (!TouchPolicy::hintsVisible()) return Rect{0, 0, 0, 0};  // drawSideButtonHints() draws nothing then
-  if (gpio.deviceIsX3()) {
-    // Both sides, so the rect spans the full width -- the two boxes are the left
-    // and the right edge of the same band.
-    return Rect{0, kSideHintX3Y, screenWidth, sideHintHeight()};
+  // Out to the screen edge, because this method is not virtual and has to cover
+  // every theme's boxes, not only Base's: Base keeps a 4 px margin off the edge,
+  // LyraTheme (the default) draws flush against it. A column cut to Base's
+  // numbers left Lyra's outer 4 px out of every refresh and snapshot taken with
+  // it. Too big costs a few pixels of refreshed map; too small leaves stale
+  // chrome on the glass.
+  const int column = sideHintMargin() + sideHintWidth();
+  if (HintGeometry::sideBoxesSplit()) {
+    // One column per edge, not the full-width band between them: the band is
+    // mostly map, and a snapshot of it put back on a lock toggle erased whatever
+    // the frame drew there afterwards -- the position marker, in the reported
+    // case (review 2026-12-05). Base's 80 px box at splitSideBoxTopY() also
+    // covers Lyra's 78 px one, which that function centres 1 px lower.
+    const int y = HintGeometry::splitSideBoxTopY(kSideHintX3Y, sideHintHeight());
+    out[0] = Rect{0, y, column, sideHintHeight()};
+    out[1] = Rect{screenWidth - column, y, column, sideHintHeight()};
+    return 2;
   }
-  return Rect{screenWidth - sideHintMargin() - sideHintWidth(), sideHintX4TopY(), sideHintWidth(),
-              sideHintHeight() * 2};
+  // Stacked on the right. One margin taller than Base's own 2 x 80 because
+  // Lyra's two 78 px boxes plus its 5 px gap stand 161 px (LyraTheme.cpp,
+  // sideHintBox()).
+  out[0] = Rect{screenWidth - column, sideHintX4TopY(), column, sideHintHeight() * 2 + sideHintMargin()};
+  return 1;
+}
+
+Rect BaseTheme::sideButtonHintsFootprint(const GfxRenderer& renderer) const {
+  Rect rects[2];
+  const int n = sideButtonHintsFootprints(renderer, rects);
+  Rect u = rects[0];
+  for (int i = 1; i < n; ++i) {
+    const int x0 = std::min(u.x, rects[i].x);
+    const int y0 = std::min(u.y, rects[i].y);
+    const int x1 = std::max(u.x + u.width, rects[i].x + rects[i].width);
+    const int y1 = std::max(u.y + u.height, rects[i].y + rects[i].height);
+    u = Rect{x0, y0, x1 - x0, y1 - y0};
+  }
+  return u;
+}
+
+Rect BaseTheme::sideButtonHintsRect(const GfxRenderer& renderer) const {
+  if (!TouchPolicy::hintsVisible()) return Rect{0, 0, 0, 0};  // drawSideButtonHints() draws nothing then
+  return sideButtonHintsFootprint(renderer);
 }
 
 void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn, int fontId,
@@ -313,9 +381,9 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   const int buttonHeight = sideHintHeight();
   const int buttonMargin = sideHintMargin();
 
-  if (gpio.deviceIsX3()) {
-    // X3 layout: Up on left side, Down on right side, positioned higher
-    constexpr int x3ButtonY = kSideHintX3Y;
+  if (HintGeometry::sideBoxesSplit()) {
+    // X3 / X4 Pro layout: Up on left side, Down on right side, beside the keys
+    const int x3ButtonY = HintGeometry::splitSideBoxTopY(kSideHintX3Y, buttonHeight);
 
     // White backing first, same reason as the X4 branch below: drawRect
     // strokes only the outline, so without this the live map shows through.
@@ -478,10 +546,10 @@ bool BaseTheme::sideHintBox(const int index, const int portraitWidth, const int 
   const int screenWidth = portraitWidth;
   const int width = sideHintWidth();
   const int height = sideHintHeight();
-  if (gpio.deviceIsX3()) {
-    // X3 puts one box per side rather than stacking them: top = left edge.
+  if (HintGeometry::sideBoxesSplit()) {
+    // One box per side rather than stacked: top = left edge.
     const int x = (index == 0) ? sideHintMargin() : screenWidth - sideHintMargin() - width;
-    out = Rect{x, kSideHintX3Y, width, height};
+    out = Rect{x, HintGeometry::splitSideBoxTopY(kSideHintX3Y, height), width, height};
     return true;
   }
   out = Rect{screenWidth - sideHintMargin() - width, sideHintX4TopY() + index * height, width, height};
@@ -1005,8 +1073,50 @@ void BaseTheme::drawHomeMenu(const GfxRenderer& renderer, const Rect rect, const
     renderer.drawText(UI_12_FONT_ID, x, top + (rowHeight - lineHeight) / 2, rows[i].label, !selected);
 
     const freeink::Icon& chevron = icon_chevron;
-    renderer.drawMono1bpp(chevron.bits, left + width - kRowInset - chevron.w, top + (rowHeight - chevron.h) / 2,
-                          chevron.w, chevron.h, !selected);
+    const int chevronLeft = left + width - kRowInset - chevron.w;
+
+    // The badge, when the row has one and there is room for it before the
+    // chevron. Drawn in UI_10 rather than the row's UI_12: it is an aside
+    // about what the row runs on, and at the label's own weight it would read
+    // as part of the name.
+    if (rows[i].badgeLabel != nullptr || rows[i].badgeIcon != nullptr) {
+      constexpr int kBadgeGap = 12;      // label to badge
+      constexpr int kBadgeInnerGap = 4;  // text to glyph, inside the brackets
+      constexpr int kBadgeChevronGap = 10;
+
+      const int badgeLineHeight = renderer.getLineHeight(UI_10_FONT_ID);
+      const int labelWidth = renderer.getTextWidth(UI_12_FONT_ID, rows[i].label, EpdFontFamily::REGULAR);
+
+      char open[32];
+      snprintf(open, sizeof(open), "(%s", rows[i].badgeLabel != nullptr ? rows[i].badgeLabel : "");
+      const int openWidth = renderer.getTextWidth(UI_10_FONT_ID, open, EpdFontFamily::REGULAR);
+      const int glyphWidth = rows[i].badgeIcon != nullptr ? rows[i].badgeIcon->w + kBadgeInnerGap : 0;
+      const int closeWidth = renderer.getTextWidth(UI_10_FONT_ID, ")", EpdFontFamily::REGULAR);
+      const int badgeWidth = openWidth + glyphWidth + closeWidth;
+
+      int bx = x + labelWidth + kBadgeGap;
+      if (bx + badgeWidth + kBadgeChevronGap <= chevronLeft) {
+        const int by = top + (rowHeight - badgeLineHeight) / 2;
+        renderer.drawText(UI_10_FONT_ID, bx, by, open, !selected);
+        bx += openWidth;
+        if (rows[i].badgeIcon != nullptr) {
+          const freeink::Icon& glyph = *rows[i].badgeIcon;
+          bx += kBadgeInnerGap;
+          // Centred on the badge *text's* line, so the glyph and the brackets
+          // around it share one centre. The difference from centring on the
+          // row is at most a pixel of integer-truncation residue -- what
+          // actually made the first badge look wrong was the glyph itself,
+          // lucide `antenna`, whose 14 px raster is top-heavy with a detached
+          // mast (scripts/gen_home_icons.py).
+          renderer.drawMono1bpp(glyph.bits, bx, by + (badgeLineHeight - glyph.h) / 2, glyph.w, glyph.h, !selected);
+          bx += glyph.w;
+        }
+        renderer.drawText(UI_10_FONT_ID, bx, by, ")", !selected);
+      }
+    }
+
+    renderer.drawMono1bpp(chevron.bits, chevronLeft, top + (rowHeight - chevron.h) / 2, chevron.w, chevron.h,
+                          !selected);
 
     // Hairline between rows. Not above the first row and not against the
     // selected block, which is its own boundary.

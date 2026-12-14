@@ -50,6 +50,9 @@
 #include "MapStyleDefaults.h"
 #include "MapStyleTable.h"
 #include "MapViewport.h"
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+#include "activities/wallet/WalletStore.h"
+#endif
 #include "MissingTilesConsoleSource.h"
 #include "MissingTilesStore.h"
 #include "PinGeo.h"
@@ -77,7 +80,7 @@ uint32_t renderClockMs() { return millis(); }
 uint32_t cardClockUs() { return micros(); }
 
 // docs/map-data-spec.md, "Layers as separate files".
-constexpr const char* kTileRoot = "/trailink";
+constexpr const char* kTileRoot = "/explorink";
 
 // How long the buttons must be quiet before the step that was landed on is
 // rendered. docs/map-data-spec.md puts it at about half a second: long
@@ -131,6 +134,14 @@ static portMUX_TYPE mapFrameRequestSpinlock = portMUX_INITIALIZER_UNLOCKED;
 // reset can be seconds apart -- without a cap that is a stream of asks for a
 // list that has barely changed.
 constexpr uint32_t kAutoSyncIntervalMs = 60 * 1000;
+
+// How often the main task re-reads what the no-data notice needs: the refusal
+// schedule for the tiles on screen, and whether the card still answers. One
+// second is far finer than the notice needs -- it is only ever painted by a
+// full frame, which costs seconds -- and it keeps both the walk over
+// MISSING_TILES (up to 200 entries) and an SD directory lookup off every loop
+// tick.
+constexpr uint32_t kNoDataPollMs = 1000;
 
 // How long an ask may go **completely quiet** before the device gives up on it.
 // Not a budget for the whole fetch: expireAutoSync() rearms this every time the
@@ -989,6 +1000,316 @@ Rect MapActivity::mapScaleRect() const {
               layout.clearanceY - layout.tickTop + 2 * pad};
 }
 
+// The notice's branch decision, in one place. The frame turns the answer into
+// text; the main task compares it against the last one to decide whether the
+// panel is out of date. Two copies of this ladder would drift the first time
+// one of them moved, and the drift would be invisible -- the panel would simply
+// stop being asked to redraw.
+MapActivity::NoDataVariant MapActivity::noDataVariantFor(bool cardReady, bool linkUp, bool autoSyncOn, uint32_t pending,
+                                                         uint32_t retryMs) {
+  if (!cardReady) return NoDataVariant::NoCard;
+  if (linkUp && pending > 0) return NoDataVariant::Fetching;
+  if (linkUp && autoSyncOn) return retryMs != 0 ? NoDataVariant::RetryPending : NoDataVariant::AutoSyncOn;
+  if (linkUp) return NoDataVariant::AutoSyncOff;
+  return NoDataVariant::NoLink;
+}
+
+void MapActivity::refreshNoDataState() {
+  // Nothing to publish unless the last frame actually drew the notice -- which
+  // is almost never: a drawn map, the overview, a popup. It keeps the walk over
+  // MISSING_TILES (up to 200 entries) off the ordinary tick.
+  if (!noDataNoticeShown_) {
+    noDataRetryMs_ = 0;
+    return;
+  }
+  const uint32_t now = millis();
+  if (noDataPollMs_ != 0 && static_cast<int32_t>(now - noDataPollMs_) < 0) return;
+  noDataPollMs_ = now + kNoDataPollMs;
+
+  // Main task only, and only with no frame in flight (see the caller). The
+  // frame must not walk MISSING_TILES itself -- noDataRetryMs_'s comment has
+  // the reason -- and it must not read lastTileRange_ while the render task is
+  // writing it.
+  //
+  // Restricted to the tiles the last frame drew: the store spans a whole ride,
+  // so its soonest retry can belong to ground the rider left an hour ago.
+  const uint32_t was = noDataRetryMs_;
+  noDataRetryMs_ = lastTileRange_.valid
+                       ? MISSING_TILES.msUntilNextRetryIn(lastTileRange_.z, lastTileRange_.col0, lastTileRange_.row0,
+                                                          lastTileRange_.col1, lastTileRange_.row1, now)
+                       : 0;
+
+  // **And ask for the frame that shows what changed.** A full compose happens
+  // only on MapFollow::Action::ReAnchor; Skip and MoveMarker never call
+  // composeViewport() (applyFix()). So a rider who stops -- which is what you
+  // do when the screen is blank -- gets one frame and then nothing, and the
+  // panel keeps whatever sentence it had.
+  //
+  // Measured on an X4 Pro, 2026-11-15, with an earlier version of this that
+  // fired only when the countdown appeared: the panel sat on "Your phone is
+  // sending it now (3)" while all three of those tiles were refused over the
+  // radio a minute later. The right trigger is the line changing, not one
+  // branch of it arming.
+  //
+  // Variant changes only, never the ticking minutes: a redraw a minute on
+  // e-ink is not worth a number nobody is watching.
+  const NoDataVariant variant =
+      noDataVariantFor(Storage.ready(), bleInUse_ && freeink::BlePositionServer::getInstance().connIntervalMs() != 0,
+                       SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, noDataRetryMs_);
+  if (variant != noDataVariant_) {
+    LOG_DBG(kLogTag, "no-data notice: line changed (%u -> %u), asking for a frame",
+            static_cast<unsigned>(noDataVariant_), static_cast<unsigned>(variant));
+    noDataVariant_ = variant;
+    requestFrame(FrameRequest::Current);
+  }
+}
+
+void MapActivity::drawNoDataNotice(uint32_t missingMask, const MapViewport::TileRange& range) {
+  const uint32_t tileCount = range.count();
+  // Published for refreshNoDataState(): every early return here means the
+  // main task has nothing to compute for this screen.
+  noDataNoticeShown_ = false;
+  // **A range CAN exceed kMaxTiles, and the mask is what bounds this.** An
+  // X4 Pro in Hike mode at rung 6 logged `tile range 1119..1122 x 708..712 =
+  // 20 tiles, over the 3x3 worst case` on 2026-11-15, and composeViewport()
+  // only LOGS that -- it draws the frame anyway. So the guard cannot be
+  // kMaxTiles and cannot be dropped either: `unavailableMask()` carries one
+  // bit per tile for index < 32 (MapTileSource), so past 32 the "every tile
+  // missing" question has no answer in it, and `1u << 32` is undefined on top.
+  // A review called this arm dead on the strength of a bail-out in
+  // composeViewport() that is not there; the board settled it.
+  if (tileCount == 0 || tileCount > 32u) return;
+  // Every tile, not most of them: a partially drawn map explains itself, and a
+  // box over one hole would cover the map the rider does have. kMaxTiles is 16,
+  // so the shift cannot reach the width of the type.
+  const uint32_t allMissing = (tileCount == 32u) ? 0xFFFFFFFFu : ((1u << tileCount) - 1u);
+  if ((missingMask & allMissing) != allMissing) return;
+  noDataNoticeShown_ = true;
+
+  auto& ble = freeink::BlePositionServer::getInstance();
+  const bool linkUp = bleInUse_ && ble.connIntervalMs() != 0;
+  // A card that never mounted says so, and is told apart from unbuilt ground.
+  // A card pulled MID-RIDE is not -- see the limit below.
+  //
+  // `Storage.ready()` is SDCardManager::initialized, set by begin() and by
+  // shutdown()/detachFilesystemForRawAccess(), none of which runs on a ride.
+  // So it answers "the card mounted at boot", which is the never-mounted case
+  // exactly. Plain bool, free to read from the render task.
+  //
+  // **An exists() probe does not close the gap, which is why there is not
+  // one.** SdFat answers a directory lookup out of FsCache when the sector is
+  // already resident, with no SPI transaction at all (FsCache::prepare(), the
+  // `m_sector != sector` branch), and a failed read never updates `m_sector`
+  // -- so the root sector stays cached after the card is gone and the probe
+  // keeps answering true. A 1 Hz version of it bought that wrong answer plus
+  // an SD lookup every second on a screen whose power story counts SD traffic
+  // per minute (docs/power-idle-sleep.md).
+  //
+  // **The limit, written down rather than papered over**: with the card pulled
+  // mid-ride every tile fails to open, which is pixel-for-pixel what riding
+  // onto unbuilt ground looks like, and this notice tells that rider the
+  // device is fine. Telling the two apart needs MapTileSource to report *why*
+  // an open failed -- I/O error against not-found -- which it does not today.
+  const bool cardReady = Storage.ready();
+
+  char fetching[48];
+  char retry[48];
+  const char* action = nullptr;
+  const char* extra = nullptr;
+  // No minutes anywhere unless the device knows one. The only figure anybody
+  // had written down was the 20 to 40 minutes a WHOLE CITY takes on the sync
+  // screen, and one screenful is a reactive-sync tile of 6 kB to 75 kB over a
+  // link measured at 8.9 kB/s -- forty times smaller (docs/missing-tiles.md).
+  // The one honest number here is the refusal schedule.
+  //
+  // **The countdown belongs to the range the main task last saw**, and this
+  // frame may be the one that moves. lastTileRange_ still holds the PREVIOUS
+  // frame's range here (the snapshot further down updates it), so a mismatch
+  // means the published figure was computed somewhere else. Measured on an X4
+  // Pro, 2026-11-15: parked over the Black Sea until the retry line appeared,
+  // then jumped 500 km east to ground nothing had asked for, and the first
+  // frame there printed the same countdown.
+  const bool retryIsForThisRange = lastTileRange_.valid && lastTileRange_.z == range.z &&
+                                   lastTileRange_.col0 == range.col0 && lastTileRange_.row0 == range.row0 &&
+                                   lastTileRange_.col1 == range.col1 && lastTileRange_.row1 == range.row1;
+  const uint32_t waitMs = retryIsForThisRange ? noDataRetryMs_ : 0;
+  switch (noDataVariantFor(cardReady, linkUp, SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, waitMs)) {
+    case NoDataVariant::NoCard:
+      action = tr(STR_MAP_NO_DATA_NO_CARD);
+      extra = tr(STR_MAP_NO_DATA_CHECK_CARD);
+      break;
+    case NoDataVariant::Fetching:
+      // The count is the honest part: it says the device asked for something
+      // specific and is waiting, rather than that it is thinking.
+      snprintf(fetching, sizeof(fetching), "%s (%d)", tr(STR_MAP_NO_DATA_FETCHING), static_cast<int>(autoSyncPending_));
+      action = fetching;
+      break;
+    case NoDataVariant::RetryPending:
+      // A refused tile is the phone's 404 against the CDN, which is also what
+      // queues the build (../../../docs/tile-autobuild.md). So "not built yet"
+      // is the truth and the wait is scheduled.
+      if (waitMs < 60u * 1000u) {
+        action = tr(STR_MAP_NO_DATA_RETRY_SOON);
+      } else {
+        snprintf(retry, sizeof(retry), tr(STR_MAP_NO_DATA_RETRY_MIN), static_cast<int>(waitMs / 60000u));
+        action = retry;
+      }
+      break;
+    case NoDataVariant::AutoSyncOn:
+      action = tr(STR_MAP_NO_DATA_AUTO_ON);
+      break;
+    case NoDataVariant::AutoSyncOff:
+      // Autosync is off by default and spends the rider's mobile data, so the
+      // notice says it is off rather than quietly turning it on -- and still
+      // names the screen that works without it.
+      action = tr(STR_MAP_NO_DATA_AUTO_OFF);
+      extra = tr(STR_MAP_NO_DATA_ASK_PHONE);
+      break;
+    case NoDataVariant::NoLink:
+      action = tr(STR_MAP_NO_DATA_CONNECT);
+      break;
+    case NoDataVariant::None:
+      return;
+  }
+  // Last line whenever the device really is fine, because the fear this notice
+  // exists to answer is "I bought a broken device". With the card unreadable it
+  // would be a lie, so that branch does without it.
+  const char* reassurance = cardReady ? tr(STR_MAP_NO_DATA_WORKS) : nullptr;
+
+  // One step down from the screens this borrows its shape from
+  // (composeLoadingTiles uses UI_12 over UI_10). This box sits on a working
+  // map rather than replacing it, and at UI_12/UI_10 it read as an alert.
+  // Maintainer's call, 2026-11-14.
+  const char* title = tr(STR_MAP_NO_DATA_TITLE);
+  constexpr int kTitleFont = UI_10_FONT_ID;
+  constexpr int kBodyFont = SMALL_FONT_ID;
+  const int titleH = renderer.getLineHeight(kTitleFont);
+  const int lineH = renderer.getLineHeight(kBodyFont);
+  constexpr int kPadX = 12;
+  constexpr int kPadY = 10;
+  constexpr int kGap = 3;
+
+  // Clear of the side hints, which are painted AFTER this box in the same frame
+  // (drawMapButtonHints(), further down composeViewport). So the hints would
+  // survive an unclamped box; what would not is the chrome snapshot taken
+  // between the two -- captureRegion(chromeSide_[i], ...) would store the notice's
+  // white fill as if it were map pixels, and the next swapChrome() on a
+  // touch-lock toggle would paint that box back into the hint band.
+  //
+  // Taken from the theme's box columns rather than kSideHintReservedPx, which was
+  // read off an X4 screenshot and does not follow `sideButtonHintsWidth` when a
+  // panel scales it -- 1 px of overlap on the T5 S3 Pro at the clamp limit. The
+  // columns describe both layouts (stacked right, or one per edge on the X3 and
+  // the X4 Pro) and are there whether or not the boxes are drawn, so the notice
+  // keeps one width across a lock toggle. The box is centred, so the wider edge
+  // decides; the constant stays as a floor.
+  int insetLeft = 0, insetRight = 0;
+  sideHintEdgeInsets(insetLeft, insetRight);
+  const int screenW = renderer.getScreenWidth();
+  const int sideReserved = std::max(kSideHintReservedPx, std::max(insetLeft, insetRight));
+  const int maxBoxW = screenW - 2 * (sideReserved + 4);
+  const int maxTextW = maxBoxW - 2 * kPadX;
+
+  // Each line is fitted to that interior rather than merely measured. Clamping
+  // the BOX alone does not clamp the text: every line is centred, so a line
+  // wider than the interior spills out of the white fill on both sides, onto
+  // the hatch it exists to cover and under the side hints. English fits on
+  // every panel today with 380 px to spare; a German or Russian translation of
+  // these strings runs 30-40 % longer and would not.
+  char titleFit[56];
+  char actionFit[56];
+  char extraFit[56];
+  char reassuranceFit[56];
+  // Measured with the fonts that draw, not the ones this box used before the
+  // step-down: SMALL is 0.82x UI_10 and ubuntu_10_bold 0.83x ubuntu_12_bold,
+  // so fitting against the larger pair truncated lines that fit perfectly well
+  // -- which is exactly the long-translation case this function exists for.
+  title = fitTextToWidth(kTitleFont, title, maxTextW, titleFit, sizeof(titleFit), EpdFontFamily::BOLD);
+  action = fitTextToWidth(kBodyFont, action, maxTextW, actionFit, sizeof(actionFit));
+  extra = fitTextToWidth(kBodyFont, extra, maxTextW, extraFit, sizeof(extraFit));
+  reassurance = fitTextToWidth(kBodyFont, reassurance, maxTextW, reassuranceFit, sizeof(reassuranceFit));
+
+  int bodyLines = 1;  // action
+  if (extra != nullptr) ++bodyLines;
+  if (reassurance != nullptr) ++bodyLines;
+
+  int textW = renderer.getTextWidth(kTitleFont, title, EpdFontFamily::BOLD);
+  for (const char* line : {action, extra, reassurance}) {
+    if (line == nullptr) continue;
+    const int w = renderer.getTextWidth(kBodyFont, line);
+    if (w > textW) textW = w;
+  }
+
+  const int boxW = textW + 2 * kPadX;
+  const int boxH = titleH + bodyLines * (lineH + kGap) + 2 * kPadY;
+  const int boxX = (screenW - boxW) / 2;
+  // Above the marker rather than centred on the panel: the marker is the one
+  // thing on this frame that is working, and covering it would say the opposite
+  // of what the text says.
+  const int contentTop = mapContentTop();
+  int boxY = contentTop + (MapViewport::markerYForStep(markerStep()) - contentTop - boxH) / 2;
+  if (boxY < contentTop + 8) boxY = contentTop + 8;
+
+  // Opaque, with a frame: the hatch runs under it, and text straight on hatch
+  // is unreadable on the panel at this stroke weight.
+  renderer.fillRect(boxX, boxY, boxW, boxH, false);
+  renderer.drawRect(boxX, boxY, boxW, boxH, 2, true);
+
+  // Centred in the BOX, not on the panel -- drawCenteredText() uses the screen
+  // width and knows nothing about boxW.
+  auto drawLine = [&](int fontId, int y, const char* text, EpdFontFamily::Style style) {
+    const int w = renderer.getTextWidth(fontId, text, style);
+    renderer.drawText(fontId, boxX + (boxW - w) / 2, y, text, true, style);
+  };
+
+  int y = boxY + kPadY;
+  drawLine(kTitleFont, y, title, EpdFontFamily::BOLD);
+  y += titleH + kGap;
+  drawLine(kBodyFont, y, action, EpdFontFamily::REGULAR);
+  y += lineH + kGap;
+  if (extra != nullptr) {
+    drawLine(kBodyFont, y, extra, EpdFontFamily::REGULAR);
+    y += lineH + kGap;
+  }
+  if (reassurance != nullptr) drawLine(kBodyFont, y, reassurance, EpdFontFamily::REGULAR);
+}
+
+// Returns `text` when it already fits `maxWidth`, otherwise a truncated copy in
+// `buf` ending in an ellipsis. nullptr in, nullptr out.
+//
+// GfxRenderer::truncatedText() does the same job and is not used here: it
+// builds std::strings and concatenates one per loop iteration, which is heap
+// traffic on the render task during compose (CLAUDE.md's string policy). The
+// price of the stack version is a different ellipsis -- "..." against that
+// one's U+2026 -- because the 8 pt body face is not guaranteed to carry the
+// single glyph.
+//
+// Cuts on a UTF-8 character boundary: trimming to a byte count alone can leave
+// half a multi-byte sequence, which the font renderer draws as a replacement
+// glyph or nothing at all. Continuation bytes are 0b10xxxxxx.
+const char* MapActivity::fitTextToWidth(int fontId, const char* text, int maxWidth, char* buf, size_t bufSize,
+                                        EpdFontFamily::Style style) const {
+  if (text == nullptr) return nullptr;
+  if (maxWidth <= 0 || bufSize < 8) return text;
+  if (renderer.getTextWidth(fontId, text, style) <= maxWidth) return text;
+
+  static constexpr char kEllipsis[] = "...";
+  size_t len = strlen(text);
+  if (len >= bufSize) len = bufSize - 1;
+  while (len > 0) {
+    --len;
+    while (len > 0 && (static_cast<unsigned char>(text[len]) & 0xC0) == 0x80) --len;
+    if (len + sizeof(kEllipsis) > bufSize) continue;
+    memcpy(buf, text, len);
+    memcpy(buf + len, kEllipsis, sizeof(kEllipsis));
+    if (renderer.getTextWidth(fontId, buf, style) <= maxWidth) return buf;
+  }
+  // Even the ellipsis alone is too wide for the box: draw nothing rather than
+  // one dot hanging in the middle of it.
+  buf[0] = '\0';
+  return buf;
+}
+
 void MapActivity::drawMapScale() {
   const ScaleBarLayout layout = scaleBarLayout();
   const double niceMeters = layout.niceMeters;
@@ -1266,10 +1587,19 @@ void MapActivity::drainTransferredTiles() {
 }
 
 void MapActivity::onTileSkipped(uint8_t z, uint32_t col, uint32_t row) {
-  // A skip for a stale tile means the phone could not vouch for the replacement
-  // -- no source, or a download that still did not match. Give up on it rather
-  // than leave it on the list to be asked for on the next drain.
-  if (staleTiles_.contains(z, col, row)) staleTiles_.giveUp(z, col, row);
+  // A skip for a stale tile means no replacement arrived: the phone could not
+  // read it from the CDN, or read something it refused to push. Dropped from
+  // the list, **not** given up on.
+  //
+  // giveUp() here until 2026-11-05 (T-2069). The ping-pong guard it arms is for
+  // one specific loop -- a tile that was fetched, landed, and was reported
+  // stale *again*, which no amount of re-fetching fixes (StaleTilesList::add).
+  // A fetch that never delivered a byte is the opposite case: nothing has been
+  // tried yet. Spending the guard on it retired the tile on its first failure,
+  // for the rest of the boot, however transient the cause -- and the cause that
+  // produced this line was an app-side content-id bug that failed *every* stale
+  // fetch in the fleet for an afternoon.
+  staleTiles_.remove(z, col, row);
   // The supplier does not have this tile. Remembered, so the next frame over
   // the same gap does not ask for it again -- see the class comment.
   // millis() here, not inside the store: the refusal schedule is the store's
@@ -1611,7 +1941,7 @@ void MapActivity::expireAutoSync() {
   // Rendered directly here rather than by clearing the receiver's stuck
   // `active_`: doing that from the activity task would mean writing
   // MapTransferReceiver's state without the host-task handshake detach()
-  // uses (waiting on inFrame_, MapTransferReceiver.cpp's detach()) --
+  // uses (waiting on gate_, MapTransferReceiver.cpp's detach()) --
   // exactly the two-tasks-mutate-the-same-state shape T3.2 exists to
   // prevent. This only ever reads transfer_.status() (the established
   // pattern every other call site here already uses) and renders on its
@@ -2792,7 +3122,16 @@ void MapActivity::layoutDebugOverlay() {
   // arguing with them for the same pixels. Nothing reserves that many rows
   // today; this is the guarantee, not the expectation.
   const int bottomLimit = renderer.getScreenHeight() - kScaleMarginBottom;
-  debug_.setLayout(UI_10_FONT_ID, kTextX, top, compassHaloLeft - kDebugGapBeforeCompass, bottomLimit);
+  // Clear of a side box on the left edge (X3, X4 Pro), whether or not it is drawn
+  // now: the window repaints on its own, without the hints, so a box it covered
+  // stayed white on the glass until the next full frame (review 2026-12-05).
+  // insetLeft + kTextX: the same gap from the box that the text keeps from the
+  // screen edge, which is what keeps the window's 3 px pad (MapDebugOverlay.cpp,
+  // kPad) off the box.
+  int insetLeft = 0, insetRight = 0;
+  sideHintEdgeInsets(insetLeft, insetRight);
+  const int textLeft = std::max(kTextX, insetLeft + kTextX);
+  debug_.setLayout(UI_10_FONT_ID, textLeft, top, compassHaloLeft - kDebugGapBeforeCompass, bottomLimit);
 }
 
 // Keeps the debug window current between full frames. Same polled, windowed
@@ -2897,7 +3236,9 @@ void MapActivity::updateDebugOverlay() {
 MapActivity::MapActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* routePath,
                          bool resumedFromSleep, bool adoptRunningGnss, bool forcePhonePosition)
     : Activity("Map", renderer, mappedInput),
-      transfer_(kTileRoot),
+      // The live panel, for the wallet-asset gate on the ingest path
+      // (MapTransferReceiver.h, "A wallet asset is sealed on the way in").
+      transfer_(kTileRoot, &renderer),
       resumedFromSleep_(resumedFromSleep),
       adoptRunningGnss_(adoptRunningGnss),
       forcePhonePosition_(forcePhonePosition) {
@@ -3023,8 +3364,12 @@ void MapActivity::onEnter() {
     }
     LOG_DBG(kLogTag, "BlePositionServer.begin() returned");
     // After begin(), so the characteristics exist before anything can be
-    // written to them.
-    transfer_.attach();
+    // written to them. Only on success, same as the loop's restart below: an
+    // attached receiver with no stack under it reads "attached" while nothing
+    // can reach it, which is the state T-2111 was about. bleStartFailed_ keeps
+    // the loop from retrying, and onExit()'s detach() is a no-op on a closed
+    // gate.
+    if (!bleStartFailed_) transfer_.attach();
   } else {
     // Not a failure -- nobody asked for it. bleStartFailed_ drives the waiting
     // banner's error line, and there is no error to report.
@@ -3158,16 +3503,16 @@ void MapActivity::onEnter() {
   // onto a history it never read (MapPins::pinSet).
   pins_.begin();
   consoleState_.setPinsSource(&lockedPins_);
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
   // The roster, then everyone's last known position off the black box. A member
   // who was heard on the previous ride is on the panel before anybody transmits
   // again, which is the state a rider opens the map in after a reboot.
-  team_.begin();
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-  // Through the lock, for the same reason the pins are: drawTeam() walks this
-  // store on the render task, and a `team pos` arriving over a radio or a cable
+  group_.begin();
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+  // Through the lock, for the same reason the pins are: drawGroup() walks this
+  // store on the render task, and a `group pos` arriving over a radio or a cable
   // rewrites it from the activity task.
-  consoleState_.setTeamSource(&lockedTeam_);
+  consoleState_.setGroupSource(&lockedGroup_);
 #endif
 #endif
   // `points`/`gone`/point-shard `skip` -- wired only when the rider has
@@ -3184,6 +3529,16 @@ void MapActivity::onEnter() {
   // Constant for the build, so once here rather than per reset. `info` reports
   // it; the tile sync screen quotes the same number in NEED_TILES.
   consoleState_.setTileFormatVersion(MapTileReader::kFormatVersion);
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // `INFO panel=`: the phone builds wallet assets for this panel at import
+  // (T-185). Read off the live renderer, the same geometry every asset is
+  // checked against (wallet::livePanel). No wallet in the build, no line.
+  {
+    static_assert(MapConsoleState::kPanelFieldBytes >= wallet::kPanelFieldBufBytes, "panel field would be cut");
+    char panel[wallet::kPanelFieldBufBytes];
+    if (wallet::formatPanelField(wallet::livePanel(renderer), panel, sizeof(panel))) consoleState_.setPanelField(panel);
+  }
+#endif
   consoleState_.setLinkMtuProvider(
       +[]() -> uint16_t { return freeink::BlePositionServer::getInstance().negotiatedMtu(); });
   consoleState_.setLinkIntervalProvider(
@@ -3378,8 +3733,8 @@ void MapActivity::onExit() {
   // The pins source is a member of this activity, which main.cpp deletes right
   // after this returns -- the console must not be left pointing into it.
   consoleState_.setPinsSource(nullptr);
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-  consoleState_.setTeamSource(nullptr);
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+  consoleState_.setGroupSource(nullptr);
 #endif
   consoleState_.setPointShardsSource(nullptr);
   consoleState_.setGoneObserver(nullptr);
@@ -3468,8 +3823,8 @@ void MapActivity::loop() {
   if (mappedInput.wasAnyPressed()) clockFineUntilMs_ = millis() + kClockFineAfterInputMs;
 
   if (pendingPinPopup_ != PinPopup::None) servicePendingPinPopup();
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-  if (pendingTeamPopup_ != TeamPopup::None) servicePendingTeamPopup();
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  if (pendingGroupPopup_ != GroupPopup::None) servicePendingGroupPopup();
 #endif
   if (pendingNearbyPopup_ != NearbyPopup::None) servicePendingNearbyPopup();
 
@@ -3533,8 +3888,8 @@ void MapActivity::loop() {
     // (showPinOnMap(), savePin()) drops the backdrop itself, so keeping it here
     // cannot strand a stale one.
     const bool chaining = pendingPinPopup_ != PinPopup::None || pendingNearbyPopup_ != NearbyPopup::None
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-                          || pendingTeamPopup_ != TeamPopup::None
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+                          || pendingGroupPopup_ != GroupPopup::None
 #endif
         ;
     if (justClosed && chaining) {
@@ -3605,16 +3960,28 @@ void MapActivity::loop() {
   const uint8_t effectiveTouchMode = static_cast<uint8_t>(TouchPolicy::mode());
   if (drawnTouchMode_ != effectiveTouchMode) {
     const bool firstFrame = drawnTouchMode_ == 0xFF;
+    // TouchPolicy::hintsVisible() on a panel board, for the old and the new mode.
+    constexpr uint8_t kButtons = CrossPointSettings::TOUCH_BUTTONS_ONLY;
+    const bool sideChanged = (drawnTouchMode_ == kButtons) != (effectiveTouchMode == kButtons);
     drawnTouchMode_ = effectiveTouchMode;
     if (!firstFrame) {
       // Two strips of chrome changed, not the map. swapChrome() puts the
       // snapshotted map back and refreshes only those strips; the full render is
       // the fallback for when there is no snapshot to work from (no full frame
       // yet, or the heap refused one).
-      if (!swapChrome()) {
+      if (!swapChrome(sideChanged)) {
         redrawDueMs_ = 0;
         showBusy();  // the old chrome is still up; say the redraw started
-        renderCurrent();
+        // The screen that is up, not renderCurrent(): that request clears
+        // overviewShown_ (requestFrame()), so a lock toggle on the route overview
+        // -- which keeps no chrome snapshots (dropChromeSnapshots()) and always
+        // lands here -- replaced the overview with the street map (review
+        // 2026-12-05).
+        if (overviewShown_) {
+          renderRouteOverview();
+        } else {
+          renderCurrent();
+        }
       }
       return;
     }
@@ -3816,6 +4183,16 @@ void MapActivity::loop() {
     drainTransferredTiles();
     expireAutoSync();
     maybeAutoSyncTiles();
+    // Same reason as the four above, and it was outside this block until a
+    // review asked the right question: refreshNoDataState() reads
+    // lastTileRange_, which the render task writes field by field with no lock
+    // (composeViewport()'s snapshot). A read torn across that write yields a
+    // rectangle that is neither frame's -- wider than the screen, able to cover
+    // a refused tile that is not on it -- and the frame after that one matches
+    // the range, so the guard in drawNoDataNotice() waves the stale number
+    // through. The window is only open while a frame is in flight, so standing
+    // aside closes it completely.
+    refreshNoDataState();
   }
   maybeCheckTileFreshness();
   maybeSyncPointsLive();
@@ -3881,8 +4258,35 @@ void MapActivity::loop() {
         // and did not carry the guard onEnter() has.
         powerManager.setPowerSaving(false);
         bleStartFailed_ = !ble.begin();
+        // end() below cleared the transfer hooks, so a radio brought back
+        // without this takes position fixes and drops every transfer frame
+        // until the screen is left (T-2111). Only on success: a failed begin()
+        // leaves no stack to deliver frames, and an attached receiver with no
+        // stack is the same lie T-2111 was -- the gate saying "attached" while
+        // nothing can reach it.
+        if (!bleStartFailed_) transfer_.attach();
+      } else if (ble.isRunning() && !transfer_.attached()) {
+        // A radio this screen did not start, under a receiver that is not
+        // attached: onEnter()'s begin() failed (no attach), and then CMD:BLE ON
+        // (main.cpp, devel builds) brought the stack up. Without this every
+        // frame is dropped until the screen is left. The branch above cannot
+        // be the only attach: after CMD:BLE OFF the gate still reads attached
+        // while end() cleared the hooks, so "not attached" alone would miss
+        // that case, and the begin() above is what re-registers them.
+        transfer_.attach();
       }
     } else if (ble.isRunning()) {
+      // The same pair as onExit(), in the same order and for the same reason:
+      // detach() waits out a frame already inside, then end() takes the stack
+      // down. Without the detach, end() clears the hooks behind the receiver's
+      // back and its gate goes on reading "attached" (T-2111). needBle is false
+      // only with no transfer active, so this normally abandons nothing. A
+      // begin frame that lands in this window is abandoned with ERR "radio
+      // off", but that line is only attempted: end() on the next line wipes a
+      // parked status line and can drop an accepted indication, so the phone
+      // may see nothing but the disconnect. onExit()'s "screen closed" has the
+      // same limit.
+      transfer_.detach("radio off");
       ble.end();
     }
     ble.serviceAdvertising(transferActive);
@@ -3895,16 +4299,18 @@ void MapActivity::loop() {
   // (BlePositionServer.h, sendTransferStatus). A separate call, not folded into
   // serviceAdvertising: that one owns advertising, this is the indication slot.
   // Costs one counter compare per tick when nothing is parked.
-  // Same guard, same reason: nothing parks an indication on a link that was
-  // never opened.
-  if (bleInUse_) freeink::BlePositionServer::getInstance().flushTransferStatus();
+  // Not gated on bleInUse_: a devel CMD:BLE ON can bring the stack up under a
+  // GNSS-positioned map and the receiver attaches to it (loop, above). Since a
+  // status line now waits behind a parked one, a screen that never flushes
+  // would strand every reply. The call returns at once with no stack.
+  freeink::BlePositionServer::getInstance().flushTransferStatus();
 
   // Presses taken while the panel was busy, now that it is not (T-2024).
   serviceDeferredInput();
 
   const uint32_t now = millis();
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-  serviceTeamAges(now);
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  serviceGroupAges(now);
 #endif
   if (redrawDueMs_ != 0 && now >= redrawDueMs_) {
     redrawDueMs_ = 0;
@@ -4150,7 +4556,19 @@ bool MapActivity::restoreRegion(const RegionSnapshot& snap) const {
   return true;
 }
 
-bool MapActivity::swapChrome() {
+void MapActivity::dropChromeSnapshots() {
+  // Only composeViewport() takes them, and they are pictures of that frame. A
+  // waiting, loading or route-overview frame is a different picture, and a lock
+  // toggle on it would paste strips of the last street map into it -- the front
+  // band always could, and since 2026-12-05 the side columns too (review
+  // 2026-12-05). Without snapshots swapChrome() refuses and the caller renders
+  // a full frame, which is correct for these screens.
+  chromeFront_.bits.reset();
+  for (auto& side : chromeSide_) side.bits.reset();
+  chromeSideCount_ = 0;
+}
+
+bool MapActivity::swapChrome(const bool sideChanged) {
   // A compose in flight draws the chrome for whatever mode is current when it
   // reaches that line, and if it started before the mode changed it draws the old
   // one. This shortcut cannot tell which, so it refuses and the caller renders a
@@ -4159,13 +4577,31 @@ bool MapActivity::swapChrome() {
   // Nothing was snapshotted (the screen never drew a full frame, or the heap said
   // no), so there is no map to put back and the caller has to re-render.
   if (!chromeFront_.bits) return false;
+  // The side boxes only when they actually appear or disappear -- BUTTONS mode
+  // locking or unlocking. In ANYWHERE or OFF they are hidden on both sides of
+  // the toggle, and restoring their columns anyway would erase anything drawn
+  // there after the capture (the marker) and widen the window from the front
+  // band to most of the panel for nothing (review 2026-12-05).
+  //
+  // When they do change, every side snapshot is required. They are taken over
+  // the boxes' footprints in every mode (composeViewport()), so a missing one
+  // means the heap refused it -- and a swap without it would draw the boxes
+  // into the framebuffer and refresh only the front band, which is the "+/-
+  // gone from the glass but present in CMD:SCREENSHOT" bug this replaced.
+  if (sideChanged) {
+    if (chromeSideCount_ == 0) return false;
+    for (uint8_t i = 0; i < chromeSideCount_; ++i) {
+      if (!chromeSide_[i].bits) return false;
+    }
+  }
   const Rect front = chromeFront_.rect;
-  const Rect side = chromeSide_.rect;
 
   if (!restoreRegion(chromeFront_)) return false;
-  // The side boxes exist only in the mode that draws them, so an absent snapshot
-  // here is normal rather than a failure.
-  if (chromeSide_.bits) restoreRegion(chromeSide_);
+  if (sideChanged) {
+    for (uint8_t i = 0; i < chromeSideCount_; ++i) {
+      if (!restoreRegion(chromeSide_[i])) return false;
+    }
+  }
 
   // Draws whatever the mode wants over the restored map: the boxes, or the
   // padlock, or nothing at all. The snapshots are deliberately kept -- their
@@ -4191,11 +4627,12 @@ bool MapActivity::swapChrome() {
   // Ssd1677Driver::displayWindow -> operator new -> bad_alloc). Hence the
   // affordability test, and hence the fallback below rather than a bigger try.
   Rect window = front;
-  if (side.width > 0) {
-    const int x0 = std::min(front.x, side.x);
-    const int y0 = std::min(front.y, side.y);
-    const int x1 = std::max(front.x + front.width, side.x + side.width);
-    const int y1 = std::max(front.y + front.height, side.y + side.height);
+  for (uint8_t i = 0; sideChanged && i < chromeSideCount_; ++i) {
+    const Rect side = chromeSide_[i].rect;
+    const int x0 = std::min(window.x, side.x);
+    const int y0 = std::min(window.y, side.y);
+    const int x1 = std::max(window.x + window.width, side.x + side.width);
+    const int y1 = std::max(window.y + window.height, side.y + side.height);
     window = Rect{x0, y0, x1 - x0, y1 - y0};
   }
   if (!windowRefreshAffordable(window.width, window.height)) {
@@ -4363,12 +4800,14 @@ void MapActivity::openMapMenu() {
   // an empty value is a plain action.
   std::vector<std::string> options;
   std::vector<std::string> values;
-  // 13, not 11: the ladder is Observe/Follow, two zoom rows, Whole route,
-  // Pins, Nearby, Mode, three toggles, Refresh and Debug info. A route loaded
-  // in Observe reaches all of them, and a reserve that is one short reallocates
-  // both vectors on the last push (CLAUDE.md, Resource Protocol 7).
-  options.reserve(13);
-  values.reserve(13);
+  // 14: the ladder is Observe/Follow, two zoom rows, Whole route, Pins, Group,
+  // Mode, three toggles, Nearby, Refresh, LoRa and Debug info. Group and LoRa
+  // are build-flag rows, and env:t5s3pro sets both, so a route loaded in
+  // Observe there reaches all fourteen. A reserve that is one short reallocates
+  // both vectors on the last push (CLAUDE.md, Resource Protocol 7); counting
+  // only the rows every build has is how this was 13 until 2026-12-03.
+  options.reserve(14);
+  values.reserve(14);
   // Only once a fix has actually drawn a frame -- same "no row that cannot do
   // anything" rule as Whole route below. A rider with nothing on screen yet
   // has nothing to look around in.
@@ -4422,15 +4861,15 @@ void MapActivity::openMapMenu() {
     snprintf(count, sizeof(count), "%u", static_cast<unsigned>(pins_.pinCount()));
     values.emplace_back(count);
   }
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-  // Team, right under Pins: both are marks on the map the rider reaches for
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  // Group, right under Pins: both are marks on the map the rider reaches for
   // while moving, and the value column says how many members are approved -- not
   // how many are on the panel, which changes with every position that arrives.
-  const int teamIdx = static_cast<int>(options.size());
-  options.push_back(tr(STR_MAP_TEAM));
+  const int groupIdx = static_cast<int>(options.size());
+  options.push_back(tr(STR_MAP_GROUP));
   {
     char count[8];
-    snprintf(count, sizeof(count), "%u", static_cast<unsigned>(team_.teamCount()));
+    snprintf(count, sizeof(count), "%u", static_cast<unsigned>(group_.groupCount()));
     values.emplace_back(count);
   }
 #endif
@@ -4484,7 +4923,6 @@ void MapActivity::openMapMenu() {
   const int reloadIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_REFRESH));
   values.emplace_back();
-  const int debugInfoIdx = static_cast<int>(options.size());
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
   // The radio, flipped from the ride rather than from a bench screen. It is
   // the same CrossPointSettings field the LoRa node list and the Settings
@@ -4498,13 +4936,19 @@ void MapActivity::openMapMenu() {
   options.push_back(tr(STR_MAP_LORA));
   values.push_back(I18N.get(loraPresenceStatus().meshRunning ? StrId::STR_LORA_RADIO_ON : StrId::STR_LORA_RADIO_OFF));
 #endif
+  // Taken here, right before its own push, and never above a conditional row:
+  // read before the LoRa block, it equalled loraIdx on every build with
+  // ENABLE_LORA_MESH (env:t5s3pro), so the LoRa branch caught the pick and the
+  // real "Debug info" row matched nothing -- the overlay could not be switched
+  // off from this menu (found 2026-12-03 on a T5 S3 Pro).
+  const int debugInfoIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_MAP_DEBUG_INFO));
   values.push_back(I18N.get(SETTINGS.mapDebugInfo ? StrId::STR_STATE_ON : StrId::STR_STATE_OFF));
   optionPopup_.showWithValues(
       StrId::STR_MAP, options, values, 0,
       [this, observeIdx, zoomInIdx, zoomOutIdx, wholeRouteIdx, pinsIdx,
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-       teamIdx,
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+       groupIdx,
 #endif
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
        loraIdx,
@@ -4518,9 +4962,9 @@ void MapActivity::openMapMenu() {
         // The pins list opens over the same map, so it keeps the backdrop --
         // openPinsMenu() gives it up itself if its own dialog outgrows the rect.
         bool keepsBackdrop = idx == zoomModeIdx || idx == pinsIdx || idx == nearbyIdx || idx == modeIdx;
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-        // The team list opens over the same map, exactly like the pins list.
-        keepsBackdrop = keepsBackdrop || idx == teamIdx;
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+        // The group list opens over the same map, exactly like the pins list.
+        keepsBackdrop = keepsBackdrop || idx == groupIdx;
 #endif
         if (!keepsBackdrop) dropMenuBackdrop();
         if (idx == observeIdx) {
@@ -4538,10 +4982,10 @@ void MapActivity::openMapMenu() {
           // own handleInput(), and show()ing from here reassigns the
           // std::function currently executing. loop() opens it next iteration.
           pendingPinPopup_ = PinPopup::List;
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-        } else if (idx == teamIdx) {
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+        } else if (idx == groupIdx) {
           // Recorded, not opened -- same reason as the pins list above.
-          pendingTeamPopup_ = TeamPopup::List;
+          pendingGroupPopup_ = GroupPopup::List;
 #endif
         } else if (idx == nearbyIdx) {
           // Same deferral, same reason. The radius search runs when the popup
@@ -5302,7 +5746,7 @@ void MapActivity::openPinsMenu() {
 
   // How many pins would put a marker on the edge, out of how many are saved. The
   // row is here rather than in the map menu because it belongs to the pins, and the
-  // map menu is already eleven rows long.
+  // map menu is already up to fourteen rows long (docs/map-menu.md).
   const int offscreenIdx = static_cast<int>(options.size());
   options.push_back(tr(STR_PIN_OFFSCREEN));
   {
@@ -5593,6 +6037,21 @@ bool clipExitPoint(double ox, double oy, double px, double py, double left, doub
 
 }  // namespace
 
+void MapActivity::sideHintEdgeInsets(int& left, int& right) const {
+  left = 0;
+  right = 0;
+  Rect rects[2];
+  const int screenW = renderer.getScreenWidth();
+  const int n = GUI.sideButtonHintsFootprints(renderer, rects);
+  for (int i = 0; i < n; ++i) {
+    if (rects[i].x + rects[i].width / 2 >= screenW / 2) {
+      right = std::max(right, screenW - rects[i].x);
+    } else {
+      left = std::max(left, rects[i].x + rects[i].width);
+    }
+  }
+}
+
 Rect MapActivity::pinEdgeArea() const {
   // Where an edge marker may land. Everything this screen draws over the map has a
   // fixed place, and a marker that lands under one of them is invisible -- measured
@@ -5607,17 +6066,20 @@ Rect MapActivity::pinEdgeArea() const {
   int top = kPinEdgeMargin;
   int bottom = screenH - kPinEdgeMargin;
   int right = screenW - kPinEdgeMargin;
-  const int left = kPinEdgeMargin;
+  int left = kPinEdgeMargin;
 
   const Rect bottomHints = GUI.buttonHintsRect(renderer);
   if (bottomHints.height > 0) bottom = bottomHints.y - kPinEdgeMargin / 2;
 
-  const Rect sideHints = GUI.sideButtonHintsRect(renderer);
-  // X4 stacks them on the right edge; X3 puts one on each side, which is a band
-  // across the full width and cannot be avoided by narrowing -- not special-cased
-  // yet, and there is no X3 here to try it on.
-  if (sideHints.width > 0 && sideHints.width < screenW && sideHints.x > screenW / 2) {
-    right = sideHints.x - kPinEdgeMargin / 2;
+  // Only while the boxes are drawn (sideButtonHintsRect() is empty otherwise),
+  // and per edge: the X4 stacks both on the right, the X3 and the X4 Pro put one
+  // on each side. Narrowing by the whole band's rect, as before, could not
+  // express "one per side" and clamped neither edge there.
+  if (GUI.sideButtonHintsRect(renderer).width > 0) {
+    int insetLeft = 0, insetRight = 0;
+    sideHintEdgeInsets(insetLeft, insetRight);
+    if (insetRight > 0) right = std::min(right, screenW - insetRight - kPinEdgeMargin / 2);
+    if (insetLeft > 0) left = std::max(left, insetLeft + kPinEdgeMargin / 2);
   }
 
   // The compass sits top-right and the header row above it; clear both by taking
@@ -6568,38 +7030,38 @@ bool MapActivity::preventThrottle() {
   return redrawDueMs_ != 0 || arrivalRedrawDueMs_ != 0 || transfer_.status().active;
 }
 
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
 
-IMapTeamSource::Ingest MapActivity::LockedTeam::teamPosition(std::string_view idOrAcr, const TeamFix& fix) {
-  // drawTeam() walks the roster and the store on the render task. A position
+IMapGroupSource::Ingest MapActivity::LockedGroup::groupPosition(std::string_view idOrAcr, const GroupFix& fix) {
+  // drawGroup() walks the roster and the store on the render task. A position
   // arriving over a radio or a cable rewrites both, and unlike a button press it
   // cannot be deferred -- the sender is owed an answer and the card write has to
   // happen now. So it waits out the frame, exactly as a console `pin set` does.
   RenderLock lock;
-  return team_.teamPosition(idOrAcr, fix);
+  return group_.groupPosition(idOrAcr, fix);
 }
 
-IMapTeamSource::Edit MapActivity::LockedTeam::teamAdd(std::string_view acr, std::string_view id,
-                                                      std::string_view name) {
+IMapGroupSource::Edit MapActivity::LockedGroup::groupAdd(std::string_view acr, std::string_view id,
+                                                         std::string_view name) {
   RenderLock lock;
-  return team_.teamAdd(acr, id, name);
+  return group_.groupAdd(acr, id, name);
 }
 
-IMapTeamSource::Edit MapActivity::LockedTeam::teamRemove(std::string_view idOrAcr) {
+IMapGroupSource::Edit MapActivity::LockedGroup::groupRemove(std::string_view idOrAcr) {
   RenderLock lock;
-  return team_.teamRemove(idOrAcr);
+  return group_.groupRemove(idOrAcr);
 }
 
-bool MapActivity::LockedTeam::teamReload(size_t& skipped) {
+bool MapActivity::LockedGroup::groupReload(size_t& skipped) {
   // The heaviest of the four: it rereads the roster file and replays the black
   // box, so it holds the lock across card I/O. That is the trade the alternative
   // cannot make -- a reload that renumbers slots while the compose walks them
   // draws one member's marker under another's letters.
   RenderLock lock;
-  return team_.teamReload(skipped);
+  return group_.groupReload(skipped);
 }
 
-#endif  // ENABLE_TEAM_CMD
+#endif  // ENABLE_GROUP_CMD
 
 bool MapActivity::LockedPins::pinSet(std::string_view key, int32_t latE7, int32_t lonE7, uint32_t utc) {
   // drawPins() walks this store on the render task. A console `pin set` is the
@@ -6672,6 +7134,31 @@ void MapActivity::renderWaiting() { requestFrame(FrameRequest::Waiting); }
 void MapActivity::renderLoadingTiles() { requestFrame(FrameRequest::LoadingTiles); }
 
 void MapActivity::renderRouteOverview() { requestFrame(FrameRequest::RouteOverview); }
+
+void MapActivity::repaintAfterOverlay() {
+  // The screen that is up, not renderCurrent() alone. The ordinary render only
+  // repaints what changed, so it left the low-voltage popup on the map
+  // (t5s3pro-b, 2026-12-08); renderCurrent() cleared it but also clears
+  // overviewShown_ (requestFrame()), which swapped a route overview for the
+  // street map -- the trap the lock-toggle path above already paid for.
+  if (overviewShown_) {
+    renderRouteOverview();
+  } else {
+    renderCurrent();
+  }
+  // A menu open over the map owns the panel. The frame just requested paints
+  // over it, so it is painted back once that frame lands (paintPopup() waits
+  // out the compose); otherwise it would stay live and invisible. Review
+  // 2026-12-08.
+  if (optionPopup_.isActive()) paintPopup();
+}
+
+void MapActivity::onLowVoltageReleased() {
+#if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
+  // Same call as onEnter(): it checks the rider's own radio switch itself.
+  loraPresenceHoldRadio(true);
+#endif
+}
 
 void MapActivity::renderViewport(int32_t latE7, int32_t lonE7, uint8_t headingStep, uint8_t seq) {
   requestFrame(FrameRequest::Viewport, latE7, lonE7, headingStep, seq);
@@ -6760,6 +7247,7 @@ void MapActivity::render(RenderLock&&) {
 
 void MapActivity::composeWaiting() {
   kickFullClock();
+  dropChromeSnapshots();
   // Same reason as renderViewport(): whatever asked for this frame asked for the
   // ordinary map, not the overview.
   overviewShown_ = false;
@@ -6800,6 +7288,7 @@ void MapActivity::composeWaiting() {
 
 void MapActivity::composeLoadingTiles() {
   kickFullClock();
+  dropChromeSnapshots();
   // Same centred logo layout as BootActivity/SleepActivity, not a top-left
   // status line: this is the same kind of "device is busy, wait" screen they
   // are, and should look like one rather than like debug text.
@@ -7278,7 +7767,7 @@ void MapActivity::applyFix(int32_t latE7, int32_t lonE7, uint8_t headingStep, ui
     return;
   }
   updateManualHeadingCapture(headingStep);
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
   // The rider's own row in the black box, before every early return below: a fix
   // that Observe mode holds back from the frame is still where the rider was,
   // and that is the whole point of the file. Off by default and rate-limited
@@ -7286,7 +7775,7 @@ void MapActivity::applyFix(int32_t latE7, int32_t lonE7, uint8_t headingStep, ui
   //
   // No speed: this path carries a coordinate and a heading, and inventing a
   // number for the column would be worse than leaving it empty.
-  team_.logSelf(latE7, lonE7, MapTeam::utcNowOrZero(), headingStep, true, 0, false, TeamFixSource::Ble, millis());
+  group_.logSelf(latE7, lonE7, MapGroup::utcNowOrZero(), headingStep, true, 0, false, GroupFixSource::Ble, millis());
 #endif
   // Before every early return below: a fix held back because Observe mode or the
   // route overview owns the frame is still a fresh fix, and a pin saved while one
@@ -7398,6 +7887,7 @@ void MapActivity::applyFix(int32_t latE7, int32_t lonE7, uint8_t headingStep, ui
 
 void MapActivity::composeRouteOverview() {
   kickFullClock();
+  dropChromeSnapshots();
   if (!source_ || !route_) {
     composeWaiting();
     return;
@@ -7477,8 +7967,8 @@ void MapActivity::composeRouteOverview() {
   // Pins on the overview too: "where is the car relative to this whole route" is
   // exactly the question the overview is for.
   drawPins();
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-  drawTeam();
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  drawGroup();
 #endif
   // North still rotates with the frame -- the overview is drawn at the fit's
   // heading, not north-up, so the compass is the only thing that says which way
@@ -7847,8 +8337,8 @@ void MapActivity::composeViewport(int32_t latE7, int32_t lonE7, uint8_t headingS
   // The rider's own marks, over the map and under everything below: the marker,
   // the compass, the readout and the hints all still land on top of them.
   drawPins();
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-  drawTeam();
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  drawGroup();
 #endif
   // And the POI the rider asked to look at, if any -- over the marks the
   // renderer drew, because the whole point of it is to be findable among them.
@@ -7863,6 +8353,7 @@ void MapActivity::composeViewport(int32_t latE7, int32_t lonE7, uint8_t headingS
   drawHeaderStatus();
   drawHikeElevationLine();  // no-op outside Hike mode
   drawMapScale();
+  drawNoDataNotice(missing, range);
 
   // Does not count the marker or its patch save, both of which happen after the
   // readout is composed -- this is the tile-and-geometry cost, which is the one
@@ -8015,7 +8506,22 @@ void MapActivity::composeViewport(int32_t latE7, int32_t lonE7, uint8_t headingS
     const int chromeBand = UITheme::getInstance().chromeBandHeight();
     captureRegion(chromeFront_,
                   Rect{0, renderer.getScreenHeight() - chromeBand, renderer.getScreenWidth(), chromeBand});
-    captureRegion(chromeSide_, GUI.sideButtonHintsRect(renderer));
+    // The footprints, not sideButtonHintsRect(): that one is empty while the
+    // panel is locked, so a frame composed under the lock (a zoom, a menu close,
+    // a new fix) stored no side snapshot. Unlocking then drew the boxes into the
+    // framebuffer and refreshed only the front band -- the boxes were in
+    // CMD:SCREENSHOT and missing on the glass. Reproduced in the simulator with
+    // CROSSPOINT_SIM_PANEL_WINDOWS=1, 2026-12-05 (docs/touch-modes.md, "The side
+    // snapshot is taken in every mode, locked or not").
+    Rect sideRects[2];
+    chromeSideCount_ = static_cast<uint8_t>(GUI.sideButtonHintsFootprints(renderer, sideRects));
+    for (uint8_t i = 0; i < 2; ++i) {
+      if (i < chromeSideCount_) {
+        captureRegion(chromeSide_[i], sideRects[i]);
+      } else {
+        chromeSide_[i].bits.reset();
+      }
+    }
   }
 
   // Composited last, over the map's own bottom-edge pixels rather than into
@@ -8069,9 +8575,9 @@ void MapActivity::composeViewport(int32_t latE7, int32_t lonE7, uint8_t headingS
   busyShown_ = false;  // this frame painted over the badge
 }
 
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
 
-// --- team markers (../../../docs/team-markers.md) ----------------------------
+// --- group markers (../../../docs/group-markers.md) ----------------------------
 
 namespace {
 
@@ -8086,7 +8592,7 @@ namespace {
 //
 // False when the font or either end glyph is missing, in which case the caller
 // falls back to the advance width.
-bool teamAcrInkBounds(const GfxRenderer& renderer, int fontId, const char* acr, int advance, int& left, int& right) {
+bool groupAcrInkBounds(const GfxRenderer& renderer, int fontId, const char* acr, int advance, int& left, int& right) {
   if (acr == nullptr || acr[0] == '\0') return false;
   const auto& fonts = renderer.getFontMap();
   const auto it = fonts.find(fontId);
@@ -8107,16 +8613,16 @@ bool teamAcrInkBounds(const GfxRenderer& renderer, int fontId, const char* acr, 
 
 }  // namespace
 
-TeamVisibility MapActivity::teamSlotVisibility(size_t slot) const {
-  const TeamFix& fix = team_.store().at(slot);
-  const TeamFixAge age = teamFixAge(fix, MapTeam::utcNowOrZero(), millis());
+GroupVisibility MapActivity::groupSlotVisibility(size_t slot) const {
+  const GroupFix& fix = group_.store().at(slot);
+  const GroupFixAge age = groupFixAge(fix, MapGroup::utcNowOrZero(), millis());
   // Settings are in minutes, because that is the unit a rider thinks in; the
   // rules are in seconds, because that is what an age is measured in.
-  return teamFixVisibility(age, static_cast<uint32_t>(SETTINGS.mapTeamStaleMin) * 60u,
-                           static_cast<uint32_t>(SETTINGS.mapTeamHideMin) * 60u);
+  return groupFixVisibility(age, static_cast<uint32_t>(SETTINGS.mapGroupStaleMin) * 60u,
+                            static_cast<uint32_t>(SETTINGS.mapGroupHideMin) * 60u);
 }
 
-void MapActivity::fillTeamBodyDither(int x, int y) const {
+void MapActivity::fillGroupBodyDither(int x, int y) const {
   // The body bitmap is 1bpp MSB-first with bit 0 = ink (pins_shape.h), so each
   // row is a handful of runs. Filling those runs rather than the bounding box is
   // what keeps the grey inside the balloon.
@@ -8137,10 +8643,10 @@ void MapActivity::fillTeamBodyDither(int x, int y) const {
   }
 }
 
-void MapActivity::drawTeamBalloon(int tipX, int tipY, const char* acr, bool stale) {
+void MapActivity::drawGroupBalloon(int tipX, int tipY, const char* acr, bool stale) {
   // The same baked shape a pin uses, point-down only: a member's marker never
   // rotates, because rotation already means "the thing is off that way" for pins
-  // and there are no off-screen team markers yet.
+  // and there are no off-screen group markers yet.
   const PinShapeFrame& frame = kPinShapeFrames[0];
   const int x = tipX - frame.tipX;
   const int y = tipY - frame.tipY;
@@ -8162,7 +8668,7 @@ void MapActivity::drawTeamBalloon(int tipX, int tipY, const char* acr, bool stal
   // (docs/eink-grayscale.md), so it is painted row by row inside the silhouette
   // -- a rectangle of dither would spill past the shape.
   if (stale) {
-    fillTeamBodyDither(x, y);
+    fillGroupBodyDither(x, y);
     renderer.drawMono1bpp(frame.ink, x, y, frame.w, frame.h, true);
   } else {
     renderer.drawMono1bpp(kPinShapeBody0Bits, x, y, frame.w, frame.h, true);
@@ -8217,7 +8723,7 @@ void MapActivity::drawTeamBalloon(int tipX, int tipY, const char* acr, bool stal
     const int advance = renderer.getTextWidth(candidate, acr);
     int left = 0;
     int right = advance;
-    if (!teamAcrInkBounds(renderer, candidate, acr, advance, left, right)) {
+    if (!groupAcrInkBounds(renderer, candidate, acr, advance, left, right)) {
       left = 0;
       right = advance;
     }
@@ -8243,20 +8749,20 @@ void MapActivity::drawTeamBalloon(int tipX, int tipY, const char* acr, bool stal
   renderer.drawText(fontId, cx - (inkLeft + inkRight) / 2, cy - (ascender * 16) / 25, acr, stale);
 }
 
-void MapActivity::serviceTeamAges(uint32_t now) {
+void MapActivity::serviceGroupAges(uint32_t now) {
   // The panel holds whatever was drawn last, so an age on it is only as fresh as
   // the last redraw -- and what makes the map redraw is a *fix*. A rider whose
   // phone has stopped talking, or whose group has gone quiet, would otherwise
   // read a frame saying everyone is current for as long as they look at it.
   //
   // So the ages are revisited on their own clock, at the step they are reported
-  // in (kTeamAgeStepMinutes): a finer period would redraw for a number that has
+  // in (kGroupAgeStepMinutes): a finer period would redraw for a number that has
   // not changed, and a coarser one would leave the panel lying for longer than
   // the number's own resolution.
-  if (SETTINGS.mapTeamMarkers == 0) return;
-  if (now - teamAgeCheckedMs_ < kTeamAgeRefreshMs) return;
-  const uint32_t sinceLast = now - teamAgeCheckedMs_;
-  teamAgeCheckedMs_ = now;
+  if (SETTINGS.mapGroupMarkers == 0) return;
+  if (now - groupAgeCheckedMs_ < kGroupAgeRefreshMs) return;
+  const uint32_t sinceLast = now - groupAgeCheckedMs_;
+  groupAgeCheckedMs_ = now;
 
   // **Only redraw when what would be drawn has changed.** Every marker hidden,
   // or every age still inside the same five-minute step, means an identical
@@ -8264,43 +8770,43 @@ void MapActivity::serviceTeamAges(uint32_t now) {
   // and a slice of the ghosting budget spent on nothing. A group that has gone
   // quiet costs one compare every five minutes and no refresh at all once the
   // last marker is past hiding.
-  const uint32_t signature = teamAgeSignature();
+  const uint32_t signature = groupAgeSignature();
   // Said out loud on every window, not only when it redraws: "nothing changed"
   // and "the check never ran" look identical on the panel, and telling them
   // apart took a device, a stopwatch and two wrong guesses (2026-09-16).
-  LOG_DBG(kLogTag, "team: age check after %lu ms, signature %lu -> %lu", static_cast<unsigned long>(sinceLast),
-          static_cast<unsigned long>(teamAgeSignature_), static_cast<unsigned long>(signature));
-  if (signature == teamAgeSignature_) return;
-  teamAgeSignature_ = signature;
+  LOG_DBG(kLogTag, "group: age check after %lu ms, signature %lu -> %lu", static_cast<unsigned long>(sinceLast),
+          static_cast<unsigned long>(groupAgeSignature_), static_cast<unsigned long>(signature));
+  if (signature == groupAgeSignature_) return;
+  groupAgeSignature_ = signature;
 
   // Not armRedraw(): that one stamps the busy badge, which belongs to a press
   // the rider made. Nobody asked for this frame.
   redrawDueMs_ = now;
-  LOG_DBG(kLogTag, "team: an age crossed a %u-minute step, redrawing", static_cast<unsigned>(kTeamAgeStepMinutes));
+  LOG_DBG(kLogTag, "group: an age crossed a %u-minute step, redrawing", static_cast<unsigned>(kGroupAgeStepMinutes));
 }
 
-uint32_t MapActivity::teamAgeSignature() const {
+uint32_t MapActivity::groupAgeSignature() const {
   // What the next frame would say about every member, folded into one number:
   // the visibility and the reported age step, per slot. Cheap enough to run
   // every five minutes and exact enough that it changes if and only if some
   // marker would look different.
-  const uint32_t nowUtc = MapTeam::utcNowOrZero();
+  const uint32_t nowUtc = MapGroup::utcNowOrZero();
   const uint32_t nowMs = millis();
   uint32_t signature = 2166136261u;
-  for (size_t slot = 0; slot < TeamRoster::kSlotCount; ++slot) {
-    const TeamMember& member = team_.roster().at(slot);
-    const TeamFix& fix = team_.store().at(slot);
+  for (size_t slot = 0; slot < GroupRoster::kSlotCount; ++slot) {
+    const GroupMember& member = group_.roster().at(slot);
+    const GroupFix& fix = group_.store().at(slot);
     if (!member.present || !member.enabled || !fix.present) continue;
-    const TeamFixAge age = teamFixAge(fix, nowUtc, nowMs);
-    const uint32_t step = age.known ? (age.seconds / 60) / kTeamAgeStepMinutes : 0;
+    const GroupFixAge age = groupFixAge(fix, nowUtc, nowMs);
+    const uint32_t step = age.known ? (age.seconds / 60) / kGroupAgeStepMinutes : 0;
     signature = (signature ^ static_cast<uint32_t>(slot)) * 16777619u;
-    signature = (signature ^ static_cast<uint32_t>(teamSlotVisibility(slot))) * 16777619u;
+    signature = (signature ^ static_cast<uint32_t>(groupSlotVisibility(slot))) * 16777619u;
     signature = (signature ^ step) * 16777619u;
   }
   return signature;
 }
 
-bool MapActivity::drawTeamLabel(int tipX, int tipY, const char* text, TeamLabelBoxes& taken) {
+bool MapActivity::drawGroupLabel(int tipX, int tipY, const char* text, GroupLabelBoxes& taken) {
   // Under the point, centred on it. SMALL_FONT_ID for the same reason the pins'
   // edge markers use it: a distance readout is detail-view chrome, not a primary
   // label, and the heavier face overstated it on the panel.
@@ -8347,11 +8853,11 @@ bool MapActivity::drawTeamLabel(int tipX, int tipY, const char* text, TeamLabelB
   return false;
 }
 
-void MapActivity::drawTeam() {
+void MapActivity::drawGroup() {
   // One switch for the whole layer. Off means no marker and no reading of the
   // store -- a rider who does not ride in a group pays nothing for this.
-  if (SETTINGS.mapTeamMarkers == 0) return;
-  if (team_.teamCount() == 0) return;
+  if (SETTINGS.mapGroupMarkers == 0) return;
+  if (group_.groupCount() == 0) return;
 
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
@@ -8363,15 +8869,15 @@ void MapActivity::drawTeam() {
   // the distance stops being readable off the map itself: rung 2 is 6 m/px and
   // covers 2.9 x 4.8 km (docs/zoom-rungs.md). Closer in, the scale bar and the
   // map do the job and a number per member is clutter.
-  static constexpr uint8_t kTeamDistanceFromRung = 2;
-  const bool wantDistance = zoomStep() >= kTeamDistanceFromRung;
+  static constexpr uint8_t kGroupDistanceFromRung = 2;
+  const bool wantDistance = zoomStep() >= kGroupDistanceFromRung;
 
   // What a label may not cover: the balloons themselves, the labels already
   // placed, and the rider's own marker. ~200 bytes on this frame, which is
   // inside the Resource Protocol's cap and far cheaper than the label pass the
   // map's own names use (a 1,250-byte occupancy grid, MapLabels.h) -- twelve
   // members cannot fill one.
-  TeamLabelBoxes taken;
+  GroupLabelBoxes taken;
   {
     int mx = 0, my = 0, mw = 0, mh = 0;
     markerRect(MapViewport::anchorScreenX(renderer.getScreenWidth()), MapViewport::markerYForStep(markerStep()), mx, my,
@@ -8380,14 +8886,14 @@ void MapActivity::drawTeam() {
   }
   int labelsDropped = 0;
 
-  for (size_t slot = 0; slot < TeamRoster::kSlotCount; ++slot) {
-    const TeamMember& member = team_.roster().at(slot);
+  for (size_t slot = 0; slot < GroupRoster::kSlotCount; ++slot) {
+    const GroupMember& member = group_.roster().at(slot);
     if (!member.present || !member.enabled) continue;
-    const TeamFix& fix = team_.store().at(slot);
+    const GroupFix& fix = group_.store().at(slot);
     if (!fix.present) continue;  // has not told us where they are -- not a marker
 
-    const TeamVisibility visibility = teamSlotVisibility(slot);
-    if (visibility == TeamVisibility::Hidden) {
+    const GroupVisibility visibility = groupSlotVisibility(slot);
+    if (visibility == GroupVisibility::Hidden) {
       ++tooOld;
       continue;
     }
@@ -8406,24 +8912,24 @@ void MapActivity::drawTeam() {
     if (sx < -frame.w || sy < -frame.h || sx > screenW + frame.w || sy > screenH + frame.h) {
       // No edge marker for a member yet, deliberately: the pins' one merges
       // overlapping marks into a count, and a merged marker that eats somebody's
-      // initials answers the wrong question. The Team list carries the distance
-      // and the direction until that is built (../../../docs/team-markers.md).
+      // initials answers the wrong question. The Group list carries the distance
+      // and the direction until that is built (../../../docs/group-markers.md).
       ++offPanel;
       continue;
     }
 
-    const bool stale = visibility == TeamVisibility::Stale;
-    drawTeamBalloon(static_cast<int>(sx), static_cast<int>(sy), member.acr, stale);
+    const bool stale = visibility == GroupVisibility::Stale;
+    drawGroupBalloon(static_cast<int>(sx), static_cast<int>(sy), member.acr, stale);
     taken.add(static_cast<int>(sx) - frame.tipX, static_cast<int>(sy) - frame.tipY, frame.w, frame.h);
     // The label says what the balloon cannot: how far, and how old. Distance only
     // once the rung is wide enough that the eye cannot judge it; age only when
     // the position has gone stale, so a group riding together draws no text at
-    // all (TeamFix.h, teamMarkerLabel).
+    // all (GroupFix.h, groupMarkerLabel).
     const uint32_t metres = hasReceivedAny_ ? PinGeo::distanceM(riderLatE7(), riderLonE7(), fix.latE7, fix.lonE7) : 0;
-    char label[kTeamLabelBytes];
-    if (teamMarkerLabel(wantDistance && hasReceivedAny_, metres, stale,
-                        teamFixAge(fix, MapTeam::utcNowOrZero(), millis()), label, sizeof(label)) != 0 &&
-        !drawTeamLabel(static_cast<int>(sx), static_cast<int>(sy), label, taken)) {
+    char label[kGroupLabelBytes];
+    if (groupMarkerLabel(wantDistance && hasReceivedAny_, metres, stale,
+                         groupFixAge(fix, MapGroup::utcNowOrZero(), millis()), label, sizeof(label)) != 0 &&
+        !drawGroupLabel(static_cast<int>(sx), static_cast<int>(sy), label, taken)) {
       ++labelsDropped;
     }
     ++drawn;
@@ -8434,20 +8940,20 @@ void MapActivity::drawTeam() {
   // means a marker goes grey one window after it goes stale -- rather than up to
   // two, which is what a boot-aligned clock gave and what made a panel look
   // broken for ten minutes on 2026-09-16.
-  teamAgeCheckedMs_ = millis();
-  teamAgeSignature_ = teamAgeSignature();
+  groupAgeCheckedMs_ = millis();
+  groupAgeSignature_ = groupAgeSignature();
 
   // Never silent: a member who is not on the panel is the case this feature
   // exists for, and the log is what says which of the three reasons it was.
   if (drawn > 0 || tooOld > 0 || offPanel > 0) {
-    LOG_DBG(kLogTag, "team: %d drawn, %d too old, %d off the panel, %d label(s) with nowhere clear", drawn, tooOld,
+    LOG_DBG(kLogTag, "group: %d drawn, %d too old, %d off the panel, %d label(s) with nowhere clear", drawn, tooOld,
             offPanel, labelsDropped);
   }
 }
 
-void MapActivity::teamRowText(size_t slot, char* buf, size_t bufLen) const {
+void MapActivity::groupRowText(size_t slot, char* buf, size_t bufLen) const {
   if (buf == nullptr || bufLen == 0) return;
-  const TeamFix& fix = team_.store().at(slot);
+  const GroupFix& fix = group_.store().at(slot);
   if (!fix.present) {
     // Not "0 m", not "unknown": they have simply never told us, which is a
     // different thing from being at a coordinate we do not trust.
@@ -8463,7 +8969,7 @@ void MapActivity::teamRowText(size_t slot, char* buf, size_t bufLen) const {
     sector = MapPointQuery::sectorName(MapPointQuery::sector8(riderLatE7(), riderLonE7(), fix.latE7, fix.lonE7));
   }
 
-  const TeamFixAge age = teamFixAge(fix, MapTeam::utcNowOrZero(), millis());
+  const GroupFixAge age = groupFixAge(fix, MapGroup::utcNowOrZero(), millis());
   if (!age.known) {
     // A position with no date, which is every replayed one on a device with no
     // clock. `?` rather than a number nobody can stand behind.
@@ -8471,19 +8977,22 @@ void MapActivity::teamRowText(size_t slot, char* buf, size_t bufLen) const {
     return;
   }
   if (age.seconds < 3600) {
-    snprintf(buf, bufLen, "%s %s %lum", distance, sector, static_cast<unsigned long>(age.seconds / 60));
+    // "min", not "m" -- `distance` just before it is also in "m" under a
+    // kilometre (PinGeo::formatDistance), same ambiguity as the pin label
+    // (GroupFix.h, groupMarkerLabel).
+    snprintf(buf, bufLen, "%s %s %lumin", distance, sector, static_cast<unsigned long>(age.seconds / 60));
   } else {
     snprintf(buf, bufLen, "%s %s %luh", distance, sector, static_cast<unsigned long>(age.seconds / 3600));
   }
 }
 
-void MapActivity::openTeamMenu() {
-  const size_t count = team_.teamCount();
+void MapActivity::openGroupMenu() {
+  const size_t count = group_.groupCount();
   if (count == 0) {
     // A roster is edited on the card or over the console, so there is nothing
     // for the rider to press here. Say so instead of opening an empty list.
     dropMenuBackdrop();
-    showPinNotice(tr(STR_TEAM_EMPTY));
+    showPinNotice(tr(STR_GROUP_EMPTY));
     return;
   }
 
@@ -8494,8 +9003,8 @@ void MapActivity::openTeamMenu() {
 
   char row[32];
   for (size_t index = 0; index < count; ++index) {
-    const size_t slot = team_.slotForIndex(index);
-    const TeamMember& member = team_.roster().at(slot);
+    const size_t slot = group_.slotForIndex(index);
+    const GroupMember& member = group_.roster().at(slot);
     // Acronym first, because that is what is on the panel: the list has to be
     // readable against the markers without a second lookup.
     std::string label = member.acr;
@@ -8504,24 +9013,24 @@ void MapActivity::openTeamMenu() {
       label += member.name;
     }
     options.push_back(label);
-    teamRowText(slot, row, sizeof(row));
+    groupRowText(slot, row, sizeof(row));
     values.emplace_back(row);
   }
 
-  optionPopup_.showWithValues(StrId::STR_MAP_TEAM, options, values, 0, [this](int idx) {
+  optionPopup_.showWithValues(StrId::STR_MAP_GROUP, options, values, 0, [this](int idx) {
     // Deferred, like every other popup opened from inside a popup callback.
-    pendingTeamArg_ = static_cast<uint8_t>(team_.slotForIndex(static_cast<size_t>(idx)));
-    pendingTeamPopup_ = TeamPopup::Show;
+    pendingGroupArg_ = static_cast<uint8_t>(group_.slotForIndex(static_cast<size_t>(idx)));
+    pendingGroupPopup_ = GroupPopup::Show;
   });
   optionPopup_.setSize(BaseTheme::OptionPopupSize::Menu);
   dropBackdropIfPopupOutgrew();
   optionPopup_.processRender(renderer, mappedInput);
 }
 
-void MapActivity::showTeamMemberOnMap(size_t slot) {
+void MapActivity::showGroupMemberOnMap(size_t slot) {
   dropMenuBackdrop();
-  if (slot >= TeamRoster::kSlotCount) return;
-  const TeamFix& fix = team_.store().at(slot);
+  if (slot >= GroupRoster::kSlotCount) return;
+  const GroupFix& fix = group_.store().at(slot);
   if (!fix.present) return;
 
   // Observation mode wholesale, exactly as showPinOnMap() does it and for the
@@ -8535,29 +9044,29 @@ void MapActivity::showTeamMemberOnMap(size_t slot) {
     observeReturnSeq_ = lastDrawnSeq_;
   }
 
-  LOG_INF(kLogTag, "show team member %s at %ld,%ld", team_.roster().at(slot).acr, static_cast<long>(fix.latE7),
+  LOG_INF(kLogTag, "show group member %s at %ld,%ld", group_.roster().at(slot).acr, static_cast<long>(fix.latE7),
           static_cast<long>(fix.lonE7));
   redrawDueMs_ = 0;
   showBusy();
   renderViewport(fix.latE7, fix.lonE7, anchorHeading_, lastDrawnSeq_);
 }
 
-void MapActivity::servicePendingTeamPopup() {
-  const TeamPopup which = pendingTeamPopup_;
-  const size_t arg = pendingTeamArg_;
-  pendingTeamPopup_ = TeamPopup::None;
-  pendingTeamArg_ = 0;
+void MapActivity::servicePendingGroupPopup() {
+  const GroupPopup which = pendingGroupPopup_;
+  const size_t arg = pendingGroupArg_;
+  pendingGroupPopup_ = GroupPopup::None;
+  pendingGroupArg_ = 0;
   // Exhaustive switch, no default, so a new value cannot land here silently.
   switch (which) {
-    case TeamPopup::None:
+    case GroupPopup::None:
       return;
-    case TeamPopup::List:
-      openTeamMenu();
+    case GroupPopup::List:
+      openGroupMenu();
       return;
-    case TeamPopup::Show:
-      showTeamMemberOnMap(arg);
+    case GroupPopup::Show:
+      showGroupMemberOnMap(arg);
       return;
   }
 }
 
-#endif  // ENABLE_TEAM_MARKERS
+#endif  // ENABLE_GROUP_MARKERS

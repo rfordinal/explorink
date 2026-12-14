@@ -49,6 +49,45 @@ constexpr const char* kCommandCharUuid = "5a1e6d00-73a4-4f1e-9b8f-2c6e1a8f0003";
 // it is already holding for position updates is the one the file rides on.
 constexpr const char* kTransferCharUuid = "5a1e6d00-73a4-4f1e-9b8f-2c6e1a8f0004";
 constexpr const char* kTransferStatusCharUuid = "5a1e6d00-73a4-4f1e-9b8f-2c6e1a8f0005";
+// The client half of the version handshake: the companion app writes what it
+// is. Same service again, for the same reason the three above are -- a phone
+// that found the position service has this with it. Custom because the
+// standard service below describes a peripheral and is read-only by
+// definition; the Bluetooth SIG has no characteristic for "the central tells
+// the peripheral what it is".
+constexpr const char* kClientInfoCharUuid = "5a1e6d00-73a4-4f1e-9b8f-2c6e1a8f0006";
+
+// Device Information Service, Bluetooth SIG 0x180A, and the two characteristics
+// of it this device answers: Firmware Revision String (0x2A26) and Model Number
+// String (0x2A24).
+//
+// SIG-adopted rather than two more of our own UUIDs above, because the point of
+// this half of the handshake is that it answers a stranger. nRF Connect,
+// LightBlue and every other generic BLE tool render 0x180A with no knowledge of
+// this project, so a rider reporting a problem can read the firmware version off
+// their phone without our app installed. A custom UUID would show up as an
+// unnamed blob of hex.
+//
+// Deliberately NOT advertised. The advertisement payload is already 21 of its 31
+// bytes (see the scan-response comment in begin()), and nothing needs this
+// before connecting: a central discovers services after the link is up.
+//
+// Manufacturer Name String (0x2A29) is the third of the usual trio and is left
+// out on purpose. The model number below already names the hardware vendor, and
+// the one honest value for "who made this device" is that vendor rather than
+// us -- so the characteristic would either repeat the model or misstate whose
+// hardware this is. Firmware revision plus model answers every support question
+// this was built for.
+constexpr uint16_t kDeviceInfoServiceUuid = 0x180A;
+constexpr uint16_t kFirmwareRevisionCharUuid = 0x2A26;
+constexpr uint16_t kModelNumberCharUuid = 0x2A24;
+
+// What this build reports as its firmware revision. TRAILINK_VERSION is set per
+// environment in platformio.ini (scripts/git_branch.py adds branch and short SHA
+// for env:default), so it names the build rather than the product.
+#ifndef TRAILINK_VERSION
+#define TRAILINK_VERSION "unknown"
+#endif
 
 // The advertised BLE name for the board this binary is running on right now.
 // BoardConfig::ACTIVE is set once at boot (HalGPIO::begin(), from runtime
@@ -68,27 +107,51 @@ constexpr const char* kTransferStatusCharUuid = "5a1e6d00-73a4-4f1e-9b8f-2c6e1a8
 // both; everything else (M5Stack/Murphy/DeLink/PaperMono/...) exists in one
 // header and not the other, so listing it out would fail to compile in
 // whichever build doesn't have it.
-const char* bleDeviceNameForActiveBoard() {
+// The two names the active board answers to, resolved in one switch so a board
+// added here cannot get one of them and silently keep the fallback for the
+// other.
+//
+// **A third table of board names already exists**, DeviceIdentity::name()
+// (lib/DeviceIdentity/DeviceIdentity.cpp), which answers `X4Pro` / `T5S3Pro`
+// for the OTA release list -- and its own comment asks the next person to keep
+// it in step with this function. Three strings per board across two files with
+// no shared source is a merge waiting to be done; it is not done here because
+// DeviceIdentity's strings are wire-visible to the release server and changing
+// them is its own change with its own hardware pass. Adding a board means
+// editing both files.
+struct BoardNames {
+  // Wire-visible, matched by BleLink.kt's KNOWN_DEVICE_NAMES and shown in the
+  // CompanionDeviceManager dialog. Must not change casually.
+  const char* bleName;
+  // DIS Model Number String (0x2A24). Read by a human or logged by the app,
+  // never matched on, so it is spelled for reading rather than for parsing.
+  const char* modelName;
+};
+
+BoardNames boardNamesForActiveBoard() {
   using BoardConfig::Board;
   switch (BoardConfig::ACTIVE.board) {
     case Board::XteinkX4:
-      return "XteinkX4Map";
+      return {"XteinkX4Map", "Xteink X4"};
     // Same DeviceType::X3 as far as the phone or the rider needs to know --
     // Uc8279 is a newer X3 production run's panel controller
-    // (BoardConfig.h:307), not a different device.
+    // (BoardConfig.h:307), not a different device. That holds for the model
+    // number too: a production run is not a model.
     case Board::XteinkX3:
     case Board::XteinkX3Uc8279:
-      return "XteinkX3Map";
+      return {"XteinkX3Map", "Xteink X3"};
     case Board::XteinkX4Pro:
-      return "XteinkX4ProMap";
+      return {"XteinkX4ProMap", "Xteink X4 Pro"};
     case Board::LilyGoT5S3:
-      return "LilyGoT5S3Map";
+      return {"LilyGoT5S3Map", "LilyGo T5 S3 Pro"};
     default:
       // Not an ExplorInk map target today -- falls through to the generic
       // name below rather than adding one nobody uses.
-      return kBleDeviceNameFallback;
+      return {kBleDeviceNameFallback, "ExplorInk"};
   }
 }
+
+const char* bleDeviceNameForActiveBoard() { return boardNamesForActiveBoard().bleName; }
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -97,6 +160,7 @@ NimBLECharacteristic* g_positionChar = nullptr;
 NimBLECharacteristic* g_commandChar = nullptr;
 NimBLECharacteristic* g_transferChar = nullptr;
 NimBLECharacteristic* g_transferStatusChar = nullptr;
+NimBLECharacteristic* g_clientInfoChar = nullptr;
 
 // Signaled from CommandCharCallbacks::onStatus when the peer actually
 // confirms an indication -- see sendCommandReply for why this matters more
@@ -180,6 +244,17 @@ class TransferStatusCharCallbacks : public NimBLECharacteristicCallbacks {
     // is created INDICATE-only, so notify is not a subscription a central can
     // even make.
     self().onTransferSubscribe((subValue & 0x0002) != 0);
+  }
+};
+
+// The client half of the version handshake. One short write, no reply, no
+// parsing -- the bytes are sanitised and stored, and that is the whole
+// contract. Same shape as PositionCharCallbacks above and for the same reason:
+// this runs on the NimBLE host task, where the less that happens the better.
+class ClientInfoCharCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo&) override {
+    const NimBLEAttValue value = characteristic->getValue();
+    self().onClientInfoIngest(value.data(), value.size());
   }
 };
 
@@ -277,6 +352,7 @@ PositionCharCallbacks g_charCallbacks;
 CommandCharCallbacks g_commandCallbacks;
 TransferCharCallbacks g_transferCallbacks;
 TransferStatusCharCallbacks g_transferStatusCallbacks;
+ClientInfoCharCallbacks g_clientInfoCallbacks;
 ServerCallbacks g_serverCallbacks;
 
 }  // namespace
@@ -288,7 +364,10 @@ bool BlePositionServer::begin(const char* deviceName) {
   // Resolved once and reused for both init() and setName() below -- the two
   // must agree, or the GAP Device Name characteristic and the scan-response
   // name a phone actually filters on would name two different boards.
-  const char* resolvedName = deviceName ? deviceName : bleDeviceNameForActiveBoard();
+  // The model number is read off the board whatever the caller passed: an
+  // override names what this advertises as, not what hardware it is.
+  const BoardNames boardNames = boardNamesForActiveBoard();
+  const char* resolvedName = deviceName ? deviceName : boardNames.bleName;
 
   // The NimBLE host + BT controller are the single biggest heap consumer on the
   // map screen: measured on hardware 2026-08-10, entering the map costs 75 KB of
@@ -312,15 +391,47 @@ bool BlePositionServer::begin(const char* deviceName) {
     return false;
   }
   LOG_DBG("BLEPOS", "begin: NimBLEDevice::init done");
+  // After init, so whatever init does to the host's preferred MTU cannot undo
+  // it. setBenchPreferredMtu() has the why.
+  // Not in env:simulator: its NimBLE shim (explorink-simulator,
+  // src/NimBLEDevice.h) has no setMTU, and its MTU comes from --sim anyway.
+#ifndef SIMULATOR
+  if (benchPreferredMtu_ != 0) {
+    const bool ok = NimBLEDevice::setMTU(benchPreferredMtu_);
+    LOG_INF("BLEPOS", "bench: preferred ATT MTU %u %s", static_cast<unsigned>(benchPreferredMtu_),
+            ok ? "set" : "REFUSED");
+  }
+#endif
+
+  // Keyed on the IPC config symbol, not on the chip: the simulator's stub
+  // FreeRTOS has neither it nor xTaskGetHandle, and the C3 has it but is
+  // single core, with no ipc0 to ask about.
+#if defined(CONFIG_ESP_IPC_TASK_STACK_SIZE) && !(defined(CONFIG_FREERTOS_UNICORE) && CONFIG_FREERTOS_UNICORE)
+  // The controller allocates its interrupt from ipc0 (btdm_intr_alloc ->
+  // esp_intr_alloc -> heap_caps_malloc), and a level-1 interrupt can stack its
+  // frame on top of that. At ESP-IDF's generic 1024 B that overflowed on an X4
+  // Pro (BUG-039, T-2086: "Stack canary watchpoint triggered (ipc0)"), so the S3
+  // envs set CONFIG_ESP_IPC_TASK_STACK_SIZE. The peak is printed here because
+  // the margin is the whole fix: a later config change that shrinks it again
+  // shows up as a falling number, not as a panic one boot in four.
+  if (TaskHandle_t ipc0 = xTaskGetHandle("ipc0")) {
+    LOG_INF("BLEPOS", "ipc0 stack: %u of %u B never used after controller init",
+            static_cast<unsigned>(uxTaskGetStackHighWaterMark(ipc0)),
+            static_cast<unsigned>(CONFIG_ESP_IPC_TASK_STACK_SIZE));
+  }
+#endif
 
   if (!g_indicateAckSem) {
     g_indicateAckSem = xSemaphoreCreateBinary();
   }
 
-  // No pairing/bonding -- short range (~0.5-1m, see architecture-plan.md),
-  // low-stakes write-only channel. Keeping the phone-side BLE code to
-  // "connect + write" (no pairing UI/passkey flow) is worth more here than
-  // link security.
+  // No pairing/bonding. Written when this was a short-range, low-stakes,
+  // write-only position channel, and still right for that channel. It stopped
+  // being the whole story when wallet documents started crossing it (T-2095):
+  // link security here would protect them, but BLE pairing covers BLE only and
+  // binds to the phone rather than the app, so the documents get their own
+  // encrypted channel above GATT instead (docs/sync-channel.md, T-2098). Do not
+  // read this line as "the link carries nothing worth protecting".
   NimBLEDevice::setSecurityAuth(/*bonding=*/false, /*mitm=*/false, /*sc=*/false);
 
   g_server = NimBLEDevice::createServer();
@@ -363,6 +474,34 @@ bool BlePositionServer::begin(const char* deviceName) {
   g_transferStatusChar = service->createCharacteristic(kTransferStatusCharUuid, NIMBLE_PROPERTY::INDICATE);
   g_transferStatusChar->setCallbacks(&g_transferStatusCallbacks);
 
+  // Write-only: the device never reads this back out to anyone. A client that
+  // wants to know what it told us already knows.
+  g_clientInfoChar = service->createCharacteristic(kClientInfoCharUuid, NIMBLE_PROPERTY::WRITE);
+  g_clientInfoChar->setCallbacks(&g_clientInfoCallbacks);
+
+  // The standard half of the version handshake -- see kDeviceInfoServiceUuid.
+  // A second service on the same server; g_server->start() below starts both.
+  // Values are set once here and never change for the life of this link: the
+  // firmware cannot update itself while running, and the board it is running on
+  // cannot change either.
+  //
+  // Not stored in a global: nothing writes to these after construction, so
+  // there is no later caller to keep a handle for.
+  NimBLEService* deviceInfo = g_server->createService(NimBLEUUID(kDeviceInfoServiceUuid));
+  if (deviceInfo) {
+    NimBLECharacteristic* firmwareRevision =
+        deviceInfo->createCharacteristic(NimBLEUUID(kFirmwareRevisionCharUuid), NIMBLE_PROPERTY::READ);
+    if (firmwareRevision) firmwareRevision->setValue(TRAILINK_VERSION);
+    NimBLECharacteristic* modelNumber =
+        deviceInfo->createCharacteristic(NimBLEUUID(kModelNumberCharUuid), NIMBLE_PROPERTY::READ);
+    if (modelNumber) modelNumber->setValue(boardNames.modelName);
+  } else {
+    // Not fatal, deliberately. Losing the map service is losing the feature;
+    // losing this one costs a version string in a bug report, and a rider
+    // whose device still works is worth more than a clean failure here.
+    LOG_ERR("BLEPOS", "device information service failed to create");
+  }
+
   // Explicit, though NimBLEAdvertising::start() would call it: the GATT table
   // is built here, and building it before advertising is announced is the
   // difference between a central seeing both characteristics and seeing
@@ -404,6 +543,11 @@ bool BlePositionServer::begin(const char* deviceName) {
   // is long gone. Same reasoning as the command ring above.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
+  // Redundant against end(), which clears it too, and kept anyway: every other
+  // cross-task field here is cleared on both sides of the bracket, and the one
+  // that is not is the one a later rewrite of end() silently leaves stale.
+  clientVersion_[0] = '\0';
   portEXIT_CRITICAL(&g_mux);
   transferSubscribed_ = false;
   commandSubscribed_ = false;
@@ -438,14 +582,31 @@ void BlePositionServer::end() {
   g_commandChar = nullptr;
   g_transferChar = nullptr;
   g_transferStatusChar = nullptr;
+  g_clientInfoChar = nullptr;
+  // The device information service's two characteristics have no global: they
+  // are written once in begin() and never touched again, so there is no
+  // pointer here to stale. deinit() below frees them with the rest.
   g_server = nullptr;  // owned by the NimBLE stack; freed by deinit() below
 
   // Nothing can call a hook once the stack is down, and leaving a pointer to
   // an activity that is about to be deleted registered is how a callback
   // outlives its owner.
+  //
+  // Every owner detaches first (MapTransferReceiver::detach, WalletSyncLink::
+  // stop), so hooks still set here mean either an owner did not, or something
+  // that is not an owner stopped the radio under one (CMD:BLE OFF on the map
+  // screen, a bench command, main.cpp). That is not harmless: the
+  // owner's receiver still believes it is attached, and if the same screen
+  // calls begin() again it receives nothing while saying it can. T-2111 was
+  // exactly that, silent, on the map screen's Observe round trip. The clear
+  // below stays as the safety net; the log is what makes the miss visible.
   portENTER_CRITICAL(&g_mux);
+  const bool hooksLeftSet = transferHooks_.onFrame != nullptr || transferHooks_.onDisconnect != nullptr;
   transferHooks_ = TransferHooks{};
   portEXIT_CRITICAL(&g_mux);
+  if (hooksLeftSet) {
+    LOG_ERR("BLEPOS", "end: transfer hooks still set, receiver was not detached first");
+  }
   transferSubscribed_ = false;
   commandSubscribed_ = false;
   // Nothing is advertising once the stack is down, so there is nothing to be
@@ -467,6 +628,13 @@ void BlePositionServer::end() {
   commandTail_ = 0;
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
+  // Not covered by onCentralDisconnect: the radio can be stopped with a phone
+  // still connected -- entering Observe mode does exactly that
+  // (docs/ble-advertising.md) -- and NimBLE fires no disconnect callback for a
+  // link torn down from this side. Left set, the next screen to raise the radio
+  // would start out believing a client had already introduced itself.
+  clientVersion_[0] = '\0';
   portEXIT_CRITICAL(&g_mux);
 
   const uint32_t heapAfterEnd = esp_get_free_heap_size();
@@ -585,6 +753,66 @@ size_t BlePositionServer::readCommandBytes(char* out, size_t max) {
   commandTail_ = tail;
   portEXIT_CRITICAL(&g_mux);
   return count;
+}
+
+void BlePositionServer::onClientInfoIngest(const uint8_t* data, size_t len) {
+  if (!data || len == 0) return;
+
+  // Sanitised into a local first, so the critical section below is a memcpy and
+  // nothing else -- this runs on the NimBLE host task.
+  //
+  // The bytes come from whoever is in radio range, with no pairing and no
+  // ownership check (CLAUDE.md, "Security"), and their destination is a log
+  // line -- which reaches the SD crash report through getLastLogs()
+  // (lib/hal/HalSystem.cpp). Two classes are filtered, both because of where
+  // the string ends up rather than because of what it means:
+  //
+  //   - Anything outside printable ASCII. A control character garbles a
+  //     terminal or a log file for everything that follows it.
+  //   - `,` `"` `%` `\`. Exactly what scripts/git_branch.py strips from
+  //     TRAILINK_VERSION, and for the same stated reason: a value that lands in
+  //     a CSV column or a printf format string must not be able to break
+  //     either. This string shares that fate, so it shares the rule.
+  //
+  // '?' rather than a drop so a mangled string still shows its own length.
+  char clean[kClientVersionBytes];
+  const size_t copied = len < sizeof(clean) - 1 ? len : sizeof(clean) - 1;
+  for (size_t i = 0; i < copied; ++i) {
+    const char c = static_cast<char>(data[i]);
+    const bool printable = c >= 0x20 && c <= 0x7E;
+    const bool hostile = c == ',' || c == '"' || c == '%' || c == '\\';
+    clean[i] = (printable && !hostile) ? c : '?';
+  }
+  clean[copied] = '\0';
+
+  portENTER_CRITICAL(&g_mux);
+  std::memcpy(clientVersion_, clean, copied + 1);
+  portEXIT_CRITICAL(&g_mux);
+
+  // INF rather than DBG: this is the one line that says which app build a
+  // session ran against, and a release env logs nothing below INF.
+  LOG_INF("BLEPOS", "client: %s", clean);
+}
+
+bool BlePositionServer::clientVersion(char* out, size_t max) const {
+  if (!out || max == 0) return false;
+
+  portENTER_CRITICAL(&g_mux);
+  // Bounded by the destination, not by the source: a caller with a short
+  // buffer gets a truncated string rather than a smashed stack.
+  size_t i = 0;
+  while (i + 1 < max && clientVersion_[i] != '\0') {
+    out[i] = clientVersion_[i];
+    ++i;
+  }
+  out[i] = '\0';
+  // The answer is about the stored string, not about how much of it fitted.
+  // `i != 0` would read as "did not say" to a caller whose buffer is one byte
+  // long, with a version sitting right there.
+  const bool have = clientVersion_[0] != '\0';
+  portEXIT_CRITICAL(&g_mux);
+
+  return have;
 }
 
 bool BlePositionServer::sendCommandReply(const char* line) {
@@ -784,6 +1012,12 @@ void BlePositionServer::onCentralDisconnect() {
   // would go out on the next link, about a transfer that connection never made.
   pendingStatusHead_ = 0;
   pendingStatusTail_ = 0;
+  ++pendingStatusGen_;
+  // Same reasoning as the MTU above: the client's version belongs to the
+  // connection that stated it. The next phone may be a different build, or an
+  // older one that never writes it at all -- and a stale string there would be
+  // read as that phone's answer.
+  clientVersion_[0] = '\0';
   portEXIT_CRITICAL(&g_mux);
 
   if (hooks.onDisconnect) hooks.onDisconnect(hooks.ctx);
@@ -905,14 +1139,18 @@ void BlePositionServer::serviceConnParams(bool transferActive) {
 
   if (transferActive) {
     if (!connParamsTransferWasActive_) {
-      // Transfer begin: fast link, no latency, while it runs. Supervision
-      // timeout check: (1 + latency) * maxInterval * 2 = (1+0) * 30 ms * 2 =
-      // 60 ms, against a 20 s (2000 * 10 ms) timeout -- clears by over 300x.
+      // Transfer begin: fast link, no latency, while it runs. One interval, not a
+      // range: a range lets the central pick its slow end, and Android does --
+      // that is what made a "fast" request halve the throughput
+      // (kConnParamsFastMaxUnits, BlePositionServer.h). Supervision timeout
+      // check: (1 + latency) * interval * 2 = (1+0) * 15 ms * 2 = 30 ms, against
+      // a 20 s (2000 * 10 ms) timeout -- clears by over 600x.
       // See kConnParamsFastTimeoutUnits (BlePositionServer.h) for why 20 s,
       // not the 4 s T6.2 shipped with.
       g_server->updateConnParams(handle, kConnParamsFastMinUnits, kConnParamsFastMaxUnits, kConnParamsFastLatency,
                                  kConnParamsFastTimeoutUnits);
-      LOG_INF("BLEPOS", "conn params: requested fast set (12-24 units, latency 0) for a transfer in flight");
+      LOG_INF("BLEPOS", "conn params: requested fast set (%u units, latency %u) for a transfer in flight",
+              static_cast<unsigned>(kConnParamsFastMinUnits), static_cast<unsigned>(kConnParamsFastLatency));
       // The idle set will need to be asked for again once this transfer
       // ends -- clearing it here rather than waiting for the end transition
       // means a transfer that starts before the previous quiet window
@@ -949,8 +1187,9 @@ void BlePositionServer::serviceConnParams(bool transferActive) {
   // margin was never the problem -- a multi-second render/refresh stall was.
   g_server->updateConnParams(handle, kConnParamsIdleMinUnits, kConnParamsIdleMaxUnits, kConnParamsIdleLatency,
                              kConnParamsIdleTimeoutUnits);
-  LOG_INF("BLEPOS", "conn params: requested idle set (24-40 units, latency 4) after %lu ms quiet",
-          static_cast<unsigned long>(now - connParamsQuietSinceMs_));
+  LOG_INF("BLEPOS", "conn params: requested idle set (%u-%u units, latency %u) after %lu ms quiet",
+          static_cast<unsigned>(kConnParamsIdleMinUnits), static_cast<unsigned>(kConnParamsIdleMaxUnits),
+          static_cast<unsigned>(kConnParamsIdleLatency), static_cast<unsigned long>(now - connParamsQuietSinceMs_));
   connParamsIdleRequested_ = true;
 }
 
@@ -995,10 +1234,12 @@ void BlePositionServer::maybeEnterSlowAdvertising() {
 bool BlePositionServer::sendTransferStatus(const char* line) {
   if (!begun_ || g_transferStatusChar == nullptr || line == nullptr) return false;
 
-  // Status lines are short by design (a verdict and two numbers), so this
-  // buffer is generous. Same newline as the command channel so a receiver
-  // that concatenates indications reads a normal line stream.
-  char buf[64];
+  // A plain status line is short (a verdict and two numbers); a sealed one
+  // from the sync channel is up to 112 characters (kPendingStatusBytes). One
+  // size for both, so a line that fits here also fits the parking slot. Same
+  // newline as the command channel so a receiver that concatenates
+  // indications reads a normal line stream.
+  char buf[kPendingStatusBytes];
   const int written = snprintf(buf, sizeof(buf), "%s\n", line);
   if (written <= 0) return false;
   const size_t length = static_cast<size_t>(written) < sizeof(buf) ? static_cast<size_t>(written) : sizeof(buf) - 1;
@@ -1009,10 +1250,18 @@ bool BlePositionServer::sendTransferStatus(const char* line) {
   // spent waiting here is a millisecond the thing being waited for cannot
   // happen. The old 8x25 ms loop was both too short to outlast a 3000 ms
   // command-channel confirm and 200 ms of host task held for nothing.
-  if (g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
+  //
+  // Never ahead of a parked line, though: a sealed line carries the next Noise
+  // nonce, and one indicated before an older parked one reaches the phone out
+  // of order and fails to open there (review, 2026-11-29). So with anything
+  // parked, this line parks too and flushTransferStatus() sends them in order.
+  portENTER_CRITICAL(&g_mux);
+  const bool queued = pendingStatusHead_ != pendingStatusTail_;
+  portEXIT_CRITICAL(&g_mux);
+  if (!queued && g_transferStatusChar->indicate(reinterpret_cast<const uint8_t*>(buf), length)) return true;
 
-  // Busy: the command channel is holding the connection's one indication slot.
-  // Park the line for flushTransferStatus() on the activity task.
+  // Busy, or behind a parked line: park it for flushTransferStatus() on the
+  // activity task.
   portENTER_CRITICAL(&g_mux);
   bool dropped = false;
   if (pendingStatusHead_ - pendingStatusTail_ >= kPendingStatusSlots) {
@@ -1048,9 +1297,11 @@ void BlePositionServer::flushTransferStatus() {
   char buf[kPendingStatusBytes];
   size_t length = 0;
   uint32_t slot = 0;
+  uint32_t gen = 0;
   portENTER_CRITICAL(&g_mux);
   if (pendingStatusHead_ != pendingStatusTail_) {
     slot = pendingStatusTail_;
+    gen = pendingStatusGen_;
     length = pendingStatusLen_[slot % kPendingStatusSlots];
     memcpy(buf, pendingStatus_[slot % kPendingStatusSlots], length);
   }
@@ -1066,7 +1317,11 @@ void BlePositionServer::flushTransferStatus() {
   portENTER_CRITICAL(&g_mux);
   // Only if it is still the line that was sent -- an overflow drop on the host
   // task moves the tail while the indicate above is in flight (see the header).
-  if (pendingStatusTail_ == slot) ++pendingStatusTail_;
+  // And only in the same generation: a disconnect on the host task can zero
+  // the ring in that window, and with slot 0 the tail check alone would pass
+  // and leave tail ahead of head -- every later line then reads "full" and the
+  // flush sends stale slots for the rest of the screen (review, 2026-11-29).
+  if (pendingStatusGen_ == gen && pendingStatusTail_ == slot) ++pendingStatusTail_;
   portEXIT_CRITICAL(&g_mux);
   LOG_DBG("BLEPOS", "parked transfer status sent: %.*s", static_cast<int>(length), buf);
 }
@@ -1084,6 +1339,13 @@ void BlePositionServer::onWriteIngest(const uint8_t*, size_t) {}
 bool BlePositionServer::localTimeNow(uint32_t&) const { return false; }
 bool BlePositionServer::utcNow(uint32_t&) const { return false; }
 void BlePositionServer::onCommandIngest(const uint8_t*, size_t) {}
+void BlePositionServer::onClientInfoIngest(const uint8_t*, size_t) {}
+bool BlePositionServer::clientVersion(char* out, size_t max) const {
+  // Still null-terminates: a caller that ignores the false and prints the
+  // buffer anyway gets an empty string, not whatever was on its stack.
+  if (out && max > 0) out[0] = '\0';
+  return false;
+}
 size_t BlePositionServer::readCommandBytes(char*, size_t) { return 0; }
 bool BlePositionServer::sendCommandReply(const char*) { return false; }
 bool BlePositionServer::sendCommandBlock(const char*, size_t) { return false; }

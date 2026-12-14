@@ -136,6 +136,47 @@ build carries no `BUTTON_OK` or `BUTTON_ERR` string and no `DebugInput` symbol,
 while the archived devel build carries one and three. So the check could have
 failed.
 
+**That is true of the ENV and false of what we actually ship.** Two boards,
+each running an image confirmed byte-identical to its published asset by
+`esp_app_desc` before the test, answered a press:
+
+| published image | board | reply |
+|---|---|---|
+| `explorink-t5s3pro-v0.2.2` | T5 S3 Pro, 2026-11-03 | `BUTTON_OK:back:0` |
+| `explorink-v0.2.2` (C3, X4 and X3) | X3, 2026-11-04 | `BUTTON_OK:down:0` |
+
+The X4 Pro image is untested -- the board was unplugged before it could be
+checked.
+
+**And the string counts above do not prove it; only the replies do.** All
+three published assets carry one `BUTTON_OK:` and three `BUTTON_ERR:`, which
+*looks* like the devel signature, but the 2026-09-08 `gh_release` measurement
+has not been re-run against a current build, so the zeros it recorded cannot
+be relied on as the contrast. Treat `strings` as unable to answer this and ask
+a board.
+
+So the published images are built from devel envs -- and
+`docs/public-release.md` says so plainly, in the 0.2.2 env table: `default`
+for the C3, `x4pro`, `t5s3pro`. Nobody had connected that table to this
+section. (An earlier version of this paragraph claimed the recipe did not
+record the env. It does.)
+
+**It is a tradeoff, not an oversight.** That release's rule is "the published
+image is the flashed image" -- flash a board, verify on the panel, publish
+those exact bytes. Verification runs on `CMD:BUTTON` and `CMD:SCREENSHOT`, so
+the env that can be verified is the env that carries them. Publishing a
+`gh_release` build instead would ship bytes nobody tested. Pick one; there is
+no option that is both today. And there is no `gh_release_t5s3pro` env at all,
+so for that board the hardened image cannot currently be built.
+
+Parent repo, T-2063; the maintainer's call 2026-11-03 was that it does not
+block a release and belongs in a security pass.
+
+**Do not re-derive this from `strings` alone.** `BUTTON_OK:` appears in all
+three images, so a presence check cannot tell a devel build from a release
+one -- it is the **count** against the 2026-09-08 baseline that discriminates,
+and only a device answers the question outright.
+
 The reason is the standing one: the device gets lost or stolen, and the person
 holding it can plug in USB. A press injector is a thumb for that person -- walk
 the menus, open the rider's books, read their pins, all without touching the

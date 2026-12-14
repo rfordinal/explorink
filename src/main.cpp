@@ -1,4 +1,7 @@
 #include <Arduino.h>
+#ifndef SIMULATOR
+#include <BatteryMonitor.h>  // the simulator's shim has no loadDesignCapacity()
+#endif
 #include <BoardConfig.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
@@ -20,6 +23,7 @@
 #include <WiFi.h>
 #include <builtinFonts/all.h>
 
+#include <algorithm>
 #if FREEINK_DEVICE_LILYGO
 // The board's own support code: the PCA9535 expander behind the user button and
 // the GNSS/LoRa power rail both live here.
@@ -28,8 +32,13 @@
 #include <Wire.h>
 #endif
 
+// Unconditional: deviceWallClockUtc() asks it for the time on every board, not
+// only on one that builds the GNSS console. Gating this is what made the
+// "device-wide" clock fail to compile on env:default the moment it actually
+// moved out of the GNSS region.
+#include <BlePositionServer.h>
+
 #ifdef ENABLE_GNSS_CMD
-#include <BlePositionServer.h>  // gnssStart() asks it for a clock to seed with
 #include <Gnss.h>
 #include <Wire.h>
 #include <esp_system.h>
@@ -38,26 +47,37 @@
 #ifdef ENABLE_LORA_CMD
 #include <LoraRadio.h>
 #endif
+
+// relPathIsSafe: one rule for every host-supplied card path, shared with
+// CMD:WALLETBENCH. Unconditional -- the wallet bench is not a LoRa build.
+#include "activities/map/MapTransferReceiver.h"
 #ifdef ENABLE_LORA_MESH
 #include "activities/map/PinGeo.h"
 #include "lora/BeaconPolicy.h"
 #include "lora/LoraEventLine.h"
 #include "lora/LoraEventLog.h"
+#include "lora/LoraGroupId.h"
 #include "lora/LoraPresence.h"
-#include "lora/LoraTeamId.h"
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-#include "activities/map/MapTeam.h"
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+#include "activities/map/MapGroup.h"
 #endif
 #include "lora/PresenceMesh.h"
 #endif
 
-#if defined(ENABLE_BATT_CMD) || defined(ENABLE_CHARGE_CMD)
-#include <Wire.h>  // the charger and the gauge sit on the same I2C bus
-#endif
+// The charger and the gauge sit on the same I2C bus. Reached at boot since
+// 2026-11-26 (gaugeload below) and not only by a bring-up command, so this is
+// no longer behind the command flags -- but it still cannot be unconditional.
+// **env:simulator is a native build with no Wire.h and no BoardConfig**
+// (platformio.ini, "the simulator ships its own reduced BoardConfig.h ... so
+// the native build never pulls in ESP32 GPIO or Wire headers"), and making
+// this include unconditional broke that environment on develop for an hour.
+// Three environments built clean and nine exist.
+#ifndef SIMULATOR
+#include <Wire.h>
 
-#ifdef ENABLE_BLE_CMD
-#include <BlePositionServer.h>
+#include "PowerBus.h"
 #endif
+#include "TempReading.h"
 
 #ifdef ENABLE_SDBUS_CMD
 #include <esp_rom_crc.h>
@@ -93,10 +113,12 @@ static inline void sampleInput() {
 #endif
   gpio.update();
 }
+#include "CardRootMigration.h"
 #include "GnssAccess.h"
 #include "GnssFakeSky.h"
 #include "GnssLog.h"
 #include "KOReaderCredentialStore.h"
+#include "LowVoltageLadder.h"
 #include "MappedInputManager.h"
 #include "MissingTilesStore.h"
 #include "OpdsServerStore.h"
@@ -107,6 +129,23 @@ static inline void sampleInput() {
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#ifdef ENABLE_PATTERNLOCK_CMD
+#include "activities/lock/PatternLockActivity.h"
+#endif
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+// CMD:WALLETPROVISION refuses a pattern the gate could not walk, so it needs the
+// grid's own well-formedness check -- the gate ACTIVITY is a separate include
+// above and is gated on a different flag.
+#include "activities/wallet/WalletAsset.h"
+#include "activities/wallet/WalletCryptoDevice.h"
+#include "activities/wallet/WalletGreyPage.h"
+#include "activities/wallet/WalletKeyStore.h"
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+#include "activities/wallet/SyncCryptoDevice.h"
+#endif
+#include "activities/wallet/WalletStore.h"
+#include "components/lock/PatternLock.h"
+#endif
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/LoadingIcon.h"
@@ -467,11 +506,42 @@ void t5s3DeselectLoraRadio() {
 // The users are a bitmask rather than a counter on purpose -- a counter gets
 // out of step the first time a caller asks twice, and Gnss::begin() treats a
 // second call as a no-op by design, so double calls are normal here.
+//
+// **The third user is a timer, not a subsystem.** Cutting this rail restarts
+// the receiver from nothing: measured 2026-12-04 on board B, a 400 s drop took
+// `NAV-STATUS` from 12 ephemerides, a complete almanac and valid UTC to all
+// zeroes with the module's own run timer back at 15 s, while a 360 s stop with
+// the rail *held* left it running and still collecting
+// (`docs/gnss.md`, "The module holds no almanac and no ephemeris"). Rebuilding
+// that cost 61 minutes behind a window the same evening. So a map exit that
+// lasts a minute must not pay for a rebuild, and `kRailUserGnssLinger` is what
+// holds the rail open across one.
 enum RailUser : uint8_t {
   kRailUserGnss = 1 << 0,
   kRailUserLora = 1 << 1,
+  kRailUserGnssLinger = 1 << 2,
 };
 static uint8_t t5s3RailUsers = 0;
+
+// How long the rail stays up after the receiver stops. Default 300 s: the
+// module's own retention across a dead rail is 180 s and gone by 300
+// (`docs/gnss.md`, "Ephemeris survives a rail drop of 180 s and not 300 s"),
+// so this covers the exits that retention does not, and the two together cover
+// about eight minutes of being away from the map.
+//
+// **It is a knob because the counter-argument is current and nobody has
+// measured it on this board.** A tracking L76K is 29 mA by datasheet against
+// 20 uA in standby, and five minutes of that after every map exit is a real
+// number a rider pays. `CMD:GNSS LINGER <seconds>` changes it without a
+// reflash so the cost can be measured, 0 restores the old behaviour.
+//
+// **The window ends at deep sleep, not after it.** The timer runs in the main
+// loop, which sleep stops, while the expander holds the rail -- so until
+// 2026-12-10 a sleep from the map kept the receiver powered all night
+// (t5s3RailCutForSleep(), which enterDeepSleep() now calls).
+static constexpr uint32_t kGnssRailLingerDefaultMs = 300000;
+static uint32_t gGnssRailLingerMs = kGnssRailLingerDefaultMs;
+static uint32_t gGnssRailLingerSinceMs = 0;
 
 static bool t5s3RailHold(uint8_t user, bool on) {
   if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) return false;
@@ -521,7 +591,37 @@ Gnss gnss;
 
 // The shape Gnss wants for its power hook: one bool, no idea who else is on the
 // rail. Everything that knows about sharing stays above this line.
-static bool gnssPowerEnable(bool on) { return t5s3RailHold(kRailUserGnss, on); }
+// Gnss::begin()/end() call this. On the way down it hands the rail to the
+// linger timer instead of releasing it, so the mask does not cross zero and
+// t5s3RailHold() leaves the expander pin alone -- which is the whole mechanism,
+// and the reason this needs no new power code.
+static bool gnssPowerEnable(bool on) {
+  if (on) {
+    // Coming back inside the window: the timer's claim is over, the receiver
+    // owns the rail again.
+    t5s3RailHold(kRailUserGnssLinger, false);
+    return t5s3RailHold(kRailUserGnss, on);
+  }
+  if (gGnssRailLingerMs != 0) {
+    gGnssRailLingerSinceMs = millis();
+    t5s3RailHold(kRailUserGnssLinger, true);
+  }
+  return t5s3RailHold(kRailUserGnss, false);
+}
+
+// Called once per main loop. Releases the rail when the window has passed.
+static void gnssRailLingerTick() {
+  if ((t5s3RailUsers & kRailUserGnssLinger) == 0) return;
+  if (millis() - gGnssRailLingerSinceMs < gGnssRailLingerMs) return;
+  t5s3RailHold(kRailUserGnssLinger, false);
+  LOG_INF("GNSS", "rail linger expired after %lu ms, receiver powered down",
+          static_cast<unsigned long>(gGnssRailLingerMs));
+}
+
+// The device's wall clock. Defined just past the GNSS region, because its
+// GNSS branch needs `gnss` and that instance lives inside it; declared here
+// so gnssStart() below can seed aiding with it.
+static uint32_t deviceWallClockUtc();
 
 // Opens the receiver: rail up, UART up, with this board's pins and ring size.
 // Declared in GnssAccess.h so the map can call it too -- CMD:GNSS ON was the
@@ -586,13 +686,23 @@ bool gnssStart() {
   // the device was in Barcelona. A seed that lies about its accuracy is worse
   // than a wide one, because the receiver trusts it.
   //
-  // Time only when something has it. A GNSS map session runs no BLE
-  // (MapActivity's bleInUse_), and this board has no RTC ("RTC not found" at
-  // boot), so utcNow() answers only when a phone set the clock earlier in this
-  // same boot. Position-only aiding is still most of the win.
+  // **Time whenever the device has ever had one this boot**, not only while a
+  // phone is connected. A GNSS map session runs no BLE (MapActivity's
+  // bleInUse_) and this board has no RTC, so asking the phone directly was
+  // asking the one source that is guaranteed absent here -- and the aiding
+  // went out position-only every single time.
+  //
+  // Measured 2026-10-30, board B on a walk: eleven minutes outdoors,
+  // seventeen satellites in view, fifteen tracked, best C/N0 34 dB, and
+  // `q` never left 0. Good sky and no fix is what an unaided-in-time cold
+  // start looks like (docs/gnss.md, "no fix in 25 minutes").
+  //
+  // deviceWallClockUtc() answers from the latch when neither live source
+  // does, so a second map session in the same boot -- or any session after a
+  // phone has been seen once -- is now time-aided.
   if (SETTINGS.mapHasLastFix) {
-    uint32_t utc = 0;
-    const bool haveTime = freeink::BlePositionServer::getInstance().utcNow(utc);
+    const uint32_t utc = deviceWallClockUtc();
+    const bool haveTime = utc != 0;
     const double lat = static_cast<double>(SETTINGS.mapLastLatE7) / 1e7;
     const double lon = static_cast<double>(SETTINGS.mapLastLonE7) / 1e7;
     if (gnss.injectAidIni(lat, lon, haveTime, utc)) {
@@ -710,6 +820,104 @@ static void gnssRawByteSink(uint8_t b) {
   }
 }
 #endif
+
+// ===========================================================================
+// THE DEVICE'S WALL CLOCK
+// ===========================================================================
+//
+// One place that answers "what time is it", so the LoRa advert stamp and the
+// GNSS aiding seed cannot disagree.
+//
+// **It is a smaller change than its first commit message claimed, and that
+// claim is corrected here rather than quietly dropped.** That message said
+// GNSS aiding "went out position-only every single time" because it asked the
+// phone while the map runs no BLE. False: `BlePositionServer::utcNow()` is
+// itself a boot-long latch -- it anchors on any position packet carrying a
+// time and nothing ever clears it, not disconnect and not `end()`
+// (BlePositionServer.cpp). So aiding already had time on any boot where a
+// phone had ever been seen. What this adds is the other direction: a time
+// GNSS itself produced, surviving into a later session in the same boot.
+//
+// Still volatile, and that is the real gap. After a power-off the device
+// knows nothing, which is exactly the case that walked for eleven minutes
+// without a fix on 2026-10-30.
+//
+// **The board does have an RTC.** A battery-backed PCF8563 at 0x51, in the
+// SDK's board profile and confirmed by LilyGo by mail on 2026-08-26
+// (parent docs/devices/lilygo-t5-s3-pro.md). `"RTC not found"` at boot is a
+// failing I2C probe on a part that is fitted, not a missing part. Earlier
+// comments here and in docs/gnss.md said this board has none; getting that
+// probe working would end the cold-boot problem outright, which is why
+// T-2050 now names it first.
+//
+// A critical section rather than a mutex: the latch is three words, it is
+// reached from the Arduino loop task and from the render task (through
+// `loraPresenceStatus()`), and it must stay cheap. An earlier comment also
+// claimed the LoRa service task reaches it -- it does not; that task only
+// runs `gMesh.loop()`.
+static portMUX_TYPE gClockMux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t gClockBaseUtc = 0;
+static uint32_t gClockBaseMs = 0;
+static bool gClockKnown = false;
+
+static void deviceClockLatch(const uint32_t utc) {
+  // Stamped before the critical section, not inside it: BlePositionServer
+  // takes its own anchor the same way and says why -- millis() has no
+  // business inside one.
+  const uint32_t nowMs = millis();
+  portENTER_CRITICAL(&gClockMux);
+  gClockBaseUtc = utc;
+  gClockBaseMs = nowMs;
+  gClockKnown = true;
+  portEXIT_CRITICAL(&gClockMux);
+}
+
+// The best time this device has, or 0 if it has never had one this boot.
+// A live source always wins and re-latches; the latch answers when none does.
+static uint32_t deviceWallClockUtc() {
+  // **GNSS first, phone second.** The phone's clock is whatever its OS
+  // believes; the receiver's comes off the navigation message. Asking the
+  // phone first meant a handset running minutes fast anchored the latch and
+  // nothing could correct it for the rest of the boot -- while aiding went on
+  // declaring that time accurate to 30 s, which Gnss.h warns makes the
+  // receiver reject measurements that would have helped.
+#ifdef ENABLE_GNSS_CMD
+  if (gnss.running()) {
+    const uint32_t gnssUtc = gnss.fix().utc;
+    if (gnssUtc != 0) {
+      deviceClockLatch(gnssUtc);
+      return gnssUtc;
+    }
+  }
+#endif
+  uint32_t utc = 0;
+  if (freeink::BlePositionServer::getInstance().utcNow(utc)) {
+    deviceClockLatch(utc);
+    return utc;
+  }
+  portENTER_CRITICAL(&gClockMux);
+  const bool known = gClockKnown;
+  const uint32_t base = gClockBaseUtc;
+  const uint32_t baseMs = gClockBaseMs;
+  portEXIT_CRITICAL(&gClockMux);
+  if (!known) return 0;
+  // Drifts like any millis clock. An advert timestamp and a GNSS time seed
+  // both tolerate that; neither tolerates no time at all.
+  return base + (millis() - baseMs) / 1000;
+}
+
+// Set by the low-voltage ladder's Shed rung (T-2142, lowVoltTick() below) and
+// cleared only by external power. Declared up here because loraStart() reads it:
+// loraStart() is the one door every LoRa user comes through -- the console, the
+// mesh, the group screen -- so gating it there means nothing can bring the radio
+// back up behind the shed.
+static bool gLowVoltShed = false;
+// Set by lowVoltBootGuard() just before it sleeps. enterDeepSleep() reads it to
+// leave the resume state alone (a refused boot has no activity worth recording,
+// and overwriting the last one would send the rider Home instead of back to
+// their book once charged), and the power log reads it as rung 3.
+static bool gLowVoltBootRefused = false;
+
 #ifdef ENABLE_LORA_CMD
 // Bring-up instrument for the SX1262 on the T5 S3 Pro, and the only thing that
 // drives it. There is no UI, no mesh and no protocol yet: this exists to answer
@@ -1020,6 +1228,10 @@ static void meshStop();
 static bool loraStart() {
   LoraLock lock;
   if (lora.ready()) return true;
+  if (gLowVoltShed) {
+    LOG_INF("LORA", "not starting: shed by the low-voltage ladder until external power");
+    return false;
+  }
   if (!t5s3RailHold(kRailUserLora, true)) return false;
 
   // The datasheet's power-on timing is tens of microseconds, but the rail here
@@ -1212,11 +1424,11 @@ static int32_t gMeshSettleLonE7 = 0;
 static bool gMeshDeclineLogged = false;
 static unsigned long gMeshLastDeclineLogMs = 0;
 
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
 // One heard position on its way to the group layer.
 //
 // **It goes through a queue because of which task is which.** onAdvertRecv()
-// runs on the radio task, and MapTeam::teamPosition() writes a black box row
+// runs on the radio task, and MapGroup::groupPosition() writes a black box row
 // to the SD card and reads a roster the UI task edits. A card write inside the
 // radio service loop costs packets -- an SX126x holds exactly one -- and
 // touching the roster from two tasks is a race. So the radio task copies four
@@ -1243,7 +1455,7 @@ static void meshPositionHook(const uint8_t pubKey[32], int32_t latE6, int32_t lo
   // here would cost packets, which is the thing the queue exists to avoid.
   if (xQueueSend(gMeshPosQueue, &ev, 0) != pdTRUE) ++gMeshPosDrops;
 }
-#endif  // ENABLE_TEAM_MARKERS
+#endif  // ENABLE_GROUP_MARKERS
 
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
 // The radio's own file log. Same split as the position queue above and for a
@@ -1272,52 +1484,31 @@ static void loraLogSimple(LoraLogKind kind, uint32_t cadenceSec = 0, LoraTxDecli
   loraLogPost(ev);
 }
 
-// The device's wall clock, and **the only thing that makes meshing mean
-// anything.**
-//
-// Maintainer's rule, 2026-10-23: a real time arrives from BLE or from GNSS and
-// from nowhere else, and from that moment the device counts on. Without one we
-// are in a black hole -- and a node in a black hole must not transmit, because
-// MeshCore stamps every advert with `_rtc->getCurrentTime()` and an unset RTC
-// counts from its own arbitrary epoch. That is not a cosmetic flaw: the
-// receiver dates the marker by that stamp, so an advert sent without a clock
-// arrives as a position two and a half years old and is hidden on arrival.
-// Measured exactly that way on 2026-10-23 -- board B's advert reached A with
-// `utc=1715770612` (May 2024) and A drew nothing, while every serial command
-// reported success.
-//
-// The alternatives were all worse, and that is the point of the rule rather
-// than an aside: dating a marker by our own receive time makes it look fresher
-// than it is, and dropping the sender's timestamp throws away the one thing
-// the black box is read by. Not transmitting is the only answer that lies
-// about nothing.
-//
-// Same two sources in the same order as MapTeam::utcNowOrZero(), spelled again
-// because this has to work on a build with the team layer compiled out.
 static uint32_t meshWallClockUtc() {
-  uint32_t utc = 0;
-  if (freeink::BlePositionServer::getInstance().utcNow(utc)) return utc;
-#ifdef ENABLE_GNSS_CMD
-  if (gnss.running()) {
-    const uint32_t gnssUtc = gnss.fix().utc;
-    if (gnssUtc != 0) return gnssUtc;
-  }
-#endif
-  return 0;
+  // **Read-only now.** It used to set gMeshRtc on every call, which zeroed
+  // that clock's accumulator every loop iteration and left gMeshRtc.tick()
+  // doing nothing -- the dedup hazard the tick exists for then rested
+  // entirely on this function being called often enough.
+  //
+  // Nothing needs gMeshRtc to be current except createAdvert(), and
+  // meshSendAdvert() stamps it immediately before every send through
+  // meshNextAdvertStamp(). So the one place that needs it sets it, and the
+  // tick keeps counting in between.
+  return deviceWallClockUtc();
 }
 
 // This run's identity, so a row can be told from one written before the last
 // reboot.
 //
-// **The team layer's id when it exists, and that is the point**: the black box
+// **The group layer's id when it exists, and that is the point**: the black box
 // stamps the same number, so a row in one file joins a row in the other by
 // eye. Without that layer the radio still needs an id, and the fallback is the
-// same recipe for the same reason (MapTeam::bootId() has it in full): never
+// same recipe for the same reason (MapGroup::bootId() has it in full): never
 // zero, and the low bits of micros() mixed upward so two boots a millisecond
 // apart cannot collide.
 static uint32_t loraLogBootId() {
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-  return MapTeam::bootId();
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  return MapGroup::bootId();
 #else
   static uint32_t id = 0;
   if (id == 0) {
@@ -1365,7 +1556,7 @@ static constexpr uint32_t kMeshBeaconMinSec = 70;
 //
 // **No fix means no coordinate, never a zero.** 0,0 is a place in the Atlantic,
 // and the difference between "has not told us" and "is at 0,0" is one this
-// whole layer keeps (docs/team-markers.md). Takes the chip mutex because it
+// whole layer keeps (docs/group-markers.md). Takes the chip mutex because it
 // touches Dispatcher state the service task also walks; it starts no transmit
 // itself -- the packet is queued and the service task puts it on the air.
 // Where this device thinks it is, from whichever radio is supplying it.
@@ -1418,13 +1609,13 @@ static bool meshSelfPosition(int32_t& latE7, int32_t& lonE7, uint16_t* accuracyM
   // current one.** A phone that walked out of range leaves its last position
   // sitting there for the rest of the boot, and broadcasting that as our own
   // would be the device claiming a position fresher than it is -- the one
-  // thing the group layer promises never to do (`team-markers.md`). There is
+  // thing the group layer promises never to do (`group-markers.md`). There is
   // no receive timestamp in the packet, and the connection flag cannot stand
   // in for one: `connIntervalMs()` is cleared only by NimBLE's disconnect
   // callback, and a link that died without it read as connected for hours
   // (firmware CLAUDE.md, "Before acting on a telemetry counter"). So this
   // stamps its own clock the first time it sees a packet it has not seen
-  // before, exactly like MapTeam stamps `recvUtc`.
+  // before, exactly like MapGroup stamps `recvUtc`.
   static uint8_t lastSeq = 0;
   static uint32_t lastUtc = 0;
   static uint32_t lastChangeMs = 0;
@@ -1449,9 +1640,57 @@ static bool meshSelfPosition(int32_t& latE7, int32_t& lonE7, uint16_t* accuracyM
 // two callers that are not the beacon -- the screen's button and the console
 // -- are exactly the ones that have no rule behind them, so the default is
 // the truth rather than a placeholder.
-static bool meshSendAdvert(LoraTxReason why = LoraTxReason::Manual) {
+// The timestamp the next advert will carry: `want`, or one second past the
+// last one we sent if `want` is not strictly greater.
+//
+// Two bugs share this fix. A repeated payload is dropped by every receiver
+// that still remembers its hash, and a stamp that moves backwards makes this
+// node's newest advert look older than one a peer already holds. Both are
+// reachable: without a clock the stamp is derived from uptime, and with one it
+// comes from whichever source answered last, which can disagree.
+//
+// Caller must hold LoraLock -- the only caller is meshSendAdvert(), which does.
+static uint32_t meshNextAdvertStamp(uint32_t want) {
+  static uint32_t lastStamp = 0;
+  if (want <= lastStamp) want = lastStamp + 1;
+  lastStamp = want;
+  return want;
+}
+
+const char* loraAdvertResultText(const LoraAdvertResult result) {
+  switch (result) {
+    case LoraAdvertResult::Sent:
+      return "sent";
+    case LoraAdvertResult::MeshOff:
+      return "mesh off -- no screen is holding the radio up";
+    case LoraAdvertResult::NoClock:
+      return "no wall clock -- the device has had no time from GNSS or the phone";
+    case LoraAdvertResult::PoolEmpty:
+      return "packet pool empty";
+    case LoraAdvertResult::TooLong:
+      return "encoded advert is over the size limit";
+  }
+  return "unknown";
+}
+
+// `allowNoClock` is the pairing escape hatch, and it is **only ever true for a
+// deliberate press**: the screen's "Announce me now" and the console's ADVERT.
+//
+// The clock guard exists because a bogus timestamp made a receiver hide the
+// sender's marker (2026-10-23, docs/lora-mesh.md). That harm needs a position:
+// PresenceMesh::onAdvertRecv() only reaches the position layer when the advert
+// carries lat/lon, and the heard-node table ages rows from the local millis()
+// that stamped them. So an advert with **no position** cannot be mis-dated,
+// and it is exactly what pairing needs -- a key and a name.
+//
+// The beacon never gets this. Without a clock our timestamp is seconds since
+// boot, and a device that reboots then appears to jump backwards to a receiver
+// that remembers it. One such frame when a rider asks for it is a fair price
+// for being able to pair indoors; a stream of them on a shared public channel
+// is not.
+static LoraAdvertResult meshSendAdvert(LoraTxReason why = LoraTxReason::Manual, bool allowNoClock = false) {
   LoraLock lock;
-  if (!gMeshRunning) return false;
+  if (!gMeshRunning) return LoraAdvertResult::MeshOff;
 
   // **No wall clock, no transmit.** Checked here rather than only at the
   // beacon because there are three callers -- the console, the screen's
@@ -1459,13 +1698,50 @@ static bool meshSendAdvert(LoraTxReason why = LoraTxReason::Manual) {
   // timestamp poisons a real receiver exactly as thoroughly as an automatic
   // one. See meshWallClockUtc().
   const uint32_t wallUtc = meshWallClockUtc();
+  if (wallUtc == 0 && allowNoClock) {
+    // **Force the stamp to move.** MeshCore hashes the whole advert payload
+    // and a receiver silently drops a hash it has seen
+    // (meshcore SimpleMeshTables::wasSeen). Without a clock the stamp is a
+    // deterministic function of uptime and the Ed25519 signature is
+    // deterministic too, so two presses in one second -- or a reboot and a
+    // press at the same uptime -- build a byte-identical frame that the peer
+    // we are trying to pair with throws away. Same reason MeshCore itself
+    // carries getCurrentTimeUnique(), which createAdvert() does not call.
+    gMeshRtc.setCurrentTime(meshNextAdvertStamp(gMeshRtc.getCurrentTime()));
+    // Identity only. hasLoc is forced false below, so nothing in this frame
+    // can be placed on anybody's map, which is what makes an unknown
+    // timestamp harmless here.
+    const PresenceMesh::AdvertResult pairResult = gMesh.sendSelfAdvert(gMeshNodeName, false, 0, 0);
+    LoraLogEvent pairEv{};
+    const bool pairSent = pairResult == PresenceMesh::AdvertResult::Sent;
+    pairEv.kind = pairSent ? LoraLogKind::AdvertTx : LoraLogKind::TxDeclined;
+    pairEv.decline = pairSent ? LoraTxDecline::None : LoraTxDecline::PoolEmpty;
+    pairEv.txReason = pairSent ? why : LoraTxReason::None;
+    snprintf(pairEv.name, sizeof(pairEv.name), "%s", gMeshNodeName);
+    pairEv.hasLoc = false;
+    pairEv.uptimeMs = millis();
+    loraLogPost(pairEv);
+    if (pairSent) {
+      gMeshLastTxReason = why;
+      gMeshLastSentMs = millis();
+      gMeshLastSentHadFix = false;
+      // **gMeshBeaconEverSent stays untouched.** It is the beacon's own
+      // "have I ever introduced myself properly" flag, and BeaconPolicy only
+      // ever sends Reason::First while it is false. Setting it from a
+      // clockless pairing frame -- which carries no position and no real time
+      // -- made a device that then received a clock skip its first real
+      // advert and fall through to the one-hour keepalive.
+      return LoraAdvertResult::Sent;
+    }
+    return pairResult == PresenceMesh::AdvertResult::TooLong ? LoraAdvertResult::TooLong : LoraAdvertResult::PoolEmpty;
+  }
   if (wallUtc == 0) {
     LoraLogEvent noclock{};
     noclock.kind = LoraLogKind::TxDeclined;
     noclock.decline = LoraTxDecline::NoClock;
     noclock.uptimeMs = millis();
     loraLogPost(noclock);
-    return false;
+    return LoraAdvertResult::NoClock;
   }
   // Re-stamped on every send rather than seeded once at meshStart(). The
   // clock can arrive long after the radio did -- a phone connects, or the
@@ -1473,7 +1749,11 @@ static bool meshSendAdvert(LoraTxReason why = LoraTxReason::Manual) {
   // on from whatever it was last told. Setting it from the true clock here
   // costs nothing and is always right, including across the moment it first
   // appears.
-  gMeshRtc.setCurrentTime(wallUtc);
+  // Monotonic for the same reason the clockless path above is: a receiver
+  // drops a repeated payload hash, and a stamp that goes backwards -- a phone
+  // handing over a time behind the latched clock, say -- makes this node's
+  // adverts look older than ones the peer already holds.
+  gMeshRtc.setCurrentTime(meshNextAdvertStamp(wallUtc));
 
   int32_t latE7 = 0;
   int32_t lonE7 = 0;
@@ -1483,7 +1763,8 @@ static bool meshSendAdvert(LoraTxReason why = LoraTxReason::Manual) {
   // comparing two different roundings of one position.
   const int32_t latE6 = latE7 / 10;
   const int32_t lonE6 = lonE7 / 10;
-  const bool sent = gMesh.sendSelfAdvert(gMeshNodeName, hasLoc, latE6, lonE6);
+  const PresenceMesh::AdvertResult meshResult = gMesh.sendSelfAdvert(gMeshNodeName, hasLoc, latE6, lonE6);
+  const bool sent = meshResult == PresenceMesh::AdvertResult::Sent;
 
   // Logged here rather than at the callers, because there are three of them --
   // the console, the screen's "announce me now" and the beacon -- and a
@@ -1493,6 +1774,9 @@ static bool meshSendAdvert(LoraTxReason why = LoraTxReason::Manual) {
   // common as "did I hear anybody".
   LoraLogEvent ev{};
   ev.kind = sent ? LoraLogKind::AdvertTx : LoraLogKind::TxDeclined;
+  // PoolEmpty for both refusals the mesh can give: the log's vocabulary is a
+  // file format and gains a value in its own pass, not in this one. The
+  // console and the screen carry the exact cause today.
   ev.decline = sent ? LoraTxDecline::None : LoraTxDecline::PoolEmpty;
   ev.txReason = sent ? why : LoraTxReason::None;
   snprintf(ev.name, sizeof(ev.name), "%s", gMeshNodeName);
@@ -1519,7 +1803,15 @@ static bool meshSendAdvert(LoraTxReason why = LoraTxReason::Manual) {
     gMeshBeaconEverSent = true;
   }
 
-  return sent;
+  switch (meshResult) {
+    case PresenceMesh::AdvertResult::Sent:
+      return LoraAdvertResult::Sent;
+    case PresenceMesh::AdvertResult::TooLong:
+      return LoraAdvertResult::TooLong;
+    case PresenceMesh::AdvertResult::PoolEmpty:
+      break;
+  }
+  return LoraAdvertResult::PoolEmpty;
 }
 
 // Brings the node up: radio first, then identity, then the Dispatcher.
@@ -1579,7 +1871,7 @@ static bool meshStart(bool& persisted) {
   // packet -- this one only makes the node's first moments dateable.
   if (const uint32_t wallUtc = meshWallClockUtc(); wallUtc != 0) gMeshRtc.setCurrentTime(wallUtc);
 
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
   if (gMeshPosQueue == nullptr) gMeshPosQueue = xQueueCreate(8, sizeof(MeshPositionEvent));
   gMesh.setPositionHook(gMeshPosQueue != nullptr ? &meshPositionHook : nullptr);
 #endif
@@ -1615,7 +1907,18 @@ LoraPresenceStatus loraPresenceStatus() {
   LoraLock lock;
   LoraPresenceStatus out{};
   out.meshRunning = gMeshRunning;
-  out.beaconSec = gMeshBeaconSec;
+  // **The live cadence while the radio runs, the stored one while it does
+  // not.** gMeshBeaconSec is a cache loaded at meshStart() and zeroed at
+  // meshStop(), so with the radio off it reads 0 -- and the Group screen then
+  // showed "Never" for a device configured to beacon every 15 minutes, and
+  // one press cycled from that 0 to 70 s and saved it, destroying the rider's
+  // choice silently. Reading the setting when there is no running radio is
+  // the same correction LORA_STATE already carries a few hundred lines down.
+  //
+  // It is deliberately not "always the setting": CMD:LORA BEACON is a bench
+  // override that writes the cache only, and while the radio is up the cache
+  // is what is actually on the air.
+  out.beaconSec = gMeshRunning ? gMeshBeaconSec : SETTINGS.loraBeaconSec;
   out.advertsRejected = gMesh.advertsRejected();
   out.peerCount = gMesh.peers().count();
   out.identityPersisted = gMesh.identityPersisted();
@@ -1674,7 +1977,11 @@ void loraPresenceSetName(const char* name) {
   }
 }
 
-bool loraPresenceAdvertNow() { return meshSendAdvert(LoraTxReason::Manual); }
+LoraAdvertResult loraPresenceAdvertNow() {
+  // The screen's row. A rider pressing it is pairing, so it may go out
+  // without a clock -- identity only.
+  return meshSendAdvert(LoraTxReason::Manual, /*allowNoClock=*/true);
+}
 
 // The one place the policy's vocabulary becomes the log file's. Kept here
 // rather than in either header so neither side depends on the other: the
@@ -1785,7 +2092,7 @@ static void meshBeaconTick() {
     return;
   }
 
-  if (!meshSendAdvert(loraTxReasonFor(decision.reason))) {
+  if (meshSendAdvert(loraTxReasonFor(decision.reason)) != LoraAdvertResult::Sent) {
     // Said out loud rather than retried on the next loop: a pool that cannot
     // give out a packet will not give one out 10 ms later either, and a silent
     // beacon is the failure this whole section exists to make visible.
@@ -2072,23 +2379,49 @@ static void loraDrain() {
   // because an advert is queued, not transmitted, so this costs no radio time.
   meshBeaconTick();
 
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  // Who the heard-nodes table must never evict to make room for a stranger
+  // (T-2042). Rebuilt every tick rather than hooked to each roster edit --
+  // twelve string compares is nothing next to gMesh.loop() itself, and a
+  // card-loaded roster is covered with no extra wiring. Read here, on the task
+  // that owns the roster, and pushed under the chip mutex -- never computed
+  // live inside onAdvertRecv (see the membership check a few lines down, and
+  // PresenceMesh::setPriorityIds()).
+  {
+    char priorityIds[GroupRoster::kSlotCount][kLoraGroupIdBytes];
+    size_t priorityCount = 0;
+    const GroupRoster& roster = MapGroup::getInstance().roster();
+    for (size_t slot = 0; slot < GroupRoster::kSlotCount; ++slot) {
+      const GroupMember& m = roster.at(slot);
+      if (!m.present) continue;
+      for (size_t i = 0; i < m.idCount; ++i) {
+        if (strncmp(m.ids[i], "lora-", 5) == 0) {
+          memcpy(priorityIds[priorityCount], m.ids[i], kLoraGroupIdBytes);
+          ++priorityCount;
+          break;  // one LoRa id is enough to protect this member's slot
+        }
+      }
+    }
+    LoraLock lock;
+    gMesh.setPriorityIds(priorityIds, priorityCount);
+  }
+
   // Heard positions into the group layer. This is the seam docs/lora.md
   // promised before any radio existed: a LoRa frame, a BLE relay and a console
-  // line all arrive at teamPosition(), and nothing above it knows which spoke.
+  // line all arrive at groupPosition(), and nothing above it knows which spoke.
   if (gMeshPosQueue != nullptr) {
     MeshPositionEvent ev;
     while (xQueueReceive(gMeshPosQueue, &ev, 0) == pdTRUE) {
-      char id[kLoraTeamIdBytes];
-      loraTeamId(ev.pubKey, id, sizeof(id));
+      char id[kLoraGroupIdBytes];
+      loraGroupId(ev.pubKey, id, sizeof(id));
 
       // **Membership is checked here, on this task, and never on the radio
       // task.** It also keeps strangersRefused() meaningful: on a public
       // channel most adverts are strangers, and counting every passing node
       // from Graz would drown the number that says somebody is talking *at*
       // this group.
-      MapTeam& team = MapTeam::getInstance();
-      if (team.roster().findId(id) >= TeamRoster::kSlotCount) {
+      MapGroup& group = MapGroup::getInstance();
+      if (group.roster().findId(id) >= GroupRoster::kSlotCount) {
         // **The row that explains an empty map while the radio is busy.**
         // The advert parsed, the signature verified, and the position was
         // still thrown away because nobody added this node -- which looks
@@ -2106,19 +2439,19 @@ static void loraDrain() {
         continue;
       }
 
-      TeamFix fix;
+      GroupFix fix;
       fix.present = true;
-      // MeshCore's advert carries 1e6 degrees and TeamFix stores 1e7, so the
+      // MeshCore's advert carries 1e6 degrees and GroupFix stores 1e7, so the
       // last digit is always zero. That is a unit conversion and not extra
       // precision -- about 11 cm either way, which is far finer than anything
       // this feature should be read as promising.
       fix.latE7 = static_cast<int32_t>(static_cast<int64_t>(ev.latE6) * 10);
       fix.lonE7 = static_cast<int32_t>(static_cast<int64_t>(ev.lonE6) * 10);
       fix.utc = ev.advertUtc;  // their clock, believed about nothing
-      fix.recvUtc = MapTeam::utcNowOrZero();
+      fix.recvUtc = MapGroup::utcNowOrZero();
       fix.recvUptimeMs = millis();
-      fix.source = TeamFixSource::Lora;
-      team.teamPosition(id, fix);
+      fix.source = GroupFixSource::Lora;
+      group.groupPosition(id, fix);
     }
   }
 #endif
@@ -2210,69 +2543,577 @@ static void loraDrain() {
   }
 }
 #endif  // ENABLE_LORA_CMD
-#if defined(ENABLE_BATT_CMD) || defined(ENABLE_CHARGE_CMD)
-// I2C for the two power chips on the gauge bus: the BQ27220 fuel gauge (0x55)
-// and the BQ25896 charger (0x6B) on the T5 S3 Pro. Shared by CMD:BATT and
-// CMD:CHARGE rather than written twice, because CMD:CHARGE's whole safety story
-// is that every write is a read-modify-write and the two commands must not be
-// able to drift into two different definitions of that.
-//
-// **Why this is not BatteryMonitor.** The SDK reads three of these registers
-// and throws the rest away, and its repo is upstream's -- see CMD:BATT below
-// for the full reason. Same bus, same pins, same clock, so re-begin()
-// reconfigures the bus to what it already is (Wire.cpp: an already-initialised
-// bus returns early).
-namespace powerbus {
 
-TwoWire& wire() {
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
-#if SOC_I2C_NUM > 1
-  if (g.i2cBus == 1) return Wire1;
+#ifndef SIMULATOR
+// The gauge-bus I2C helpers (powerbus::) live in PowerBus.h, shared with
+// BoardTemps' read of the gauge temperature for power.csv.
+
+// **`CMD:BATT GAUGE` and `CMD:BATT PROVISION` sit behind their own flag, not
+// behind `ENABLE_BATT_CMD`.** That one is set for `env:default` as well, and
+// `env:default` is the ESP32-C3 binary for the X4 *and the X3* -- which carries
+// the same BQ27220 at the same address. A provisioning write compiled into that
+// binary would stand one runtime comparison away from burning this board's cell
+// capacity into a different board's gauge, persistently. Both commands were
+// built for the T5 S3 Pro and are tested on it, so that is the only environment
+// they ship in. Widening the flag to the X3 is a deliberate later decision for
+// whoever measures that board, with its own hardware pass -- the same reasoning
+// `CMD:BATT` already gives for its own gating.
+#ifdef ENABLE_GAUGE_CMD
+constexpr bool kGaugeCmdEnabled = true;
+#else
+constexpr bool kGaugeCmdEnabled = false;
 #endif
-  (void)g;
-  return Wire;
-}
 
-void begin() {
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
-  wire().begin(g.i2cSda, g.i2cScl, g.i2cHz);
-}
+#ifdef ENABLE_GAUGE_CMD
+// The BQ27220's data memory, read and write. Register access alone cannot reach
+// it: a data-memory parameter is moved through ManufacturerAccessControl
+// (0x3E/0x3F) into the MACData block (0x40..0x5F), with MACDataSum() (0x60) and
+// MACDataLen() (0x61) closing the transfer. SLUUBD4A 2.29-2.31 and 3.1.
+//
+// **Why this exists as a namespace rather than inline in the command.** The read
+// half was written inline for CMD:BATT DM, and the write half needs the same
+// arming sequence and the same checksum with one byte of difference. Two copies
+// of the trickiest I2C sequence in this tree is how they drift apart, and a
+// drifted *write* corrupts a gauge rather than printing a wrong number.
+namespace gaugedm {
 
-bool read8(uint8_t addr, uint8_t reg, uint8_t& out) {
-  TwoWire& w = wire();
+constexpr uint8_t kMacControl = 0x3E;  // ManufacturerAccessControl
+constexpr uint8_t kMacData = 0x40;     // MACData()
+constexpr uint8_t kMacDataSum = 0x60;  // MACDataSum(), MACDataLen() follows at 0x61
+constexpr uint8_t kOperationStatus = 0x3A;
+constexpr uint16_t kCfgUpdateBit = 0x0400;  // OperationStatus()[CFGUPDATE], SLUUBD4A 2.27
+
+constexpr uint16_t kSubSealed = 0x0030;
+constexpr uint16_t kSubEnterCfgUpdate = 0x0090;
+constexpr uint16_t kSubExitCfgUpdateReinit = 0x0091;
+// **The TRM gives two different unseal keys and does not acknowledge either.**
+// SLUUBD4A 3.3 says "two identical words stored in ROM with a value of
+// 0x8000 8000"; its own worked example at 6.1 step 1 writes 0x0414 then 0x3672
+// instead. Linux's bq27xxx table carries 0x04143672 as the unseal key for the
+// bq27425, so that pair is not a typo in the example either.
+//
+// **6.1's pair is tried first, against the normative text, on evidence.** The
+// SDK's own `bq27220LoadStep()` sends only that pair and gets into a sealed
+// gauge on this board; 3.3's pair has never been seen to work on one.
+constexpr uint16_t kUnsealKeyA = 0x8000;   // SLUUBD4A 3.3
+constexpr uint16_t kUnsealKeyB1 = 0x0414;  // SLUUBD4A 6.1 step 1
+constexpr uint16_t kUnsealKeyB2 = 0x3672;
+
+// Control() takes its subcommand little-endian at 0x00/0x01.
+bool controlSub(uint8_t addr, uint16_t sub) {
+  TwoWire& w = powerbus::wire();
   w.beginTransmission(addr);
-  w.write(reg);
-  if (w.endTransmission(false) != 0) return false;
-  if (w.requestFrom(addr, static_cast<uint8_t>(1), static_cast<uint8_t>(true)) < 1) return false;
-  out = w.read();
-  return true;
-}
-
-bool read16(uint8_t addr, uint8_t reg, uint16_t& out) {
-  TwoWire& w = wire();
-  w.beginTransmission(addr);
-  w.write(reg);
-  if (w.endTransmission(false) != 0) return false;
-  if (w.requestFrom(addr, static_cast<uint8_t>(2), static_cast<uint8_t>(true)) < 2) return false;
-  const uint8_t lo = w.read();
-  const uint8_t hi = w.read();
-  out = static_cast<uint16_t>(lo) | static_cast<uint16_t>(hi << 8);
-  return true;
-}
-
-bool write8(uint8_t addr, uint8_t reg, uint8_t value) {
-  TwoWire& w = wire();
-  w.beginTransmission(addr);
-  w.write(reg);
-  w.write(value);
+  w.write(0x00);
+  w.write(static_cast<uint8_t>(sub & 0xFF));
+  w.write(static_cast<uint8_t>((sub >> 8) & 0xFF));
   return w.endTransmission(true) == 0;
 }
 
-}  // namespace powerbus
-#endif  // ENABLE_BATT_CMD || ENABLE_CHARGE_CMD
+// SEC[1:0] from OperationStatus: 3 sealed, 2 unsealed, 1 full access.
+bool security(uint8_t addr, uint8_t& out) {
+  uint16_t opStatus = 0;
+  if (!powerbus::read16(addr, kOperationStatus, opStatus)) return false;
+  out = static_cast<uint8_t>((opStatus >> 1) & 0x03);
+  return true;
+}
 
-#ifdef ENABLE_CHARGE_CMD
-// BQ25896 register writes for the bench, and the rules they obey.
+// Arm the block transfer and read it back in ONE incremental read from 0x3E.
+// Reading each byte at its own address re-arms the transfer and never delivers
+// it -- paid for on the bench, see CMD:BATT DM.
+bool readBlock(uint8_t addr, uint16_t dmAddr, uint8_t* block, uint8_t& dataLen, bool& echoOk, bool& sumOk) {
+  echoOk = sumOk = false;
+  TwoWire& w = powerbus::wire();
+  w.beginTransmission(addr);
+  w.write(kMacControl);
+  w.write(static_cast<uint8_t>(dmAddr & 0xFF));
+  w.write(static_cast<uint8_t>((dmAddr >> 8) & 0xFF));
+  if (w.endTransmission(true) != 0) return false;
+  delay(15);  // the transfer is not instant; the TRM polls, this waits past it
+
+  uint8_t mac[36] = {0};
+  w.beginTransmission(addr);
+  w.write(kMacControl);
+  if (w.endTransmission(false) != 0) return false;
+  if (w.requestFrom(addr, static_cast<uint8_t>(sizeof(mac)), static_cast<uint8_t>(true)) !=
+      static_cast<int>(sizeof(mac))) {
+    return false;
+  }
+  for (size_t i = 0; i < sizeof(mac); ++i) mac[i] = w.read();
+  memcpy(block, mac + 2, 32);
+
+  // MACDataLen counts the two address bytes, the data, and the sum and length
+  // bytes themselves -- the TRM's 32-byte example writes 0x24 (36).
+  const int len = static_cast<int>(mac[35]) - 4;
+  if (len <= 0 || len > 32) return true;  // answered, but not a believable block
+  dataLen = static_cast<uint8_t>(len);
+  uint8_t calc = static_cast<uint8_t>(mac[0] + mac[1]);
+  for (int i = 0; i < len; ++i) calc = static_cast<uint8_t>(calc + block[i]);
+  calc = static_cast<uint8_t>(255 - calc);
+  echoOk = mac[0] == static_cast<uint8_t>(dmAddr & 0xFF) && mac[1] == static_cast<uint8_t>((dmAddr >> 8) & 0xFF);
+  sumOk = calc == mac[34] && echoOk;
+  return true;
+}
+
+// Write one 16-bit data-memory parameter. Big-endian, because the TRM's own
+// Design Capacity example reads the MSB at 0x40 -- the opposite order to every
+// standard command on this chip, which is exactly the kind of detail that only
+// shows up as a gauge reporting nonsense afterwards.
+bool writeWord(uint8_t addr, uint16_t dmAddr, uint16_t value) {
+  const uint8_t addrLo = static_cast<uint8_t>(dmAddr & 0xFF);
+  const uint8_t addrHi = static_cast<uint8_t>((dmAddr >> 8) & 0xFF);
+  const uint8_t hi = static_cast<uint8_t>((value >> 8) & 0xFF);
+  const uint8_t lo = static_cast<uint8_t>(value & 0xFF);
+
+  TwoWire& w = powerbus::wire();
+  w.beginTransmission(addr);
+  w.write(kMacControl);
+  w.write(addrLo);
+  w.write(addrHi);
+  if (w.endTransmission(true) != 0) return false;
+  delay(5);
+
+  w.beginTransmission(addr);
+  w.write(kMacData);
+  w.write(hi);
+  w.write(lo);
+  if (w.endTransmission(true) != 0) return false;
+  delay(5);
+
+  // "Subcommands that require block data are not executed until MACDataSum()
+  // and MACDataLen() are written together as a word" (SLUUBD4A 2.31), so this
+  // is one transaction and not two.
+  const uint8_t sum = static_cast<uint8_t>(255 - static_cast<uint8_t>(addrLo + addrHi + hi + lo));
+  w.beginTransmission(addr);
+  w.write(kMacDataSum);
+  w.write(sum);
+  w.write(static_cast<uint8_t>(2 + 2 + 2));  // two address bytes, two data bytes, sum and length
+  return w.endTransmission(true) == 0;
+}
+
+// **This gauge ignores key words sent back to back.** The first version waited
+// 5 ms between them and failed on a sealed board B, 2026-11-26, with both key
+// pairs -- while the SDK's own sequence, which waits 1500 ms between every
+// Control() word, got into the same part minutes earlier. The same chip is
+// already known to ignore a Control() subcommand split in two (`writeReg16` in
+// freeink-sdk's BatteryMonitor.cpp), so the gap is the difference, not the keys.
+//
+// The pair must still be consecutive "with no other data being written to the
+// Control() register in between" (SLUUBD4A 3.3), so the security check happens
+// after a pair and never between the two halves of one.
+constexpr unsigned long kKeyGapMs = 1500;
+
+bool unsealWithKeys(uint8_t addr, uint16_t first, uint16_t second) {
+  if (!controlSub(addr, first)) return false;
+  delay(kKeyGapMs);
+  if (!controlSub(addr, second)) return false;
+  delay(kKeyGapMs);
+  uint8_t sec = 0;
+  return security(addr, sec) && sec != 3;
+}
+
+bool unseal(uint8_t addr) {
+  if (unsealWithKeys(addr, kUnsealKeyB1, kUnsealKeyB2)) return true;
+  return unsealWithKeys(addr, kUnsealKeyA, kUnsealKeyA);
+}
+
+// ENTER_CFG_UPDATE's own note says the host must wait at least 2 s before the
+// flag can be read (SLUUBD4A 2.2.21), so this polls well past that rather than
+// trusting one read.
+bool enterCfgUpdate(uint8_t addr) {
+  if (!controlSub(addr, kSubEnterCfgUpdate)) return false;
+  for (int i = 0; i < 40; ++i) {
+    delay(100);
+    uint16_t opStatus = 0;
+    if (powerbus::read16(addr, kOperationStatus, opStatus) && (opStatus & kCfgUpdateBit)) return true;
+  }
+  return false;
+}
+
+// Exit WITH re-initialisation, deliberately: FullChargeCapacity() is loaded
+// from the data memory "on initialization" (SLUUBD4A 1.1.2), so a capacity
+// written without a re-init would sit in data memory and not reach the register
+// the percentage is computed from.
+bool exitCfgUpdate(uint8_t addr) {
+  if (!controlSub(addr, kSubExitCfgUpdateReinit)) return false;
+  for (int i = 0; i < 40; ++i) {
+    delay(100);
+    uint16_t opStatus = 0;
+    if (powerbus::read16(addr, kOperationStatus, opStatus) && !(opStatus & kCfgUpdateBit)) return true;
+  }
+  return false;
+}
+
+bool seal(uint8_t addr) { return controlSub(addr, kSubSealed); }
+
+}  // namespace gaugedm
+
+// **Teaching the gauge what cell it is attached to.** T-2076: the T5 S3 Pro's
+// BQ27220 carries TI's factory `Design Capacity` and `Learned Full Charge
+// Capacity` of 3000 mAh against LilyGo's own 1500 mAh cell, and
+// StateOfCharge() is RemainingCapacity() over FullChargeCapacity()
+// (SLUUBD4A 2.21) -- so a full pack reads near half.
+//
+// **This is the bench half. The boot half is the SDK's**, driven by
+// `gaugeload::tick()` below: `BatteryMonitor::loadDesignCapacity()`, a step
+// machine that never blocks the loop. A rider cannot run a console command, and
+// the fix does not stick either -- both boards provisioned by hand on
+// 2026-11-23/24 were back at 3000/3000 three days later, measured. So the
+// device does it to itself and this command is for inspecting a board or
+// forcing a write without waiting for a reboot.
+//
+// **The two are not the same code, and that is deliberate after a wrong turn.**
+// For part of 2026-11-26 this function *was* the boot path, because the SDK
+// loader looked like it wrote `Design Capacity` and abandoned
+// `FullChargeCapacity` -- the register still read 3000 a minute after the write
+// and across a reboot. It was an impatient read: FCC is loaded from data memory
+// "on initialization" (SLUUBD4A 1.1.2) and follows it in 1.9 to 4.6 minutes,
+// measured by polling a second board on purpose. The SDK loader does write both.
+// Parent `docs/t5s3-power-path.md`, "The device loads it itself".
+//
+// **Three deliberate limits, each one someone else's lesson.**
+//
+// *It compares before it writes, and writes nothing on a gauge whose two words
+// already match.* (The SDK's loader is the one that still sends a SEAL on such
+// a boot -- `bq27220LoadStep`'s `close()` -- so "nothing to do" is not quite
+// "nothing happens" over there.) The data memory is flash with finite
+// endurance, which is the reason
+// Linux refuses to push a devicetree capacity into an NVM-backed bq27xxx at all
+// unless a build option says otherwise (`bq27xxx_battery_update_dm_block()`,
+// "update to %u disallowed for flash/NVM data memory").
+//
+// *It is two parameters, not a profile.* LilyGo's own driver for this board
+// writes a full CEDV table, but its header says that table was fitted for the
+// T-Embed CC1101; a discharge curve fitted to another board's cell, written
+// into flash, is worse than TI's defaults. Capacity is a fact about this board
+// and is all that is claimed here.
+//
+// *It never writes an arbitrary address.* Named parameters only, no generic
+// write. "None of the data written to memory is bounded by the fuel gauge"
+// (SLUUBD4A 3.1), so a typo in a hex address is a misconfigured gauge rather
+// than an error.
+//
+// The procedure is TI's, not anyone's code: unseal (3.3), ENTER_CFG_UPDATE
+// (2.2.21), block write through MACData with MACDataSum and MACDataLen written
+// together as a word (2.29-2.31), EXIT_CFG_UPDATE_REINIT so
+// FullChargeCapacity() is reloaded, then read back and verify.
+namespace gaugeprov {
+
+constexpr uint16_t kCedvProfile1Base = 0x929B;  // GaugingConfig, then FCC, then DesignCapacity
+constexpr uint8_t kFccOffset = 2;
+constexpr uint8_t kDesignOffset = 4;
+
+// **The capacity is a fact about one board, so this refuses to guess on any
+// other.** `env:default` is the ESP32-C3 binary for the X4 *and the X3*, and the
+// X3 carries the same BQ27220 at the same address -- measured 2026-11-26, with
+// TI's 3000 mAh in its data memory and its gauge unsealed, so a write would go
+// through. Without this gate the X3 would take the T5 S3 Pro's 1500 mAh,
+// persistently, and FullChargeCapacity only learns back down 256 mAh per cycle
+// (SLUUBD4A 1.1.3). The SDK's own X3 profiles pass 650, which is the **X4's**
+// spec-sheet figure with no Xteink source behind it for the X3 -- parent
+// `docs/TODO.md`, T-2089. Add a board here only with a cell figure from its
+// vendor's own specification, not from another board's profile and not from the
+// gauge's own guess.
+uint16_t cellMah() {
+  // **The figure comes from the board profile, not from a second copy of it.**
+  // It was spelled 1500 here and read from `designCapacityMah` in the boot
+  // path; they agreed, and nothing held them together. LilyGo's own parameter
+  // table ("3.7 V 1500 mAh LiPo") is what the profile carries, through
+  // Free-Ink/freeink-sdk#227.
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3
+             ? BoardConfig::ACTIVE.batteryGauge.designCapacityMah
+             : 0;
+}
+
+struct Result {
+  bool blockOk = false;  // the CEDV block read back with a good checksum
+  bool echoOk = false;
+  bool sumOk = false;
+  uint8_t sec = 0;              // security level as the gauge was found
+  bool unsealedToRead = false;  // the seal was broken to get at the block
+  uint16_t dcNow = 0;
+  uint16_t fccNow = 0;
+  unsigned writes = 0;     // how many of the two words disagree
+  bool wrote = false;      // a write was attempted
+  bool ok = false;         // the whole sequence completed
+  const char* stage = "";  // where it stopped, when !ok
+  uint16_t dcAfter = 0;
+  uint16_t fccAfter = 0;
+  bool afterReadable = false;  // dcAfter/fccAfter mean nothing when this is false
+  bool verified = false;
+  uint8_t secAfter = 0;
+};
+
+// Reads the two capacities, and writes them when `doWrite` and they disagree.
+// Blocks for several seconds when it writes: ENTER_CFG_UPDATE's own note says
+// the host must wait at least 2 s (SLUUBD4A 2.2.21) and the exit re-initialises
+// the gauge. Callers that are not a console command must pick their moment.
+Result run(const uint16_t cellMah, const bool doWrite) {
+  const uint8_t addr = BoardConfig::ACTIVE.batteryGauge.gaugeAddr;
+  Result r;
+  powerbus::begin();
+  // **The read has to succeed before its answer may be trusted.** Dropping this
+  // return left `r.sec` at 0 on an I2C failure, which every branch below reads
+  // as "unsealed, go ahead" -- and as "no seal to restore" afterwards. The
+  // pre-2026-11-26 code carried this flag for exactly that reason.
+  const bool secOk = gaugedm::security(addr, r.sec);
+  if (!secOk) {
+    r.stage = "security";
+    gaugedm::security(addr, r.secAfter);
+    return r;  // blockOk stays false: the caller reports a refusal, not a write
+  }
+
+  // **A sealed gauge is unsealed to read, not refused.** Until 2026-11-26 this
+  // read the block first and gave up on the bad checksum a sealed part answers
+  // with -- which is how the SDK loader, whose last act is to seal, locked this
+  // command out of the one board that needed it. The seal is restored below
+  // whenever it was found set, so the gauge is left as it was found.
+  if (r.sec == 3) r.unsealedToRead = gaugedm::unseal(addr);
+
+  uint8_t block[32] = {0};
+  uint8_t dataLen = 0;
+  const bool read = gaugedm::readBlock(addr, kCedvProfile1Base, block, dataLen, r.echoOk, r.sumOk);
+  // A sealed or unresponsive gauge answers with bytes that look exactly like a
+  // real block, so a bad checksum is a refusal to act, not a warning to print
+  // beside a write.
+  r.blockOk = read && r.sumOk;
+  if (!r.blockOk) {
+    if (r.unsealedToRead) gaugedm::seal(addr);
+    gaugedm::security(addr, r.secAfter);
+    return r;
+  }
+
+  r.fccNow = static_cast<uint16_t>((block[kFccOffset] << 8) | block[kFccOffset + 1]);
+  r.dcNow = static_cast<uint16_t>((block[kDesignOffset] << 8) | block[kDesignOffset + 1]);
+  r.writes = (r.dcNow != cellMah ? 1u : 0u) + (r.fccNow != cellMah ? 1u : 0u);
+  if (r.writes == 0 || !doWrite) {
+    if (r.unsealedToRead) gaugedm::seal(addr);
+    gaugedm::security(addr, r.secAfter);
+    r.ok = true;
+    return r;
+  }
+
+  r.wrote = true;
+  r.ok = r.unsealedToRead || r.sec != 3;
+  if (!r.ok) r.stage = "unseal";
+  if (r.ok) {
+    r.ok = gaugedm::enterCfgUpdate(addr);
+    if (!r.ok) r.stage = "cfgupdate";
+  }
+  if (r.ok && r.dcNow != cellMah) {
+    r.ok = gaugedm::writeWord(addr, kCedvProfile1Base + kDesignOffset, cellMah);
+    if (!r.ok) r.stage = "write_dc";
+    delay(10);
+  }
+  if (r.ok && r.fccNow != cellMah) {
+    r.ok = gaugedm::writeWord(addr, kCedvProfile1Base + kFccOffset, cellMah);
+    if (!r.ok) r.stage = "write_fcc";
+    delay(10);
+  }
+  // Leaving the gauge in CONFIG UPDATE suspends gauging, so the exit is
+  // attempted even when a write failed.
+  const bool exited = gaugedm::exitCfgUpdate(addr);
+  if (r.ok && !exited) {
+    r.ok = false;
+    r.stage = "exit";
+  }
+  // **Poll the verify instead of reading it once.** The first version read both
+  // registers the moment EXIT_CFG_UPDATE's own status bit cleared and reported
+  // `dc=1500 fcc=3000 verify=bad` on a write that had fully succeeded: the data
+  // memory held 1500 at both addresses and FullChargeCapacity() caught up a
+  // moment later. FCC is loaded from data memory "on initialization"
+  // (SLUUBD4A 1.1.2) and the re-initialisation outlasts the bit, so a single
+  // read here is a false negative on the one path whose whole job is to be
+  // believed.
+  // powerbus::read16 leaves its out-parameter untouched when the transaction
+  // fails, so a failing last iteration would otherwise print whatever the
+  // previous one left -- or 0 -- beside `verify=bad`, which is the same
+  // false-evidence shape this poll exists to avoid.
+  for (int i = 0; i < 50 && r.ok; ++i) {
+    uint16_t dc = 0;
+    uint16_t fcc = 0;
+    r.afterReadable = powerbus::read16(addr, 0x3C, dc) && powerbus::read16(addr, 0x12, fcc);
+    if (r.afterReadable) {
+      r.dcAfter = dc;
+      r.fccAfter = fcc;
+      if (dc == cellMah && fcc == cellMah) {
+        r.verified = true;
+        break;
+      }
+    }
+    delay(100);
+  }
+  // Restore the seal only if the gauge was found sealed. The seal is a state
+  // the board arrived in and is not ours to change as a side effect.
+  if (r.sec == 3) gaugedm::seal(addr);
+  gaugedm::security(addr, r.secAfter);
+  return r;
+}
+
+}  // namespace gaugeprov
+#endif  // ENABLE_GAUGE_CMD
+
+// **The device teaches its own gauge what cell it is attached to.** T-2076: a
+// BQ27220 nobody has programmed carries TI's factory `Design Capacity` and
+// `Learned Full Charge Capacity` of 3000 mAh, and `StateOfCharge()` is
+// `RemainingCapacity()` over `FullChargeCapacity()` (SLUUBD4A 2.21) -- so the
+// T5 S3 Pro's full 1500 mAh pack reported 58 %. Mechanism, registers and the
+// charge-termination gap behind it: parent `docs/t5s3-power-path.md`, "A full
+// cell reads half".
+//
+// **Not a factory step, which is why it is in the loop.** Both boards were
+// provisioned by hand with `CMD:BATT PROVISION WRITE` on 2026-11-23/24, and
+// both read 3000 at both data-memory addresses again three days later: the
+// gauge returns to TI's defaults whenever it loses power. A board back from a
+// flat cell needs it again, and a rider cannot run a bench command.
+//
+// **The write itself is the SDK's**, `BatteryMonitor::loadDesignCapacity()` --
+// a step machine that takes about 8 s, writes nothing on a gauge that already
+// matches, and never blocks the loop. Reachable since the pin bump (T-2087),
+// and called by nothing until this: not by the SDK, not by us.
+//
+// **Why the second line, two minutes later.** `FullChargeCapacity()` is loaded
+// from data memory "on initialization" (SLUUBD4A 1.1.2), and on this board that
+// reload outlasts the write by *minutes*, not milliseconds. Measured 2026-11-26:
+// the register still read 3000 a minute after a successful write and across a
+// reboot, and 1500 some time inside the next 24. That lag read as a failed
+// write for most of an afternoon and sent this task down a wrong path, so the
+// log now states both moments rather than the first one.
+namespace gaugeload {
+
+// Past the first renders, so a boot-time I2C sweep is not competing with them.
+constexpr unsigned long kStartMs = 10000;
+// The normal run is about 8 s. Far enough past it that a healthy board never
+// trips it, near enough to land in a boot log somebody is reading.
+constexpr unsigned long kStuckMs = 30000;
+// How long to give FullChargeCapacity() to follow the data memory before
+// printing what it settled on.
+constexpr unsigned long kSettleMs = 120000;
+
+// A capacity no cell in this product line has. The gauge answers with bus idle
+// bytes while it re-initialises after a write -- `0xFF00` printed as
+// `dc=65280 mAh` on board A, 2026-11-26, in the one log line whose job is to be
+// believed. That reads as a destroyed gauge and is only an impatient read.
+bool plausibleMah(const uint16_t mah) { return mah > 0 && mah < 20000; }
+
+// `DesignCapacity()` and `FullChargeCapacity()`, the two registers the
+// percentage is computed from. Read here rather than through BatteryMonitor
+// because its public Status carries a percentage and not a capacity -- and a
+// percentage is the wrong instrument: it falls back to voltage when the gauge
+// read fails, so the first version of this log said 100 % while the gauge
+// itself said 63 %.
+//
+// Up to two seconds, because the read immediately after EXIT_CFG_UPDATE is the
+// one that lies. Still far short of what FullChargeCapacity() needs to follow
+// the data memory -- that is minutes, and is what the second log line is for.
+bool readCapacities(uint16_t& dc, uint16_t& fcc) {
+  const uint8_t addr = BoardConfig::ACTIVE.batteryGauge.gaugeAddr;
+  powerbus::begin();
+  for (int i = 0; i < 20; ++i) {
+    if (powerbus::read16(addr, 0x3C, dc) && powerbus::read16(addr, 0x12, fcc) && plausibleMah(dc) &&
+        plausibleMah(fcc)) {
+      return true;
+    }
+    delay(100);
+  }
+  return false;
+}
+
+enum Phase : uint8_t { Loading, Settling, Done };
+Phase phase = Loading;
+
+// **True while the SDK's sequence is in flight, so sleep can wait for it.**
+// `tick()` runs after loop()'s auto-sleep check, and deep sleep is a chip
+// reset: cut between ENTER_CFG_UPDATE and EXIT_CFG_UPDATE, the gauge is left
+// with gauging suspended until something boots and finishes the job. The window
+// is about 8 s, once per boot, on one board -- and bounded by kStuckMs, which
+// retires the phase rather than holding sleep off forever.
+bool busy() { return phase == Loading; }
+
+void tick() {
+  static unsigned long startedMs = 0;
+  static unsigned long doneMs = 0;
+  static uint16_t dcAtDone = 0;
+  static uint16_t fccAtDone = 0;
+
+  if (phase == Done) return;
+
+  // **One board, not whatever the profile says.** The SDK reads
+  // `batteryGauge.designCapacityMah != 0` as consent, and both X3 profiles set
+  // 650 -- the **X4's** spec-sheet figure, with no Xteink source behind it for
+  // the X3, shipping in the same `env:default` binary the X3 runs. A real X3 was
+  // read on 2026-11-26 and holds TI's 3000 with its gauge unsealed, so the write
+  // would go straight through; it is persistent, and the gauge learns
+  // FullChargeCapacity back down at most 256 mAh per cycle (SLUUBD4A 1.1.3).
+  // Widening this needs an Xteink figure for that cell first -- parent
+  // `docs/TODO.md`, T-2089. Same gate, same reason, as CMD:BATT PROVISION.
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) {
+    phase = Done;
+    return;
+  }
+  if (millis() < kStartMs) return;
+
+  if (phase == Loading) {
+    if (startedMs == 0) startedMs = millis();
+    if (BatteryMonitor::loadDesignCapacity()) {
+      if (millis() - startedMs > kStuckMs) {
+        // **It gives up rather than polling for the life of the session.** The
+        // first version only logged and kept calling, which is a timeout that
+        // turns nothing off. The gauge retries from scratch on the next boot.
+        phase = Done;
+        LOG_ERR("GAUGE", "Design capacity load gave up after %lu ms", millis() - startedMs);
+      }
+      return;
+    }
+    doneMs = millis();
+    const bool readable = readCapacities(dcAtDone, fccAtDone);
+    const uint16_t want = BoardConfig::ACTIVE.batteryGauge.designCapacityMah;
+    if (readable) {
+      // **An ERR when the gauge did not end up where it was sent.** The SDK's
+      // step 0 returns without writing on any Design Capacity that is neither
+      // TI's 3000 nor the target, so a gauge sitting at some third value logs a
+      // perfectly clean "settled" line and stays wrong. Only Design Capacity is
+      // judged here: FullChargeCapacity follows it minutes later, which is what
+      // the second line below is for.
+      if (dcAtDone != want) {
+        LOG_ERR("GAUGE", "Design capacity is %u mAh, not the %u this board's cell needs (fcc=%u)",
+                static_cast<unsigned>(dcAtDone), static_cast<unsigned>(want), static_cast<unsigned>(fccAtDone));
+      }
+      LOG_INF("GAUGE", "Design capacity load settled in %lu ms: dc=%u fcc=%u mAh (cell is %u)", doneMs - startedMs,
+              static_cast<unsigned>(dcAtDone), static_cast<unsigned>(fccAtDone), static_cast<unsigned>(want));
+    } else {
+      dcAtDone = fccAtDone = 0;
+      LOG_INF("GAUGE", "Design capacity load settled in %lu ms, capacities not readable yet", doneMs - startedMs);
+    }
+    phase = Settling;
+    return;
+  }
+
+  if (millis() - doneMs < kSettleMs) return;
+  phase = Done;
+  uint16_t dc = 0;
+  uint16_t fcc = 0;
+  if (!readCapacities(dc, fcc)) {
+    LOG_ERR("GAUGE", "Capacity re-read failed");
+    return;
+  }
+  // dcAtDone == 0 means the first line could not read them, so this one is the
+  // only statement about where they landed and is printed even if nothing moved.
+  if (dcAtDone != 0 && dc == dcAtDone && fcc == fccAtDone) return;
+  LOG_INF("GAUGE", "Capacity after %lu s: dc=%u fcc=%u mAh (was %u/%u)", kSettleMs / 1000, static_cast<unsigned>(dc),
+          static_cast<unsigned>(fcc), static_cast<unsigned>(dcAtDone), static_cast<unsigned>(fccAtDone));
+}
+
+}  // namespace gaugeload
+#endif  // !SIMULATOR
+
+#ifndef SIMULATOR
+// BQ25896 register writes, for the bench and for the low-voltage cut, and the
+// rules they obey.
+//
+// Compiled on every device build, not only behind ENABLE_CHARGE_CMD: the
+// low-voltage cut opens the battery FET through the same read-modify-write
+// (lowVoltShipModeCut() below), and that cut is product behaviour, not a bench
+// command. The CMD:CHARGE handler itself stays behind its flag.
 //
 // **Every write here is a read-modify-write of named bits, and there is no
 // generic write command at all.** That is deliberate: the parent repo's
@@ -2360,7 +3201,7 @@ bool watchdogBitsFromSeconds(long seconds, uint8_t& bits) {
 bool vbusPresent(uint8_t reg0b) { return ((reg0b >> 5) & 0x07) != 0; }
 
 }  // namespace bq25896
-#endif  // ENABLE_CHARGE_CMD
+#endif  // !SIMULATOR
 FontCacheManager fontCacheManager(renderer.getFontMap(), renderer.getSdCardFonts());
 static unsigned long allowSleepAt = 0;
 
@@ -2568,19 +3409,214 @@ static bool loadSleepFrameBuffer() {
   return true;
 }
 
-// Enter deep sleep mode
-void enterDeepSleep(bool fromTimeout = false) {
+#ifndef SIMULATOR
+// The low-voltage cut's stronger half on the T5 S3 Pro: open the battery FET
+// (BQ25896 BATFET_DIS, ship mode) instead of only sleeping the ESP32. Called
+// from enterDeepSleep() after the message is on the panel and every peripheral
+// is parked, so the board goes dark holding "Battery empty". Does not return on
+// success: SYS falls to zero and the ESP32 loses its supply with the write.
+// Returns false, with the bit cleared again, whenever it did not or could not
+// cut, and the caller then deep-sleeps as before.
+//
+// Why ship mode: deep sleep leaves the board's floor draining the cell, and on
+// board A that drain ran on until the charger's own depletion cut, after which
+// only USB brought the board back (parent docs/BUGS.md, BUG-040). Ship mode
+// leaves only the charger's and the gauge's quiescent draw, and the power
+// button wakes it: S4 sits on the charger's QON pin, and a QON high-to-low
+// held tSHIPMODE (0.9-1.3 s) exits ship mode (SLUSC76C 9.2.10.2). The vendor's
+// own power-off is the same write (LilyGo factory firmware ui_port.cpp,
+// PPM.shutdown(), which is REG09 |= 0x20 and nothing else -- parent
+// docs/t5s3-power-path.md), and so is Meshtastic's on this board
+// (src/sleep.cpp doDeepSleep(), PPM->shutdown() under HAS_PPM, which
+// variants/esp32s3/t5s3_epaper/variant.h sets; commit 48167136). Meshtastic
+// uses it only for "sleep forever", because a timed wake needs the RTC, and
+// the cut is exactly that case: nothing on this board wakes on a timer.
+//
+// The wake is a power-on reset, not a deep-sleep wake: RTC memory is lost, so
+// CMD:LOWVOLT SIM does not survive it, and the boot guard reads the real cell.
+static bool lowVoltShipModeCut() {
+  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  const bool hasCharger = BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && g.chargerAddr != 0 &&
+                          g.chargerType == BoardConfig::ChargerType::Bq25896;
+  if (!hasCharger) return false;
+
+  powerbus::begin();  // a no-op when the bus is already up (Wire.cpp)
+  uint8_t reg0b = 0;
+  uint8_t reg11 = 0;
+  const bool readsOk = powerbus::read8(g.chargerAddr, bq25896::kRegStatus, reg0b) &&
+                       powerbus::read8(g.chargerAddr, bq25896::kRegVbusV, reg11);
+  if (lowvolt::cutAction(hasCharger, readsOk, reg0b, reg11) != lowvolt::CutAction::ShipMode) {
+    LOG_INF("LOWV", "cut: deep sleep, not ship mode (reads_ok=%d reg0b=0x%02X reg11=0x%02X)", static_cast<int>(readsOk),
+            static_cast<unsigned>(reg0b), static_cast<unsigned>(reg11));
+    return false;
+  }
+
+  uint8_t reg09 = 0;
+  if (!powerbus::read8(g.chargerAddr, bq25896::kRegBatfet, reg09)) {
+    LOG_ERR("LOWV", "cut: REG09 read failed, deep sleep instead");
+    return false;
+  }
+  LOG_INF("LOWV", "cut: ship mode, BATFET_DIS (reg0b=0x%02X reg11=0x%02X reg09=0x%02X)", static_cast<unsigned>(reg0b),
+          static_cast<unsigned>(reg11), static_cast<unsigned>(reg09));
+  delay(20);  // let the log line leave before the rail does
+
+  // BATFET_DIS (bit 5) set and BATFET_DLY (bit 3) cleared in one write. DLY's
+  // reset value is already 0; it is written anyway because "off now" is the
+  // whole point here, and a delayed turn-off (tSM_DLY, 10-15 s) would outlast
+  // the fallback check below and make it clear the bit again. Every other bit
+  // stays as read: no byte a host chose, same rule as CMD:CHARGE. Not
+  // bq25896::updateBits(), whose read-back cannot succeed once SYS is gone.
+  const uint8_t next = static_cast<uint8_t>((reg09 & ~0x28) | 0x20);
+  powerbus::write8(g.chargerAddr, bq25896::kRegBatfet, next);
+
+  // Still running two seconds on means the cut did not happen: the write
+  // failed, or an input arrived between the check and the write. Either way
+  // undo the bit, because left set with an input present it keeps the cell
+  // off the charger (it is honoured with VBUS present, and charges nothing).
+  delay(2000);
+  const bool cleared = bq25896::updateBits(bq25896::kRegBatfet, 0x20, 0x00);
+  uint8_t reg0bAfter = 0;
+  powerbus::read8(g.chargerAddr, bq25896::kRegStatus, reg0bAfter);
+  LOG_ERR("LOWV", "cut: still powered after BATFET_DIS (reg0b=0x%02X, bit cleared %d), deep sleep instead",
+          static_cast<unsigned>(reg0bAfter), static_cast<int>(cleared));
+  return false;
+}
+#endif  // !SIMULATOR
+
+#if defined(ENABLE_GNSS_CMD) || defined(ENABLE_LORA_CMD)
+// Cut the shared GNSS/LoRa rail for deep sleep, whoever holds it. The last step
+// of the vendor's sequence (LilyGo T5S3-4.7-e-paper-PRO,
+// examples/factory/main/ui_port.cpp: sleep the radio, drive NRESET low, hold
+// the pad, then cut the rail), and the step this firmware was missing.
+//
+// **Why it exists: board A lost about 1 Ah asleep in one night.** Measured
+// 2026-12-09/10 on the BQ27220 gauge (CMD:BATT GAUGE): put to sleep from the
+// map with GNSS on at rm_mah 1127, woken 13.5 h later (reset=8, a deep-sleep
+// wake) at rm_mah 95 -- about 76 mA average, against the vendor's ~0.87 mA
+// for the whole board asleep. The map's exit hands the rail to the linger
+// timer (gnssPowerEnable()), deep sleep stops the timer, and the PCA9535
+// keeps its output register, so the rail stayed up all night with the
+// receiver running on it.
+//
+// Forced, not through t5s3RailHold(): that one skips the expander whenever the
+// mask already reads empty, and the mask is RAM -- a soft reset (panic,
+// ESP.restart()) zeroes it while the expander still holds the rail up. Here
+// the pin is written low whatever the mask says. A CMD:GNSS ON session ends
+// first so its UART is closed before the receiver loses power.
+static void t5s3RailCutForSleep() {
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) return;
+#ifdef ENABLE_GNSS_CMD
+  if (gnss.running()) gnss.end();  // sets the linger user again; cleared below
+#endif
+  if (!BoardT5S3::pca9535Present()) BoardT5S3::beginI2C();
+  // Level before direction, same order as t5s3RailHold(): output first would
+  // drive whatever the output register holds.
+  const bool level = BoardT5S3::writePca9535Pin(PCA9535_IO00_LORA_GPS_EN, false);
+  const bool dir = BoardT5S3::setPca9535PinMode(PCA9535_IO00_LORA_GPS_EN, OUTPUT);
+  const uint8_t usersBefore = t5s3RailUsers;
+  t5s3RailUsers = 0;
+  // A failed write is logged, never retried into a loop: the board is going to
+  // sleep either way, and the line says which sleep will drain the cell.
+  LOG_INF("MAIN", "sleep: GNSS/LoRa rail cut (users were 0x%02X, write %s)", static_cast<unsigned>(usersBefore),
+          (level && dir) ? "ok" : "FAILED -- rail may stay up asleep");
+}
+#endif
+
+#if FREEINK_DEVICE_LILYGO
+// Park the GT911 touch controller for deep sleep (T5 S3 Pro, T-2146).
+//
+// Why: nothing else stops it. The GT911 sits on the always-on 3V3 with no
+// switched rail on this board (BoardConfig LILYGO_T5_PRO_GT911: powerEnable
+// unassigned), so the SDK's powerDownRailsForSleep() has nothing to cut and the
+// controller keeps scanning the glass all night. With the GNSS/LoRa rail cut
+// (T-2145), board A still drew 34.3 mA at VBUS in deep sleep, 2026-12-10, USB
+// meter, charging off. Every other firmware for this board parks it first:
+// LilyGo's factory ui_sleep(), OpenTrailPaper's shutdownDevice() and
+// T5-Offline-GPS's powerOff() all send the GT911 sleep command (SensorLib
+// TouchDrvGT911::sleep(): INT driven low, then 0x05 to command register 0x8040),
+// and the first two also hold TOUCH_RST low through the sleep. This copies the
+// vendor's sequence.
+//
+// The reset hold has a boot half: a held pad ignores digitalWrite(), so the
+// GT911's reset-and-address dance in beginGt911() would be a no-op and touch
+// would never come back. setup() releases this pad before gpio.begin() for that
+// reason, the same pairing LORA_RST has.
+static void t5s3TouchSleepForSleep() {
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) return;
+  const auto& t = BoardConfig::ACTIVE.touch;
+  if (t.reset < 0) return;
+
+  uint8_t addr = 0;
+  for (const uint8_t a : {t.i2cAddress, t.i2cAddressAlt}) {
+    if (a == 0) continue;
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      addr = a;
+      break;
+    }
+  }
+  bool cmdOk = false;
+  if (addr != 0) {
+    if (t.irq >= 0) {
+      pinMode(t.irq, OUTPUT);
+      digitalWrite(t.irq, LOW);
+    }
+    Wire.beginTransmission(addr);
+    Wire.write(0x80);  // command register 0x8040, high byte first
+    Wire.write(0x40);
+    Wire.write(0x05);  // enter sleep
+    cmdOk = (Wire.endTransmission() == 0);
+  }
+
+  // Reset held low whatever the command did: a GT911 that missed the sleep
+  // command is still stopped by its reset, which is the stronger of the two.
+  gpio_hold_dis(static_cast<gpio_num_t>(t.reset));
+  pinMode(t.reset, OUTPUT);
+  digitalWrite(t.reset, LOW);
+  gpio_hold_en(static_cast<gpio_num_t>(t.reset));
+  gpio_deep_sleep_hold_en();
+  LOG_INF("MAIN", "sleep: GT911 parked (addr 0x%02X, sleep cmd %s, RST%d held low)", static_cast<unsigned>(addr),
+          addr == 0 ? "skipped, no ACK" : (cmdOk ? "ok" : "FAILED"), static_cast<int>(t.reset));
+}
+#endif
+
+// Enter deep sleep mode.
+//
+// `message`, when given, replaces the sleep screen with a full-screen line of
+// text and turns quick resume off for this one sleep. It exists for the
+// low-voltage floor (T-2142): a device that went dark because its cell was
+// empty must say so, or the next power press that does nothing reads as a dead
+// board -- which is exactly the field report BUG-040 came from. Quick resume is
+// off because its frame would be the message, restored over a boot the rider
+// expected to land somewhere useful.
+//
+// `batteryCut` is the low-voltage cut and the boot guard's refusal: on a board
+// that can disconnect its cell (the T5 S3 Pro's charger) the last step is ship
+// mode instead of deep sleep, see lowVoltShipModeCut().
+void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, bool batteryCut = false) {
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // The wallet key goes first, before anything here can fail or take a lock. Deep
+  // sleep is a chip reset on wake, so RAM does not survive it -- but "the RAM is
+  // gone anyway" is an argument about what usually happens, and a key is wiped
+  // because it is asked to be, not because something else probably did it
+  // (docs/wallet-crypto.md, "The key's lifetime").
+  wallet::Session::instance().clear("sleep");
+#endif
+
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
-  APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
-  // Read from the live activity, before goToSleep() tears it down, for the same
-  // reason lastSleepFromReader is: afterwards there is nothing left to ask.
-  APP_STATE.lastSleepActivity =
-      activityManager.isMapActivity() ? CrossPointState::SLEEP_ACTIVITY_MAP : CrossPointState::SLEEP_ACTIVITY_OTHER;
+  if (!gLowVoltBootRefused) {
+    APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
+    // Read from the live activity, before goToSleep() tears it down, for the same
+    // reason lastSleepFromReader is: afterwards there is nothing left to ask.
+    APP_STATE.lastSleepActivity =
+        activityManager.isMapActivity() ? CrossPointState::SLEEP_ACTIVITY_MAP : CrossPointState::SLEEP_ACTIVITY_OTHER;
+  }
 
   const bool isQuickResumeSleep =
-      SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
-      (fromTimeout &&
-       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT);
+      message == nullptr &&
+      (SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
+       (fromTimeout &&
+        SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT));
   APP_STATE.showBootScreen = !isQuickResumeSleep;
 
   APP_STATE.saveToFile();
@@ -2588,7 +3624,15 @@ void enterDeepSleep(bool fromTimeout = false) {
   // Commit to sleeping before goToSleep() runs the outgoing activity's onExit():
   // a WiFi activity would otherwise silentRestart() here and reboot instead.
   deepSleepInProgress = true;
-  activityManager.goToSleep(fromTimeout);
+  if (message != nullptr) {
+    // HALF, not the message activity's default FAST: this frame is what the
+    // panel holds for the whole sleep, and a fast waveform over the map leaves
+    // the map ghosting through it.
+    activityManager.goToFullScreenMessage(message, EpdFontFamily::BOLD, HalDisplay::HALF_REFRESH);
+    activityManager.loop();  // render now -- same reason goToSleep() does
+  } else {
+    activityManager.goToSleep(fromTimeout);
+  }
 
   if (isQuickResumeSleep) {
     saveSleepFrameBuffer();
@@ -2618,7 +3662,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   // radio out of reset -- powered and on the card's bus, which is the exact
   // state this block exists to prevent.
   //
-  // The latch is the fix, and it is the vendor's own sequence
+  // The latch is half the vendor's own sequence
   // (LilyGo T5S3-4.7-e-paper-PRO, examples/factory/main/ui_port.cpp: sleep the
   // radio, drive NRESET low, hold the pad, then cut the rail). The matching
   // release lives in setup() -- a held pad ignores digitalWrite(), so without
@@ -2630,6 +3674,20 @@ void enterDeepSleep(bool fromTimeout = false) {
     gpio_deep_sleep_hold_en();
   }
 #endif
+#if defined(ENABLE_GNSS_CMD) || defined(ENABLE_LORA_CMD)
+  // The other half, and the step that was missing until 2026-12-10: cut the
+  // rail after the radio is parked and its reset is held. Without it the GNSS
+  // linger kept the rail up through a whole night's sleep
+  // (t5s3RailCutForSleep() has the measurement). The NRESET hold above stays:
+  // it is what keeps the radio off the card's bus if this write ever fails.
+  t5s3RailCutForSleep();
+#endif
+#if FREEINK_DEVICE_LILYGO
+  // After the rail cut: both run on the same I2C bus, and the expander write
+  // matters more if the bus is going to misbehave. t5s3TouchSleepForSleep()
+  // has the measurement.
+  t5s3TouchSleepForSleep();
+#endif
 
   halTiltSensor.deepSleep();
   // Inert on a board without one. The light is a hold away from being left on
@@ -2637,9 +3695,193 @@ void enterDeepSleep(bool fromTimeout = false) {
   // the pin does afterwards, so drive it off while the rail is still ours.
   frontlight.off();
   display.deepSleep();
+#ifndef SIMULATOR
+  // After the panel has its last frame and every peripheral is parked: the
+  // panel holds "Battery empty" with no power at all, and nothing is left
+  // mid-transaction when SYS goes.
+  if (batteryCut) lowVoltShipModeCut();  // returns only when it did not cut
+#else
+  (void)batteryCut;
+#endif
   LOG_DBG("MAIN", "Entering deep sleep");
 
   powerManager.startDeepSleep(gpio);
+}
+
+// ---- The low-voltage floor (T-2142) ----------------------------------------
+//
+// The decisions are in LowVoltageLadder.h, host-tested; this is the I/O around
+// them. Parent docs/BUGS.md BUG-040 has why it exists: three discharges on one
+// board ran to 2.5 to 2.6 V with nothing in this firmware reacting.
+//
+// What each rung does, and why that much and no more:
+//  - Warn: one popup. The rider may be minutes from a charger, and the battery
+//    icon reading 0 % already says the same thing to anyone who looks at it.
+//  - Shed: LoRa off and held off. It is the only radio here that serves
+//    nobody's position: BLE is the position source on a phone-fed board, the
+//    receiver on a T5 S3 Pro, and dropping either would turn the device into a
+//    paper map with no dot -- the one thing it exists to show. Wi-Fi is not
+//    touched: it only runs inside a screen the rider opened on purpose, and the
+//    cut tears it down anyway.
+//  - Cut: sleep with a message, before the hardware ends the discharge for us.
+//    On the T5 S3 Pro the cut opens the battery FET (BQ25896 ship mode,
+//    lowVoltShipModeCut()) when the charger reports no input, and deep-sleeps
+//    when it reports one. On the X4 deep sleep is a real battery disconnect
+//    already (HalPowerManager::startDeepSleep, the GPIO13 latch). Every other
+//    board deep-sleeps. The X3 has no battery cut in this tree: upstream left
+//    it out of the GPIO13 latch (HalPowerManager::startDeepSleep(), 9b388513),
+//    and whether its board has one is unread. See firmware
+//    docs/power-management.md, "The low-voltage floor".
+static lowvolt::Ladder gLowVoltLadder;
+static uint16_t gLowVoltLastMv = 0;
+static bool gLowVoltLastExt = false;
+// When the warning popup is due to be painted over. 0 = none showing.
+static uint32_t gLowVoltPopupClearAt = 0;
+
+#ifdef ENABLE_LOWVOLT_CMD
+// CMD:LOWVOLT SIM <mv>: a cell voltage the ladder reads instead of the real one,
+// with external power forced absent, because the host that sends the command is
+// on USB and the ladder ignores every sample taken with an input present.
+//
+// RTC_DATA_ATTR so it survives the cut's deep sleep and the boot guard can be
+// tested too -- and consumed by the first boot that reads it, so a simulated
+// empty cell can refuse exactly one boot and never lock a board out. A board
+// that cannot be woken is a board that has to be opened, and no board here is
+// ever opened (parent docs/hardware-policy.md).
+RTC_DATA_ATTR static uint16_t gLowVoltSimMv = 0;
+#endif
+
+// Returns true when the reading is the simulated one.
+static bool lowVoltReadCell(uint16_t& mv, bool& externalPower, bool consumeSim) {
+#ifdef ENABLE_LOWVOLT_CMD
+  if (gLowVoltSimMv != 0) {
+    mv = gLowVoltSimMv;
+    externalPower = false;
+    if (consumeSim) gLowVoltSimMv = 0;
+    return true;
+  }
+#else
+  (void)consumeSim;
+#endif
+  mv = powerManager.getBatteryMillivolts();
+  // isUsbConnected() falls back to "charging" on boards with no USB-detect
+  // line (X4 Pro, T5 S3 Pro). That misses one case: an input present while the
+  // charger declines to charge, which a cold cell under JEITA does. Then the
+  // ladder may cut a device that USB is actually running. Accepted: that is a
+  // nuisance on a flat cell, and the opposite mistake -- trusting an input that
+  // is not there -- is the one that runs a cell into the floor.
+  externalPower = gpio.isUsbConnected();
+  return false;
+}
+
+// The boot guard. Called once from setup(), after the display is up so the
+// refusal can be seen. On a refusal it does not return: the device goes back
+// to sleep showing why.
+static void lowVoltBootGuard() {
+  // The highest of five reads over about a second, not one read. One sample is
+  // what LowVoltageLadder.h argues against for the running ladder, and here it
+  // lands right after the splash refresh and SD mount; the highest is the read
+  // least depressed by load, which is the one a refusal should rest on. Review
+  // 2026-12-08.
+  uint16_t mv = 0;
+  bool ext = false;
+  // A simulated cell is one value; more reads would only fetch the real cell.
+  const bool simulated = lowVoltReadCell(mv, ext, /*consumeSim=*/true);
+  for (int i = 1; i < 5 && !ext && !simulated; ++i) {
+    delay(200);
+    uint16_t again = 0;
+    bool extAgain = false;
+    lowVoltReadCell(again, extAgain, /*consumeSim=*/false);
+    if (extAgain) ext = true;
+    if (lowvolt::plausible(again) && (!lowvolt::plausible(mv) || again > mv)) mv = again;
+  }
+  LOG_INF("LOWV", "boot: cell %u mV (highest of the boot reads), external power %d, clear above %u mV",
+          static_cast<unsigned>(mv), static_cast<int>(ext), static_cast<unsigned>(lowvolt::kBootClearMv));
+  if (!lowvolt::bootRefused(mv, ext)) return;
+  LOG_INF("LOWV", "boot refused: cell below the clear threshold, back to sleep");
+  gLowVoltBootRefused = true;
+  PowerLog::tick(/*force=*/true);  // the refusal is on the card, as rung 3
+  enterDeepSleep(false, tr(STR_BATTERY_EMPTY), /*batteryCut=*/true);
+}
+
+static void lowVoltTick() {
+  static uint32_t nextDueMs = 0;
+  const uint32_t now = millis();
+
+  if (gLowVoltPopupClearAt != 0 && static_cast<int32_t>(now - gLowVoltPopupClearAt) >= 0) {
+    gLowVoltPopupClearAt = 0;
+    activityManager.repaintAfterOverlay();
+  }
+
+  if (nextDueMs != 0 && static_cast<int32_t>(now - nextDueMs) < 0) return;
+  nextDueMs = now + lowvolt::kSampleMs;
+
+  uint16_t mv = 0;
+  bool ext = false;
+  lowVoltReadCell(mv, ext, /*consumeSim=*/false);
+  gLowVoltLastMv = mv;
+  gLowVoltLastExt = ext;
+
+  const lowvolt::Rung before = gLowVoltLadder.rung();
+  const lowvolt::Rung after = gLowVoltLadder.feed(mv, ext);
+  if (after == before) {
+    // A cut that a gauge write deferred (below) is retried on every sample.
+    if (after != lowvolt::Rung::Cut) return;
+  } else {
+    LOG_INF("LOWV", "rung %u -> %u at %u mV (external power %d)", static_cast<unsigned>(before),
+            static_cast<unsigned>(after), static_cast<unsigned>(mv), static_cast<int>(ext));
+  }
+
+  if (after == lowvolt::Rung::Ok) {
+    // Only external power releases a rung (LowVoltageLadder.h). The shed
+    // cleared every hold on the radio (meshStop()), and the map and the group
+    // screen ask for it only in onEnter(), so the screen that is up asks again
+    // -- otherwise a power bank plugged in mid-ride left the group radio down
+    // until the rider happened to leave and re-enter the map. Review 2026-12-08.
+    const bool wasShed = gLowVoltShed;
+    gLowVoltShed = false;
+    if (wasShed) activityManager.onLowVoltageReleased();
+    return;
+  }
+
+  if (after >= lowvolt::Rung::Shed && !gLowVoltShed) {
+    gLowVoltShed = true;
+#ifdef ENABLE_LORA_CMD
+    loraStop();
+#endif
+  }
+
+  if (after == lowvolt::Rung::Cut) {
+#ifndef SIMULATOR
+    // A gauge data-memory write in flight outranks the cut, as it outranks the
+    // sleep timer: a sequence cut off half-way leaves the gauge unsealed or
+    // half-configured (gaugeload::busy()). It finishes in seconds; the next
+    // sample retries.
+    if (gaugeload::busy()) {
+      LOG_INF("LOWV", "cut deferred: gauge write in flight");
+      return;
+    }
+#endif
+    // The next due row would never come: one now, so the card says rung 3.
+    PowerLog::tick(/*force=*/true);
+    enterDeepSleep(false, tr(STR_BATTERY_EMPTY), /*batteryCut=*/true);
+    return;  // not reached
+  }
+
+  // Warn or Shed, reached on this sample. Painted over after a few seconds:
+  // a popup left on the map would hide the map until the next redraw, which on
+  // a stopped rider may be never.
+  {
+    RenderLock lock;
+    GUI.drawPopup(renderer, tr(STR_BATTERY_LOW));
+  }
+  gLowVoltPopupClearAt = millis() + 5000;
+  if (gLowVoltPopupClearAt == 0) gLowVoltPopupClearAt = 1;
+}
+
+uint8_t lowvolt::currentRungForLog() {
+  if (gLowVoltBootRefused) return static_cast<uint8_t>(lowvolt::Rung::Cut);
+  return static_cast<uint8_t>(gLowVoltLadder.rung());
 }
 
 void setupDisplayAndFonts(bool seamless = false) {
@@ -2724,6 +3966,16 @@ void setup() {
   loraServiceBegin();
 #endif
 
+#if FREEINK_DEVICE_LILYGO
+  // Before gpio.begin(), which runs the GT911's reset-and-address dance:
+  // enterDeepSleep() holds TOUCH_RST low (t5s3TouchSleepForSleep()), a held pad
+  // ignores digitalWrite(), and without this release touch would never come back
+  // after a sleep. The hold outlives the wake, which is why it is released here
+  // and not left to the deep-sleep hold switch further down.
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && BoardConfig::ACTIVE.touch.reset >= 0) {
+    gpio_hold_dis(static_cast<gpio_num_t>(BoardConfig::ACTIVE.touch.reset));
+  }
+#endif
   gpio.begin();
   powerManager.begin();
   frontlight.begin();
@@ -2798,6 +4050,13 @@ void setup() {
     return;
   }
 
+  // Before anything else touches the card: the on-card root was "/trailink"
+  // (the old brand) and is now "/explorink" (CardRootMigration.h). Must run
+  // before any subsystem's lazy init can create something under the new
+  // root, or a partial write there could later look like a half-finished
+  // migration.
+  migrateCardRootDir();
+
   HalSystem::checkPanic();
 
   SETTINGS.loadFromFile();
@@ -2841,6 +4100,27 @@ void setup() {
   const auto wakeupReason = gpio.getWakeupReason();
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
+#if FREEINK_DEVICE_LILYGO
+      // **A cold boot on the T5 S3 Pro is never a power-button wake, so there
+      // is no hold to verify.** The firmware's power button is BOOT (GPIO0),
+      // and it wakes the chip from deep sleep (ESP_RST_DEEPSLEEP). A
+      // POWERON reset means the charger has just switched the rail on: the
+      // PWR button (S4, on the BQ25896's QON pin, no MCU pin at all) or a USB
+      // plug ending ship mode, or a cell being attached. The getWakeupReason()
+      // rule that calls POWERON without USB-detect a power-button wake was
+      // written for boards whose power button is an MCU pin; this board has
+      // no USB-detect line, so a USB plug lands here too. Verifying a BOOT
+      // hold here sent every ship-mode wake straight back to deep sleep
+      // without a repaint, measured on t5s3pro-b 2026-12-08: S4 held 3 s and
+      // a USB plug both left "Battery empty" on the panel, and the plug's log
+      // ended at "Verifying power button press duration". Nor could the rider
+      // hold BOOT through it: GPIO0 low at a power-on reset is the ROM's
+      // download mode.
+      if (BoardConfig::ACTIVE.board == BoardConfig::Board::LilyGoT5S3 && esp_reset_reason() == ESP_RST_POWERON) {
+        LOG_INF("MAIN", "Cold boot from the charger (PWR/QON, USB or a cell): no hold to verify");
+        break;
+      }
+#endif
       LOG_DBG("MAIN", "Verifying power button press duration");
       if (!gpio.verifyPowerButtonWakeup(powerHoldDurationMs(),
                                         SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP)) {
@@ -2952,6 +4232,18 @@ void setup() {
       break;
   }
 
+  // After the display is up, so a refusal can be read, and before any activity
+  // is entered, so nothing has started that the refusal would interrupt.
+  // Recovery mode is exempt: it exists for a device that cannot otherwise be
+  // reflashed, and it runs on whatever power the rider can give it. A silent
+  // reboot is exempt too: the device was running a moment ago under the running
+  // ladder, which needs a sustained minute below the cut, and leaving the Wi-Fi
+  // screen (silentRestart()) must not turn one loaded read into "Battery empty".
+  // Review 2026-12-08.
+  if (!recoveryFirmwareMode && !isSilentReboot) {
+    lowVoltBootGuard();
+  }
+
   if (recoveryFirmwareMode) {
     // Skip normal home/reader routing: jump straight into the SD firmware picker.
     activityManager.replaceActivity(
@@ -3013,6 +4305,288 @@ void setup() {
   waitForPowerRelease();
   allowSleepAt = millis() + 2000;
 }
+
+namespace {
+
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+// Compiled only where CMD:WALLETBENCH itself is, which is also the only caller.
+// It reads wallet asset headers, so a build without the wallet (env:simulator)
+// cannot compile it either.
+// --- CMD:WALLETBENCH -------------------------------------------------------
+//
+// Measures what a design-B wallet window actually costs off the card. Design B
+// stores one whole-page image per zoom level in panel-native order and blits an
+// arbitrary window out of it, which turns one 48,000-byte sequential read into
+// 480 strided reads of one panel row each. Whether that is affordable is the
+// only thing standing between B and pre-cut overlapping tiles
+// (docs/wallet-viewer.md, "Whole-screen paging was rejected").
+//
+// Three modes, same file, same window:
+//
+//   windowed    480 reads of rowBytes at `stride`, straight into the framebuffer.
+//               Design B's real per-frame cost.
+//   sequential  one read of the whole framebuffer from the payload start. The
+//               baseline the ratio is against -- what tiles cost today.
+//   oversized   the same 480 rows, but pulling 512 bytes per row and keeping the
+//               rowBytes that matter. Asked whether the card's block size
+//               dominates; answered something else and more useful -- measured at
+//               613 ms against 283, because a 512-byte read over a 322-byte stride
+//               overshoots the row and every read is followed by a *backward*
+//               seek. Seek direction costs, block size did not enter into it
+//               (docs/wallet-viewer.md, "Two beliefs the numbers corrected").
+//   stream      the window's whole row range read sequentially, no seeks at all:
+//               rows * stride bytes through a small chunk buffer, lifting rowBytes
+//               out of each row on the way past. 480 x 322 = 154,560 bytes instead
+//               of 48,000, but at the sequential rate rather than the strided one.
+//               Estimated ~211 ms against the measured 283. A candidate, not the
+//               shipped path -- the shipped path is `windowed` until this is
+//               measured to beat it.
+//
+// What it does NOT measure, and must not be read as measuring: any decrypt (P1
+// has none), any panel refresh (deliberately outside the timed section -- a FAST
+// waveform is 500 ms and would swamp the card entirely), the cost of opening the
+// file (opened once, outside the timing, which is what design B would do too),
+// more than one file, or more than one card.
+//
+// Usage: CMD:WALLETBENCH <path-under-/explorink> <stride> <x> <y> <iters>
+//   stride  bytes per row of the source image (not the panel's rowBytes)
+//   x, y    window origin in native pixels; x must be a multiple of 8, because
+//           an 8-aligned window is the whole reason B needs no bit rotation
+//   iters   1..kWalletBenchMaxIters
+
+constexpr int kWalletBenchMaxIters = 32;
+constexpr size_t kWalletBenchOversizedRead = 512;
+constexpr int kWalletBenchModes = 4;
+
+// Both static, not stack. The 512-byte buffer is over the 256-byte guidance for a
+// stack buffer in this tree, and the sample array wants to outlive the RenderLock
+// scope so the summary can be printed with the lock released. 512 + 4 * 32 * 4 =
+// 1,024 bytes of .bss, and no heap at all -- the point of the exercise is the
+// card, not the allocator. Modes 3 and 4 share the one buffer; they never run at
+// the same time.
+uint8_t walletBenchScratch[kWalletBenchOversizedRead];
+uint32_t walletBenchSamples[kWalletBenchModes][kWalletBenchMaxIters];
+
+uint32_t walletBenchMedian(uint32_t* samples, const int count) {
+  // Insertion sort in place: count is at most 32 and this runs once, after the
+  // timed section.
+  for (int i = 1; i < count; ++i) {
+    const uint32_t key = samples[i];
+    int j = i - 1;
+    while (j >= 0 && samples[j] > key) {
+      samples[j + 1] = samples[j];
+      --j;
+    }
+    samples[j + 1] = key;
+  }
+  return count % 2 == 1 ? samples[count / 2] : (samples[count / 2 - 1] + samples[count / 2]) / 2;
+}
+
+void walletBenchReport(const char* mode, uint32_t* samples, const int count, const size_t payloadBytes,
+                       const size_t readBytes) {
+  uint32_t total = 0;
+  for (int i = 0; i < count; ++i) total += samples[i];
+  const uint32_t lo = *std::min_element(samples, samples + count);
+  const uint32_t hi = *std::max_element(samples, samples + count);
+  const uint32_t med = walletBenchMedian(samples, count);  // sorts in place; do this last
+  const double kbps = med > 0 ? (static_cast<double>(payloadBytes) * 1000.0) / static_cast<double>(med) : 0.0;
+  logSerial.printf(
+      "WALLETBENCH mode=%s total_ms=%.2f min_ms=%.2f med_ms=%.2f max_ms=%.2f payload_kbps=%.1f read_bytes=%u\n", mode,
+      total / 1000.0, lo / 1000.0, med / 1000.0, hi / 1000.0, kbps, static_cast<unsigned>(readBytes));
+}
+
+void walletBenchRun(const char* relPath, const uint32_t stride, const uint32_t originX, const uint32_t originY,
+                    int iters) {
+  if (iters < 1) iters = 1;
+  if (iters > kWalletBenchMaxIters) iters = kWalletBenchMaxIters;
+
+  if (!renderer.hasFrameBuffer()) {
+    logSerial.printf("WALLETBENCH_ERR no framebuffer\n");
+    return;
+  }
+  const uint32_t rowBytes = display.getDisplayWidthBytes();
+  const uint32_t rows = display.getDisplayHeight();
+  const size_t bufferBytes = display.getBufferSize();
+  uint8_t* const fb = renderer.getFrameBuffer();
+
+  if ((originX % 8) != 0) {
+    // Not a limitation of the card: a window that does not start on a byte
+    // needs every row bit-rotated, which is the cost design B exists to avoid.
+    logSerial.printf("WALLETBENCH_ERR x=%lu is not a multiple of 8\n", static_cast<unsigned long>(originX));
+    return;
+  }
+  const uint32_t xByte = originX / 8;
+  if (stride < xByte + rowBytes) {
+    logSerial.printf("WALLETBENCH_ERR stride=%lu too small for x=%lu + %lu row bytes\n",
+                     static_cast<unsigned long>(stride), static_cast<unsigned long>(originX),
+                     static_cast<unsigned long>(rowBytes));
+    return;
+  }
+
+  // The same rule the BLE receiver applies to a sender's path, not a second copy
+  // of it: `..` is how a relative path walks out of the card root, and this
+  // command opens whatever it is handed. A benchmark is still a file-read
+  // primitive on a device somebody else may be holding
+  // (parent repo CLAUDE.md, "Security: think about a stolen or physically-accessed
+  // device").
+  if (!MapTransferReceiver::relPathIsSafe(relPath, strlen(relPath))) {
+    logSerial.printf("WALLETBENCH_ERR path must be relative, with no .. component\n");
+    return;
+  }
+
+  char path[128];
+  if (snprintf(path, sizeof(path), "/explorink/%s", relPath) >= static_cast<int>(sizeof(path))) {
+    logSerial.printf("WALLETBENCH_ERR path too long\n");
+    return;
+  }
+
+  HalFile file;
+  if (!Storage.openFileForRead("WBENCH", path, file)) {
+    logSerial.printf("WALLETBENCH_ERR cannot open %s\n", path);
+    return;
+  }
+  const size_t fileBytes = file.size();
+
+  // Skip a wallet asset header if there is one. Reuses the reader's own parse
+  // (src/activities/wallet/WalletAsset.h) rather than assuming an offset: a
+  // whole-page image for design B is not a panel-sized asset, so the panel gate
+  // would refuse it, but its header is the same one -- 32 bytes, or 48 for an
+  // asset this device sealed (WalletAsset.h, kAssetMagicSealed).
+  uint32_t base = 0;
+  uint8_t head[wallet::kAssetHeaderMaxBytes];
+  size_t headLen = 0;
+  wallet::AssetHeader header;
+  if (wallet::readAssetHeaderBytes(file, head, headLen) && wallet::parseAssetHeader(head, headLen, header)) {
+    base = static_cast<uint32_t>(header.payloadOffset());
+  }
+
+  const uint64_t lastRowEnd =
+      static_cast<uint64_t>(base) + static_cast<uint64_t>(originY + rows - 1) * stride + xByte + rowBytes;
+  if (lastRowEnd > fileBytes) {
+    logSerial.printf("WALLETBENCH_ERR window runs past EOF: needs %llu bytes, file is %u\n",
+                     static_cast<unsigned long long>(lastRowEnd), static_cast<unsigned>(fileBytes));
+    file.close();
+    return;
+  }
+  if (base + bufferBytes > fileBytes) {
+    logSerial.printf("WALLETBENCH_ERR file too small for the sequential baseline\n");
+    file.close();
+    return;
+  }
+
+  // A legend, so the three lines below need no doc to read: the min/med/max are
+  // per frame, one frame being one whole window.
+  logSerial.printf("WALLETBENCH fields=total_ms,min|med|max_ms_per_frame,payload_kbps,read_bytes\n");
+  logSerial.printf("WALLETBENCH file=%s bytes=%u base=%lu stride=%lu win=%lu,%lu rows=%lu rowbytes=%lu iters=%d\n",
+                   path, static_cast<unsigned>(fileBytes), static_cast<unsigned long>(base),
+                   static_cast<unsigned long>(stride), static_cast<unsigned long>(originX),
+                   static_cast<unsigned long>(originY), static_cast<unsigned long>(rows),
+                   static_cast<unsigned long>(rowBytes), iters);
+
+  size_t oversizedRead = 0;
+  size_t streamRead = 0;
+  bool shortRead = false;
+
+  {
+    // The framebuffer is the destination and the render task owns it too. Held
+    // across every iteration of every mode: nothing may repaint in the middle of
+    // a measurement, and the summary is printed after the lock goes away so CDC
+    // writes are outside both the lock and the timing.
+    RenderLock lock;
+
+    for (int i = 0; i < iters; ++i) {
+      // 1. windowed
+      const uint32_t t0 = micros();
+      for (uint32_t r = 0; r < rows; ++r) {
+        const uint32_t off = base + (originY + r) * stride + xByte;
+        if (!file.seekSet(off) || file.read(fb + r * rowBytes, rowBytes) != static_cast<int>(rowBytes)) {
+          shortRead = true;
+          break;
+        }
+      }
+      walletBenchSamples[0][i] = micros() - t0;
+
+      // 2. sequential baseline, from the payload start
+      const uint32_t t1 = micros();
+      if (!file.seekSet(base) || file.read(fb, bufferBytes) != static_cast<int>(bufferBytes)) shortRead = true;
+      walletBenchSamples[1][i] = micros() - t1;
+
+      // 3. oversized row reads
+      size_t pulled = 0;
+      const uint32_t t2 = micros();
+      for (uint32_t r = 0; r < rows; ++r) {
+        const uint32_t off = base + (originY + r) * stride + xByte;
+        size_t want = kWalletBenchOversizedRead;
+        if (off + want > fileBytes) want = fileBytes - off;
+        if (!file.seekSet(off)) {
+          shortRead = true;
+          break;
+        }
+        const int got = file.read(walletBenchScratch, want);
+        if (got < static_cast<int>(rowBytes)) {
+          shortRead = true;
+          break;
+        }
+        pulled += static_cast<size_t>(got);
+        memcpy(fb + r * rowBytes, walletBenchScratch, rowBytes);
+      }
+      walletBenchSamples[2][i] = micros() - t2;
+      oversizedRead = pulled;
+
+      // 4. sequential stream over the window's row range, no seeks after the first
+      size_t streamed = 0;
+      const uint32_t t3 = micros();
+      {
+        uint32_t pos = base + originY * stride + xByte;
+        if (!file.seekSet(pos)) shortRead = true;
+        for (uint32_t r = 0; r < rows && !shortRead; ++r) {
+          const uint32_t rowWant = base + (originY + r) * stride + xByte;
+          // Walk forward to this row's window by reading, never by seeking. That
+          // is the whole idea: the card is fast in a straight line.
+          while (pos < rowWant) {
+            size_t skip = rowWant - pos;
+            if (skip > sizeof(walletBenchScratch)) skip = sizeof(walletBenchScratch);
+            const int got = file.read(walletBenchScratch, skip);
+            if (got <= 0) {
+              shortRead = true;
+              break;
+            }
+            pos += static_cast<uint32_t>(got);
+            streamed += static_cast<size_t>(got);
+          }
+          if (shortRead) break;
+          if (file.read(fb + r * rowBytes, rowBytes) != static_cast<int>(rowBytes)) {
+            shortRead = true;
+            break;
+          }
+          pos += rowBytes;
+          streamed += rowBytes;
+        }
+      }
+      walletBenchSamples[3][i] = micros() - t3;
+      streamRead = streamed;
+    }
+  }
+
+  file.close();
+
+  walletBenchReport("windowed", walletBenchSamples[0], iters, bufferBytes, bufferBytes);
+  walletBenchReport("sequential", walletBenchSamples[1], iters, bufferBytes, bufferBytes);
+  walletBenchReport("oversized", walletBenchSamples[2], iters, bufferBytes, oversizedRead);
+  walletBenchReport("stream", walletBenchSamples[3], iters, bufferBytes, streamRead);
+  logSerial.printf("WALLETBENCH note=no-decrypt,no-refresh,file-kept-open,one-file,one-card,fixed-mode-order\n");
+  if (shortRead) {
+    logSerial.printf("WALLETBENCH_ERR a read came up short -- the numbers above are not trustworthy\n");
+    return;
+  }
+  // The framebuffer now holds whatever the last read left in it and the panel
+  // still shows the previous frame. Nothing refreshes here on purpose; the next
+  // activity repaint fixes it.
+  logSerial.printf("WALLETBENCH_OK\n");
+}
+#endif  // ENABLE_WALLET_TEST_CMDS
+
+}  // namespace
 
 void loop() {
   static unsigned long maxLoopDuration = 0;
@@ -3196,9 +4770,12 @@ void loop() {
       if (cmd == "SCREENSHOT_GRAY") {
         // Grey is not in any buffer to dump: the planes are streamed to the
         // controller band by band and the scratch is freed, and in the
-        // framebuffer a grey pixel is *black*. So the planes are re-rendered
-        // here from the last grey frame's own draw callback -- bit-identical to
-        // what the panel got, 8 KB of scratch, no 96 KB shadow.
+        // framebuffer a grey pixel is *black*. So the planes are produced again
+        // here from whatever put grey on the panel -- the last grey frame's own
+        // draw callback, or, for a page whose planes were baked by the generator
+        // and never drawn (the wallet), a producer that re-reads them off the
+        // card. Both are bit-identical to what the panel got, both cost the same
+        // 8 KB band, and neither keeps a 96 KB shadow.
         //
         // Wire format:
         //   SCREENSHOT_GRAY_START:<totalBytes>:<planeBytes>:<exact 0|1>\n
@@ -3364,7 +4941,85 @@ void loop() {
           SETTINGS.saveToFile();
           logSerial.printf("SETTING_OK:%s=%u\n", key.c_str(), static_cast<unsigned>(*target));
         }
+      } else if (cmd == "BLEMTU" || cmd.startsWith("BLEMTU ")) {
+        // Bench only, under the same flag as SETTING: the ATT MTU the next
+        // BlePositionServer::begin() offers, so one build is measured at two
+        // MTUs (T-2116). Not persisted; a reboot returns the build's own value.
+        // It changes nothing a rider could notice but the transfer rate, and
+        // still stays out of release builds with the flag that gates it.
+        //   CMD:BLEMTU 256  ->  BLEMTU_OK:256    CMD:BLEMTU 0  ->  build default
+        //   CMD:BLEMTU      ->  BLEMTU_OK:<current>   anything else -> BLEMTU_ERR
+        String value = cmd.length() > 6 ? cmd.substring(7) : String("");
+        value.trim();
+        bool valid = true;
+        long v = 0;
+        if (value.length() > 0) {
+          // Digits only: toInt() reads garbage as 0, which would silently put
+          // the build default back.
+          for (unsigned i = 0; i < value.length(); ++i) {
+            if (value[i] < '0' || value[i] > '9') valid = false;
+          }
+          v = valid && value.length() <= 3 ? value.toInt() : -1;
+          valid = v == 0 || (v >= 23 && v <= 517);
+        }
+        if (!valid) {
+          logSerial.printf("BLEMTU_ERR:want 0 or 23-517\n");
+        } else {
+          if (value.length() > 0) freeink::BlePositionServer::setBenchPreferredMtu(static_cast<uint16_t>(v));
+          logSerial.printf("BLEMTU_OK:%u\n", static_cast<unsigned>(freeink::BlePositionServer::benchPreferredMtu()));
+        }
 #endif  // ENABLE_SETTING_CMD
+#ifdef ENABLE_PATTERNLOCK_CMD
+      } else if (cmd.startsWith("PATTERNLOCK ")) {
+        // The bench harness for the pattern gate (PatternLockActivity). The screen
+        // owns no secret by design, so there is nothing on the device to unlock
+        // against until a caller (the wallet, a device lock) brings its own
+        // verifier -- and until then the only way to put the screen on a panel is
+        // to hand it an expected pattern from the host.
+        //
+        //   CMD:PATTERNLOCK 56789        -> PATTERNLOCK_OK, screen pushed
+        //   CMD:PATTERNLOCK 5678 auto    -> same, with auto-submit on
+        //   CMD:PATTERNLOCK 0145         -> PATTERNLOCK_ERR:malformed (a diagonal)
+        //
+        // It reads nothing and writes nothing, which is why the refusal below is
+        // about the pattern's shape and not about ownership. Devel envs only all
+        // the same: a harness has no business in a release image (platformio.ini,
+        // "What a stranger gets").
+        String rest = cmd.substring(12);
+        rest.trim();
+        const int space = rest.indexOf(' ');
+        String expected = space < 0 ? rest : rest.substring(0, space);
+        String mode = space < 0 ? String("") : rest.substring(space + 1);
+        expected.trim();
+        mode.trim();
+        if (!patternlock::isWellFormed(expected.c_str(), patternlock::startCellOf(expected.c_str()))) {
+          // Refusing here rather than on the panel: a pattern the screen cannot
+          // produce would be a gate nobody can pass, and that reads on hardware as
+          // a broken screen rather than as a typo in the command.
+          logSerial.printf("PATTERNLOCK_ERR:malformed\n");
+        } else {
+          const std::string want = expected.c_str();
+          PatternLockActivity::Config config;
+          config.autoSubmit = mode == "auto";
+          // The gate must start where the stored pattern starts, or nothing a
+          // rider enters can match it (patternlock::startCellOf).
+          config.startCell = patternlock::startCellOf(want.c_str());
+          // The harness has no rate limiter, so it only reports the walk the way
+          // a real caller would have to count it.
+          config.onEntryEnded = [] { logSerial.printf("PATTERNLOCK_ENTRY_ENDED\n"); };
+          activityManager.pushActivity(std::make_unique<PatternLockActivity>(
+              renderer, mappedInputManager, config, [want](const char* path, bool speculative) {
+                // A literal compare, which is exactly what a bench harness should
+                // be: no key derivation, no failure counter, nothing persisted. A
+                // real caller's verifier is where those live.
+                const bool ok = want == path;
+                logSerial.printf("PATTERNLOCK_TRY:%s:%s\n", speculative ? "auto" : "confirm", ok ? "ok" : "wrong");
+                return ok ? PatternLockActivity::Verdict::Ok : PatternLockActivity::Verdict::Wrong;
+              }));
+          logSerial.printf("PATTERNLOCK_OK:%u points, start %u, auto %d\n", (unsigned)want.size(),
+                           (unsigned)config.startCell, config.autoSubmit ? 1 : 0);
+        }
+#endif  // ENABLE_PATTERNLOCK_CMD
 #ifdef ENABLE_BUTTON_CMD
       } else if (cmd == "BUTTON" || cmd.startsWith("BUTTON ")) {
         // Press a hardware button from the host. Every screen that is not the
@@ -3556,6 +5211,361 @@ void loop() {
         }
         LOG_DBG("MAIN", "goToMap() returned");
         logSerial.printf("GOTO_MAP_OK\n");
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+        // Both of these are bench instruments and neither is read-only in the sense
+        // the security rule means. WALLETBENCH opens any file under the card root and
+        // reports its read timings; GOTO_WALLET puts the wallet on the panel, and
+        // CMD:SCREENSHOT is ungated -- so on a release build a cable would read an
+        // unlocked rider's documents off the glass. Devel-only is the default a new
+        // command gets until widening it is a deliberate decision (parent repo
+        // CLAUDE.md, "Security: think about a stolen or physically-accessed device";
+        // docs/security-model.md).
+      } else if (cmd.startsWith("WALLETBENCH ")) {
+        // Card-read benchmark for the wallet's pan design. powerManager
+        // .setPowerSaving(false) already ran for every CMD above -- at 10 MHz
+        // every one of these numbers would be a lie.
+        char relPath[96] = {0};
+        unsigned long strideArg = 0;
+        unsigned long xArg = 0;
+        unsigned long yArg = 0;
+        int itersArg = 0;
+        if (sscanf(cmd.c_str(), "WALLETBENCH %95s %lu %lu %lu %d", relPath, &strideArg, &xArg, &yArg, &itersArg) != 5) {
+          logSerial.printf("WALLETBENCH_ERR usage: CMD:WALLETBENCH <path-under-/explorink> <stride> <x> <y> <iters>\n");
+        } else {
+          walletBenchRun(relPath, static_cast<uint32_t>(strideArg), static_cast<uint32_t>(xArg),
+                         static_cast<uint32_t>(yArg), itersArg);
+        }
+      } else if (cmd == "GOTO_WALLET" || cmd.startsWith("GOTO_WALLET ")) {
+        // The wallet was three button presses deep: Down, Down, Select, and then a
+        // walk back into it after every asset push. That made every verification
+        // round cost a person standing at the device, which is how a screen ends up
+        // checked once and never again -- the same reason GOTO_TILESYNC below
+        // exists.
+        //
+        // With an item and a code index a host script can land directly on one code
+        // and screenshot it, which is what the P2 code screen needs and cannot get
+        // any other way (docs/wallet-viewer.md, "CMD:GOTO_WALLET").
+        //
+        // Power saving is already off for every CMD: above. The wallet opens no
+        // radio at all, so the NimBLE hang GOTO_MAP guards against cannot apply
+        // here -- it inherits the same call for consistency, not necessity.
+        int itemArg = -1;
+        int codeArg = -1;
+        String args = cmd.substring(11);
+        args.trim();
+        if (!wallet::parseGotoWalletArgs(args.c_str(), itemArg, codeArg)) {
+          // Refused, not coerced: a mistyped index must not silently show document 0.
+          logSerial.printf("GOTO_WALLET_ERR usage: CMD:GOTO_WALLET [<item> [<code>]]\n");
+        } else {
+          LOG_DBG("MAIN", "CMD:GOTO_WALLET received, item %d code %d", itemArg, codeArg);
+          activityManager.goToWallet(itemArg, codeArg);
+          LOG_DBG("MAIN", "goToWallet() returned");
+          // OK means the request was well formed and the screen is armed. Whether the
+          // index exists is only knowable once WalletActivity has read the manifest,
+          // which happens after this returns -- it logs GOTO_WALLET: no item N and
+          // says so on the panel. Same shape as GOTO_MAP, which does not check that
+          // its route path exists either.
+          logSerial.printf("GOTO_WALLET_OK item=%d code=%d\n", itemArg, codeArg);
+        }
+      } else if (cmd == "SYNCSELFTEST") {
+        // The sync channel's mbedtls binding against the published Noise_IK
+        // vector, responder side, on this chip (T-2098). The host suite checks
+        // the same vector through OpenSSL and cannot reach mbedtls; this is the
+        // other half, plus the two numbers the host cannot give: the handshake
+        // time and the heap low-water during it (docs/sync-channel.md, "What the
+        // host cannot reach"). Read-only, but it is a bench instrument, so it
+        // stays with the other wallet test commands, out of every release env.
+        uint32_t micros = 0;
+        uint32_t heapBefore = 0;
+        uint32_t heapMin = 0;
+        const bool ok = syncdevice::selfTest(micros, heapBefore, heapMin);
+        logSerial.printf("SYNCSELFTEST_%s handshake_us=%lu heap_free=%lu heap_min=%lu\n", ok ? "OK" : "FAIL",
+                         static_cast<unsigned long>(micros), static_cast<unsigned long>(heapBefore),
+                         static_cast<unsigned long>(heapMin));
+      } else if (cmd.startsWith("WALLETPROVISION ")) {
+        // ## TEST PATH. Not how a device gets provisioned in the end.
+        //
+        // The wallet key and the pattern are supposed to arrive from the phone over BLE
+        // (P4/P6). That app does not exist, so the laptop writes provision.json and
+        // this command pushes it in -- which means the key crosses a USB cable in the
+        // clear and is visible in any serial log of this session. It is a test seam
+        // and the log says so every time it runs.
+        //
+        // Replaced by BLE provisioning; when that lands, this goes.
+        char keyHex[80] = {0};
+        char patternText[16] = {0};
+        char saltHex[48] = {0};
+        unsigned long itersArg = 0;
+        char forceArg[16] = {0};
+        const int fields = sscanf(cmd.c_str(), "WALLETPROVISION %79s %15s %47s %lu %15s", keyHex, patternText, saltHex,
+                                  &itersArg, forceArg);
+        if (fields < 4) {
+          logSerial.printf(
+              "WALLETPROVISION_ERR usage: CMD:WALLETPROVISION <keyhex64> <pattern> <salthex32> <iters> [force]\n");
+        } else {
+          const bool force = fields >= 5 && strcmp(forceArg, "force") == 0;
+          LOG_ERR("MAIN", "*** TEST PATH: CMD:WALLETPROVISION carries the wallet key in the clear over USB. ***");
+          LOG_ERR("MAIN",
+                  "*** Replaced by BLE provisioning (P4/P6). Never use it on a device holding real papers. ***");
+          uint8_t key[wallet::kWalletKeyLen];
+          uint8_t salt[wallet::kPbkdf2SaltLen];
+          char pattern[wallet::kPatternBufBytes];
+          size_t patternLen = 0;
+          const bool keyOk = wallet::hexToBytes(keyHex, key, sizeof(key));
+          const bool saltOk = wallet::hexToBytes(saltHex, salt, sizeof(salt));
+          const bool patternOk = wallet::normalisePattern(patternText, pattern, sizeof(pattern), patternLen);
+          // Geometry is checked separately from the alphabet so the two refusals
+          // read differently: "not hex of the right length" is a typo, "not a path
+          // this grid can walk" is a diagonal or a jump, and a host script fixing
+          // one is not fixing the other.
+          const bool walkableOk =
+              patternOk && patternlock::isWellFormed(pattern, patternlock::startCellOf(pattern),
+                                                     wallet::kPatternMinPoints, wallet::kPatternMaxPoints);
+          if (!keyOk) {
+            logSerial.printf("WALLETPROVISION_ERR key must be %u hex characters\n",
+                             static_cast<unsigned>(wallet::kWalletKeyLen * 2));
+          } else if (!saltOk) {
+            logSerial.printf("WALLETPROVISION_ERR salt must be %u hex characters\n",
+                             static_cast<unsigned>(wallet::kPbkdf2SaltLen * 2));
+          } else if (!patternOk) {
+            logSerial.printf("WALLETPROVISION_ERR pattern must be %u-%u cells of 0-9a-f\n",
+                             static_cast<unsigned>(wallet::kPatternMinPoints),
+                             static_cast<unsigned>(wallet::kPatternMaxPoints));
+          } else if (!walkableOk) {
+            logSerial.printf("WALLETPROVISION_ERR pattern is not a walk on the 4x4 grid (no diagonals, no jumps)\n");
+          } else if (itersArg == 0 || itersArg > wallet::kMaxProvisionIterations) {
+            logSerial.printf("WALLETPROVISION_ERR iterations must be 1..%lu\n",
+                             static_cast<unsigned long>(wallet::kMaxProvisionIterations));
+          } else {
+            // Timed around the provisioning itself rather than with a second PBKDF2 run:
+            // the derivation inside it is the same work an unlock pays, and running it
+            // twice would double a wait that already blocks the main loop.
+            const uint32_t startedUs = micros();
+            const bool ok = wallet::KeyStore::provision(key, pattern, patternLen, salt, sizeof(salt),
+                                                        static_cast<uint32_t>(itersArg), force);
+            const uint32_t micros1 = micros() - startedUs;
+            wallet::secureWipe(key, sizeof(key));
+            wallet::secureWipe(pattern, sizeof(pattern));
+            if (ok) {
+              // Provisioning invalidates any session key: it may be a different wallet.
+              wallet::Session::instance().clear("provisioned");
+              // provision_us is PBKDF2 plus the wrap plus the NVS writes -- an upper bound
+              // on what an unlock costs, not the clean PBKDF2 figure. For that, use
+              // CMD:WALLETPBKDF2.
+              logSerial.printf("WALLETPROVISION_OK iters=%lu provision_us=%lu\n", itersArg,
+                               static_cast<unsigned long>(micros1));
+            } else {
+              logSerial.printf("WALLETPROVISION_ERR refused (already provisioned? pass 'force')\n");
+            }
+          }
+        }
+      } else if (cmd.startsWith("WALLETPBKDF2 ")) {
+        // The measurement the format doc is waiting for. Its 50,000 iterations came
+        // off a laptop rate and is explicitly unverified; this times the real thing on
+        // the chip, at full clock (power saving is already off for every CMD: above --
+        // at 10 MHz the number would be a lie, docs/power-management.md).
+        //
+        // Capped: this runs to completion inside the main loop and the task watchdog
+        // panics after 5 s (sdkconfig.defaults, CONFIG_ESP_TASK_WDT_TIMEOUT_S=5). The
+        // answer being looked for is the largest count under 1 s, so the cap is never in
+        // the way -- and if a run does trip the watchdog, the reboot IS the answer that
+        // the count is too large.
+        unsigned long itersArg = 0;
+        if (sscanf(cmd.c_str(), "WALLETPBKDF2 %lu", &itersArg) != 1 || itersArg == 0 ||
+            itersArg > wallet::kMaxProvisionIterations) {
+          logSerial.printf("WALLETPBKDF2_ERR usage: CMD:WALLETPBKDF2 <iterations up to %lu>\n",
+                           static_cast<unsigned long>(wallet::kMaxProvisionIterations));
+        } else {
+          const uint32_t elapsed = wallet::timePbkdf2Micros(static_cast<uint32_t>(itersArg));
+          const unsigned long perSecond =
+              elapsed > 0 ? static_cast<unsigned long>((itersArg * 1000000ULL) / elapsed) : 0;
+          logSerial.printf("WALLETPBKDF2_OK iters=%lu us=%lu ms=%lu iters_per_s=%lu\n", itersArg,
+                           static_cast<unsigned long>(elapsed), static_cast<unsigned long>(elapsed / 1000), perSecond);
+        }
+      } else if (cmd.startsWith("WALLETUNLOCK ")) {
+        // ## TEST PATH. The same two warnings as WALLETPROVISION apply.
+        //
+        // Pattern entry is a walk on a grid driven by four physical buttons, so
+        // without this nobody can verify the whole crypto path -- manifest decrypt,
+        // asset decrypt, the wrong-key refusal, the code screen on an encrypted tree
+        // -- unless a person is standing at the device. That is precisely the list the
+        // host tests cannot reach (docs/wallet-crypto.md).
+        //
+        // It drives the REAL path: KeyStore::tryUnlock(), the same call the gate's
+        // verifier makes, with the same unwrap, the same rate limiter and the same
+        // session. A command that installed K directly would verify nothing about the
+        // thing it is meant to verify.
+        //
+        // The argument is the gate's own encoding, start cell first:
+        // `CMD:WALLETUNLOCK 56789abcd`. `CMD:WALLETSTATUS` prints the start cell this
+        // device expects, which is the one character no walk can choose.
+        char patternText[16] = {0};
+        if (sscanf(cmd.c_str(), "WALLETUNLOCK %15s", patternText) != 1) {
+          logSerial.printf("WALLETUNLOCK_ERR usage attempts=%u\n", static_cast<unsigned>(wallet::KeyStore::failures()));
+        } else {
+          LOG_ERR("MAIN", "*** TEST PATH: CMD:WALLETUNLOCK opened the wallet from the host, not from a person. ***");
+          LOG_ERR("MAIN",
+                  "*** The pattern crossed a USB cable in the clear. Replaced by nothing -- it is a test seam. ***");
+          uint32_t unwrapMicros = 0;
+          uint32_t waitMs = 0;
+          uint8_t failures = 0;
+          const wallet::UnlockResult result = wallet::KeyStore::tryUnlock(patternText, unwrapMicros, failures, waitMs);
+          // The typed pattern does not get to stay in the command buffer.
+          wallet::secureWipe(patternText, sizeof(patternText));
+          if (result == wallet::UnlockResult::Ok) {
+            logSerial.printf("WALLETUNLOCK_OK unwrap_us=%lu\n", static_cast<unsigned long>(unwrapMicros));
+          } else {
+            // attempts is the count AFTER this one, and wait_ms is the delay now being
+            // enforced -- so a host can watch the limiter double without guessing.
+            logSerial.printf("WALLETUNLOCK_ERR %s attempts=%u of %u wait_ms=%lu\n", wallet::unlockResultName(result),
+                             static_cast<unsigned>(failures), static_cast<unsigned>(wallet::kMaxUnlockFailures),
+                             static_cast<unsigned long>(waitMs));
+            if (result == wallet::UnlockResult::NotProvisioned) {
+              logSerial.printf("WALLETUNLOCK_ERR no wrap in NVS: run CMD:WALLETPROVISION first\n");
+            }
+          }
+        }
+      } else if (cmd == "WALLETSTATUS") {
+        // One line, so a host-driven check reads state instead of inferring it from a
+        // screenshot. Every field is cheap: two Storage::exists calls and NVS reads.
+        const wallet::Session& session = wallet::Session::instance();
+        // "enc" is a v3 wallet (index.enc or its backup); "old" a pre-v3 card no
+        // reader opens any more (T-2124).
+        const char* manifestKind = wallet::treeIsEncrypted() ? "enc" : (wallet::cardHoldsOldWallet() ? "old" : "none");
+        // The item count needs the root and a key. -1 means "not knowable right
+        // now" rather than "zero", which are different answers.
+        int items = -1;
+        if (wallet::treeIsEncrypted() && session.hasKey()) {
+          uint16_t stored = 0;
+          uint32_t total = 0;
+          wallet::DeclaredPanel declared;
+          wallet::Error error = wallet::Error::None;
+          auto rows = makeUniqueNoThrow<wallet::ItemEntry[]>(4);
+          if (rows && wallet::Store::listItems(0, rows.get(), 4, renderer, stored, total, declared, error)) {
+            items = static_cast<int>(total);
+          }
+        }
+        // Readable with no key: the phone needs it to compute pending work while
+        // the wallet is locked. -1 means the card does not say (cleartext tree, or
+        // a v1 envelope written before the field existed).
+        long cardVersion = -1;
+        uint32_t cv = 0;
+        if (wallet::readCardWalletVersion(cv)) cardVersion = static_cast<long>(cv);
+        logSerial.printf(
+            "WALLETSTATUS provisioned=%d unlocked=%d attempts=%u of %u wait_ms=%lu manifest=%s items=%d "
+            "walletVersion=%ld idle_left_ms=%lu iters=%lu pattern_start=%d\n",
+            wallet::KeyStore::isProvisioned() ? 1 : 0, session.hasKey() ? 1 : 0,
+            static_cast<unsigned>(wallet::KeyStore::failures()), static_cast<unsigned>(wallet::kMaxUnlockFailures),
+            static_cast<unsigned long>(session.retryWaitMs()), manifestKind, items, cardVersion,
+            static_cast<unsigned long>(session.idleLeftMs()),
+            static_cast<unsigned long>(wallet::KeyStore::iterations()),
+            // -1 for "this device has no stored start cell". It is the one
+            // character of a pattern no walk can choose, so a host driving
+            // CMD:WALLETUNLOCK has to be told it rather than guess
+            // (WalletKeyStore.h, pstart).
+            wallet::KeyStore::patternStart() == wallet::kPatternNoStart
+                ? -1
+                : static_cast<int>(wallet::KeyStore::patternStart()));
+      } else if (cmd == "WALLETGREY" || cmd.startsWith("WALLETGREY ")) {
+        // The A/B switch of P2b, from a host, because the question it serves is
+        // "does grey read better than dither on this panel" and the answer is a
+        // person looking at the glass -- twice, at the same page, minutes apart.
+        // Pressing buttons for that means somebody stands at the device for every
+        // round; this command plus CMD:SCREENSHOT does not
+        // (docs/wallet-grey.md, "Driving the comparison from a host").
+        //
+        // CMD:WALLETGREY [on|off|toggle|status] [half|fast]
+        //
+        // The second argument is the BW base frame's refresh mode. HALF is what
+        // every working grey path in this firmware uses; FAST is exposed only
+        // because whether it is good enough is an open question that needs the
+        // panel, not an argument.
+        String args = cmd.length() > 10 ? cmd.substring(11) : String();
+        args.trim();
+        bool ok = true;
+        while (!args.isEmpty() && ok) {
+          int space = args.indexOf(' ');
+          String token = space < 0 ? args : args.substring(0, space);
+          args = space < 0 ? String() : args.substring(space + 1);
+          args.trim();
+          if (token == "on") {
+            wallet::grey::setEnabled(true);
+          } else if (token == "off") {
+            wallet::grey::setEnabled(false);
+          } else if (token == "toggle") {
+            wallet::grey::toggle();
+          } else if (token == "status") {
+            // Explicit no-op: the reply below is the status.
+          } else if (token == "half") {
+            wallet::grey::setBaseMode(HalDisplay::HALF_REFRESH);
+          } else if (token == "fast") {
+            wallet::grey::setBaseMode(HalDisplay::FAST_REFRESH);
+          } else {
+            ok = false;
+          }
+        }
+        if (!ok) {
+          logSerial.printf("WALLETGREY_ERR usage: CMD:WALLETGREY [on|off|toggle|status] [half|fast]\n");
+        } else {
+          // Every number the last frame of each kind measured, in microseconds,
+          // so the comparison is captured rather than retold.
+          //
+          // Read these four in this order; each answers a different question and
+          // the field that used to answer all of them (`grey_rendered`) answered
+          // none (docs/wallet-grey.md, "What a host can see of a grey frame"):
+          //
+          //   grey_frames=N      grey frames finished since boot. Monotonic, never
+          //                      cleared. **This is "did grey render?".** The
+          //                      mode=grey line below is frame N's numbers; all
+          //                      zeros while N is 0.
+          //   grey_on_panel=1    the picture on the glass right now is that frame.
+          //                      Cleared by the next BW frame. Cannot survive a
+          //                      reboot -- e-ink keeps the picture, the flag does
+          //                      not.
+          //   last_outcome=X     how the last attempt ended, `none` before any.
+          //                      A capability answer (no_grey_support, no_scratch)
+          //                      means the 1bpp page was drawn instead.
+          //   repaint_pending=1  a flip is queued and the frame it asks for has NOT
+          //                      been drawn yet -- so everything above describes the
+          //                      frame BEFORE it. `CMD:WALLETGREY on` always
+          //                      replies with this set: the repaint happens in the
+          //                      next loop() and takes ~2.6 s. Poll until it is 0.
+          //
+          // capture=1 means CMD:SCREENSHOT_GRAY has a source for this frame and
+          // will send both planes.
+          const wallet::GreyLedger& status = wallet::grey::status();
+          const wallet::GreyTimings& t = status.lastGrey();
+          logSerial.printf(
+              "WALLETGREY_OK enabled=%d base=%s grey_frames=%lu grey_attempts=%lu grey_on_panel=%d last_outcome=%s "
+              "repaint_pending=%d capture=%d\n",
+              wallet::grey::enabled() ? 1 : 0, wallet::grey::baseModeName(),
+              static_cast<unsigned long>(status.frames()), static_cast<unsigned long>(status.attempts()),
+              status.onPanel() ? 1 : 0, status.lastOutcomeName(), status.repaintPending() ? 1 : 0,
+              GrayscaleFrame::hasSource() ? 1 : 0);
+          logSerial.printf(
+              "WALLETGREY mode=grey card_base_us=%lu base_us=%lu card_planes_us=%lu planes_us=%lu nudge_us=%lu "
+              "cleanup_us=%lu total_us=%lu card_bytes=%lu\n",
+              static_cast<unsigned long>(t.baseCardUs), static_cast<unsigned long>(t.baseDisplayUs),
+              static_cast<unsigned long>(t.planeCardUs), static_cast<unsigned long>(t.planeWriteUs),
+              static_cast<unsigned long>(t.nudgeUs), static_cast<unsigned long>(t.cleanupUs),
+              static_cast<unsigned long>(t.totalUs), static_cast<unsigned long>(t.cardBytes));
+          logSerial.printf(
+              "WALLETGREY mode=1bpp card_us=%lu refresh_us=%lu total_us=%lu card_bytes=%lu\n",
+              static_cast<unsigned long>(wallet::grey::lastOneBppCardUs()),
+              static_cast<unsigned long>(wallet::grey::lastOneBppRefreshUs()),
+              static_cast<unsigned long>(wallet::grey::lastOneBppCardUs() + wallet::grey::lastOneBppRefreshUs()),
+              static_cast<unsigned long>(wallet::grey::lastOneBppCardBytes()));
+        }
+      } else if (cmd == "WALLETLOCK") {
+        // The explicit lock, and the only way to drop the key without sleeping or
+        // waiting out the idle timeout. Also how a host script proves the unlock path
+        // twice in one session -- which is why the reply distinguishes "locked it" from
+        // "it was already locked": a script needs to know whether its lock did
+        // anything.
+        const bool wasUnlocked = wallet::Session::instance().hasKey();
+        wallet::Session::instance().clear("CMD:WALLETLOCK");
+        logSerial.printf("WALLETLOCK_OK was_unlocked=%d\n", wasUnlocked ? 1 : 0);
+#endif  // ENABLE_WALLET_TEST_CMDS
       } else if (cmd == "GOTO_TILESYNC") {
         // The sync screen was the one screen a host could not reach. Its grid --
         // outlined squares for missing tiles, dots for the freshness check queue
@@ -3571,6 +5581,37 @@ void loop() {
         activityManager.goToTileSync();
         LOG_DBG("MAIN", "goToTileSync() returned");
         logSerial.printf("GOTO_TILESYNC_OK\n");
+#if defined(ENABLE_WALLET_TEST_CMDS) && ENABLE_WALLET_TEST_CMDS
+      } else if (cmd == "GOTO_WEBSERVER" || cmd.startsWith("GOTO_WEBSERVER ")) {
+        // Wi-Fi Fast Sync's throughput has never been measured, and it is the
+        // number that decides whether USB is worth building at all
+        // (docs/wallet-usb-sync.md). The web server screen was unreachable from a
+        // host: entering the activity is not enough, because it opens on the
+        // AP/station picker (CrossPointWebServerActivity.cpp, onEnter).
+        //
+        // Both modes. The brief prefers the device's own hotspot so nobody has
+        // to configure a hotel network (brief 35-37), but a laptop measuring
+        // throughput cannot join that hotspot without dropping its own network,
+        // so station mode -- which auto-connects from stored credentials -- is
+        // the one a host can actually measure over.
+        String arg = cmd.length() > 14 ? cmd.substring(15) : String();
+        arg.trim();
+        if (arg.isEmpty()) arg = "ap";
+        if (arg == "ap") {
+          LOG_DBG("MAIN", "CMD:GOTO_WEBSERVER received, hotspot mode");
+          activityManager.goToWebServerHotspot();
+          logSerial.printf("GOTO_WEBSERVER_OK mode=ap\n");
+        } else if (arg == "sta") {
+          // Station mode auto-connects from stored credentials, so this is
+          // host-drivable too -- and it is the mode a laptop can measure without
+          // leaving its own network to join the device's hotspot.
+          LOG_DBG("MAIN", "CMD:GOTO_WEBSERVER received, station mode");
+          activityManager.goToWebServerStation();
+          logSerial.printf("GOTO_WEBSERVER_OK mode=sta\n");
+        } else {
+          logSerial.printf("GOTO_WEBSERVER_ERR usage: CMD:GOTO_WEBSERVER [ap|sta]\n");
+        }
+#endif  // ENABLE_WALLET_TEST_CMDS
 #ifdef ENABLE_FRONTLIGHT_CMD
       } else if (cmd == "LIGHT" || cmd.startsWith("LIGHT ")) {
         // Bring-up instrument, not a rider feature: the frontlight has no UI on
@@ -3669,7 +5710,21 @@ void loop() {
               // send-rule test reads, because four rules put the same row on
               // the air and the cadence alone cannot tell them apart.
               // `still` is -1 with no fix.
-              " mesh=%d hold=0x%x beacon=%lus sent_ago=%lds fix=%d why=%s still=%lds"
+              // `pool_free` is how many of the 16 packets are available and
+              // `pool_out` how many are sitting in the send queue. Added
+              // 2026-10-30, after an afternoon spent deciding whether
+              // "advert not sent" meant an empty pool or something else, with
+              // no way to look. A node that cannot transmit is the group
+              // feature failing silently, so the number that decides it has to
+              // be readable.
+              //
+              // **`rx` and `tx` above are blind to the mesh and always read 0
+              // while it runs.** Both are incremented in loraServiceStep()'s
+              // console half, which returns early as soon as gMeshRunning is
+              // set. They say nothing about mesh traffic, and were read as
+              // saying plenty on 2026-10-30. `sent_ago` is the beacon's own
+              // flag and is the honest one.
+              " mesh=%d hold=0x%x beacon=%lus sent_ago=%lds fix=%d why=%s still=%lds pool_free=%d pool_out=%d"
 #endif
               "\n",
               lora.ready() ? 1 : 0, lora.listening() ? 1 : 0, gLoraPongMode ? 1 : 0, (t5s3RailUsers != 0) ? 1 : 0,
@@ -3691,11 +5746,17 @@ void loop() {
               static_cast<unsigned long>(SETTINGS.loraBeaconSec),
               gMeshBeaconEverSent ? static_cast<long>((millis() - gMeshLastSentMs) / 1000) : -1,
               (gnss.fix().valid && gnss.fix().quality != 0) ? 1 : 0, loraTxReasonText(gMeshLastTxReason),
-              gMeshSettleValid ? static_cast<long>((millis() - gMeshSettleSinceMs) / 1000) : -1
+              gMeshSettleValid ? static_cast<long>((millis() - gMeshSettleSinceMs) / 1000) : -1,
+              gMeshPackets.getFreeCount(), gMeshPackets.getOutboundTotal()
 #endif
           );
         } else if (upper == "ON") {
-          if (loraStart()) {
+          if (gLowVoltShed) {
+            // Said as itself: loraStart() refuses without touching the chip, so
+            // the generic "begin failed" below would send a bench hunting for a
+            // hardware fault that is not there (seen 2026-12-08, T-2142 pass).
+            logSerial.printf("LORA_ERR:shed by the low-voltage ladder until external power\n");
+          } else if (loraStart()) {
             // The version string says a radio is there; it cannot say which
             // model (RadioLib expects "SX1261" from an SX1262 too). The
             // oscillator verdict is the useful half: begin() succeeds even when
@@ -3981,8 +6042,17 @@ void loop() {
         } else if (upper == "ADVERT") {
           // "started", not "sent", for the same reason PONG says it: this
           // queues a packet and the service task puts it on the air later.
-          logSerial.printf(meshSendAdvert() ? "LORA_OK:advert started\n"
-                                            : "LORA_ERR:advert not sent (mesh off, or packet pool empty)\n");
+          {
+            const LoraAdvertResult r = meshSendAdvert(LoraTxReason::Manual, /*allowNoClock=*/true);
+            if (r == LoraAdvertResult::Sent) {
+              logSerial.printf("LORA_OK:advert started\n");
+            } else {
+              // The reason, not a list of candidates. The old line named two
+              // causes and the common one was neither
+              // (docs/lora-mesh.md, "One cause per refusal").
+              logSerial.printf("LORA_ERR:advert not sent -- %s\n", loraAdvertResultText(r));
+            }
+          }
         } else if (upper.startsWith("BEACON")) {
           const long seconds =
               (upper == "BEACON" || upper == "BEACON OFF") ? 0 : strtol(argument.c_str() + 6, nullptr, 10);
@@ -4068,6 +6138,9 @@ void loop() {
         //   CMD:GNSS EPH       ->  dead on the L76K, LT= is always 0 (use NAV-STATUS)
         //   CMD:GNSS PROBE     ->  GNSS_PROBE:...  (run first, on a cold boot)
         //   CMD:GNSS RELEASE   ->  GNSS_RELEASE:... (writes the rail pin, step 2a)
+        //   CMD:GNSS LINGER [s] ->  GNSS_LINGER:<s>s held=<0|1> left=<s>s
+        //                      (how long the rail stays up after the receiver
+        //                       stops; 0 cuts it at once, as before 2026-12-04)
         //   CMD:GNSS LOG       ->  GNSS_LOG:...    (sizes of the fix log, never its rows)
         //   CMD:GNSS SKY 12    ->  GNSS_OK:sky=12 heard=9 best=45  (a synthetic
         //                          sky for the wait screen -- GnssFakeSky.h)
@@ -4118,6 +6191,35 @@ void loop() {
           } else {
             logSerial.printf("GNSS_ERR:power rail or expander unavailable\n");
           }
+        } else if (argument == "LINGER" || argument.startsWith("LINGER ")) {
+          // How long the rail stays up after the receiver stops, in seconds.
+          // 0 restores the pre-2026-12-04 behaviour of cutting it at once.
+          //
+          //   CMD:GNSS LINGER       ->  GNSS_LINGER:300s held=0 left=0
+          //   CMD:GNSS LINGER 60    ->  GNSS_LINGER:60s held=0 left=0
+          //
+          // A bench instrument: the window's battery cost has never been
+          // measured on this board, and changing it without a reflash is what
+          // makes measuring it cheap. Not persisted -- a reboot returns to the
+          // compiled default, so no experiment can quietly become the product.
+          String rest = argument.length() > 6 ? argument.substring(7) : String("");
+          rest.trim();
+          if (!rest.isEmpty()) {
+            const long seconds = rest.toInt();
+            if (seconds < 0 || seconds > 3600) {
+              logSerial.printf("GNSS_ERR:LINGER wants 0..3600 seconds\n");
+              rest = "";
+            } else {
+              gGnssRailLingerMs = static_cast<uint32_t>(seconds) * 1000UL;
+              if (gGnssRailLingerMs == 0) t5s3RailHold(kRailUserGnssLinger, false);
+            }
+          }
+          const bool held = (t5s3RailUsers & kRailUserGnssLinger) != 0;
+          const uint32_t elapsed = millis() - gGnssRailLingerSinceMs;
+          const uint32_t left = (held && elapsed < gGnssRailLingerMs) ? (gGnssRailLingerMs - elapsed) / 1000UL : 0;
+          logSerial.printf("GNSS_LINGER:%lus held=%d left=%lus\n",
+                           static_cast<unsigned long>(gGnssRailLingerMs / 1000UL), held ? 1 : 0,
+                           static_cast<unsigned long>(left));
         } else if (argument == "LOG") {
           // "Did the ride record?" -- a question with a wrong answer available,
           // which is the point. Sizes only, never rows: the file is the rider's
@@ -4410,6 +6512,67 @@ void loop() {
           }
         }
 #endif
+#ifdef ENABLE_LOWVOLT_CMD
+      } else if (cmd == "LOWVOLT" || cmd.startsWith("LOWVOLT ")) {
+        // The low-voltage ladder from the bench (T-2142).
+        //
+        //   CMD:LOWVOLT           ->  LOWVOLT:rung=0 mv=3912 ext=1 sim=0 below=0,0,0 shed=0
+        //                                     warn=3450 shed_mv=3350 cut=3200 boot=3300
+        //   CMD:LOWVOLT SIM 3150  ->  LOWVOLT_OK:sim=3150
+        //   CMD:LOWVOLT SIM 0     ->  LOWVOLT_OK:sim=0
+        //
+        // `mv` and `ext` are the last *sample*, up to lowvolt::kSampleMs old,
+        // not a fresh read: they are what the ladder decided on, which is the
+        // question when a rung did or did not fire.
+        //
+        // **Why SIM exists.** The only other way to walk this sequence is to run
+        // a cell into the floor, and running board A into it is what BUG-040
+        // was. SIM also forces external power absent, because this command
+        // arrives over USB and the ladder ignores every sample taken on an
+        // input. It is consumed by the next boot guard, so a simulated cut
+        // refuses exactly one boot and the press after that boots normally.
+        // Until then the running ladder reads only the simulated value, so a
+        // SIM left in force hides the real cell for the whole uptime -- end
+        // every walk with `SIM 0`. `sim=` in the report says when one is in force.
+        //
+        // On a T5 S3 Pro on battery the cut is ship mode, whose wake is a
+        // power-on reset: RTC memory is gone and SIM with it, so the boot after
+        // a ship-mode cut reads the real cell. `reset=` is esp_reset_reason()
+        // as a number (esp_system.h: 1 POWERON, 8 DEEPSLEEP), which is how a
+        // walk tells the two cuts apart after the fact.
+        //
+        // Devel-only (platformio.ini, ENABLE_LOWVOLT_CMD). The read half leaks a
+        // battery voltage; SIM lets whoever holds the cable sleep the device.
+        if (cmd.startsWith("LOWVOLT SIM ")) {
+          String arg = cmd.substring(12);
+          arg.trim();
+          const long v = arg.toInt();
+          // toInt() answers 0 for "abc", and 0 means "clear": a typo must not
+          // silently drop a simulation that is in force.
+          if ((v == 0 && arg != "0") || (v != 0 && (v < lowvolt::kPlausibleMinMv || v > lowvolt::kPlausibleMaxMv))) {
+            logSerial.printf("LOWVOLT_ERR:sim out of range %u..%u, or 0 to clear\n",
+                             static_cast<unsigned>(lowvolt::kPlausibleMinMv),
+                             static_cast<unsigned>(lowvolt::kPlausibleMaxMv));
+          } else {
+            gLowVoltSimMv = static_cast<uint16_t>(v);
+            logSerial.printf("LOWVOLT_OK:sim=%u\n", static_cast<unsigned>(gLowVoltSimMv));
+          }
+        } else if (cmd == "LOWVOLT") {
+          logSerial.printf(
+              "LOWVOLT:rung=%u mv=%u ext=%d sim=%u below=%u,%u,%u shed=%d warn=%u shed_mv=%u cut=%u boot=%u "
+              "reset=%d\n",
+              static_cast<unsigned>(gLowVoltLadder.rung()), static_cast<unsigned>(gLowVoltLastMv),
+              static_cast<int>(gLowVoltLastExt), static_cast<unsigned>(gLowVoltSimMv),
+              static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Warn)),
+              static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Shed)),
+              static_cast<unsigned>(gLowVoltLadder.below(lowvolt::Rung::Cut)), static_cast<int>(gLowVoltShed),
+              static_cast<unsigned>(lowvolt::kWarnMv), static_cast<unsigned>(lowvolt::kShedMv),
+              static_cast<unsigned>(lowvolt::kCutMv), static_cast<unsigned>(lowvolt::kBootClearMv),
+              static_cast<int>(esp_reset_reason()));
+        } else {
+          logSerial.printf("LOWVOLT_ERR:usage CMD:LOWVOLT | CMD:LOWVOLT SIM <mv>\n");
+        }
+#endif
 #ifdef ENABLE_BATT_CMD
       } else if (cmd == "BATT" || cmd.startsWith("BATT ")) {
         // The gauge's own numbers, on demand, for a power run whose other half
@@ -4434,7 +6597,7 @@ void loop() {
         // which stopped being true when it was forked; the approach did not
         // change, only the reason given for it.)
         //
-        //   CMD:BATT  ->  BATT:mv=4102 pct=100 curr_ma=-38 chg=1 gauge=0x55 charger=0x6b
+        //   CMD:BATT  ->  BATT:mv=4102 pct=100 curr_ma=-38 chg=1 gauge=0x55 charger=0x6b temp_c=24.3 int_temp_c=24.3
         //
         // A field that could not be read prints `?`. curr_ma is signed: TI's
         // sign convention is positive into the cell (charging), negative out of
@@ -4474,8 +6637,132 @@ void loop() {
         if (g.gaugeAddr == 0) {
           logSerial.printf("BATT_ERR:no gauge on this board\n");
         } else if (battArg.length() > 0 && !battArg.startsWith("DM") && battArg != "SCAN" &&
-                   !battArg.startsWith("PROBE")) {
-          logSerial.printf("BATT_ERR:unknown:DM,SCAN,PROBE\n");
+                   !battArg.startsWith("PROBE") &&
+                   !(kGaugeCmdEnabled && (battArg == "GAUGE" || battArg.startsWith("PROVISION")))) {
+          logSerial.printf("BATT_ERR:unknown:DM,SCAN,PROBE%s\n", kGaugeCmdEnabled ? ",GAUGE,PROVISION" : "");
+#ifdef ENABLE_GAUGE_CMD
+        } else if (battArg.startsWith("PROVISION")) {
+          // **The bench half of the capacity fix.** The mechanism, the limits
+          // and the TRM references live in `gaugeprov` above, because since
+          // 2026-11-26 the device runs the same code itself at boot
+          // (`gaugeload::tick()`) -- this command is one more caller, kept for
+          // inspecting a board and for forcing a write without waiting for a
+          // reboot.
+          //
+          //   CMD:BATT PROVISION        ->  BATT_PROV:dry sec=2 dc=3000->1500 fcc=3000->1500 writes=2
+          //   CMD:BATT PROVISION WRITE  ->  BATT_PROV:wrote=2 dc=1500 fcc=1500 verify=ok sec=2
+          //
+          // A sealed gauge is unsealed to read and sealed again afterwards, so
+          // the dry run is not quite read-only on one -- `unsealed=1` says so in
+          // the reply. Before that it simply refused, which is how the SDK
+          // loader, whose last act is to seal, locked this command out.
+          String provArg = battArg.substring(9);
+          provArg.trim();
+          const bool doWrite = provArg == "WRITE";
+          const uint16_t cellMah = gaugeprov::cellMah();
+          if (provArg.length() > 0 && !doWrite) {
+            logSerial.printf("BATT_ERR:provision:WRITE or nothing\n");
+          } else if (cellMah == 0) {
+            logSerial.printf("BATT_PROV_ERR:no cell capacity known for this board\n");
+          } else {
+            const gaugeprov::Result r = gaugeprov::run(cellMah, doWrite);
+            if (!r.blockOk) {
+              logSerial.printf("BATT_PROV_ERR:block echo=%s sum=%s sec=%u\n", r.echoOk ? "ok" : "bad",
+                               r.sumOk ? "ok" : "bad", static_cast<unsigned>(r.sec));
+            } else if (r.writes == 0) {
+              logSerial.printf("BATT_PROV:match dc=%u fcc=%u sec=%u writes=0 unsealed=%u\n",
+                               static_cast<unsigned>(r.dcNow), static_cast<unsigned>(r.fccNow),
+                               static_cast<unsigned>(r.sec), r.unsealedToRead ? 1u : 0u);
+            } else if (!doWrite) {
+              logSerial.printf("BATT_PROV:dry sec=%u dc=%u->%u fcc=%u->%u writes=%u unsealed=%u\n",
+                               static_cast<unsigned>(r.sec), static_cast<unsigned>(r.dcNow),
+                               static_cast<unsigned>(cellMah), static_cast<unsigned>(r.fccNow),
+                               static_cast<unsigned>(cellMah), r.writes, r.unsealedToRead ? 1u : 0u);
+            } else if (!r.ok) {
+              logSerial.printf("BATT_PROV_ERR:%s sec=%u\n", r.stage, static_cast<unsigned>(r.secAfter));
+            } else if (!r.afterReadable) {
+              // The write went through; the read-back did not. Saying so beats
+              // printing the numbers the failed read left behind.
+              logSerial.printf("BATT_PROV:wrote=%u dc=? fcc=? verify=unreadable sec=%u\n", r.writes,
+                               static_cast<unsigned>(r.secAfter));
+            } else {
+              logSerial.printf("BATT_PROV:wrote=%u dc=%u fcc=%u verify=%s sec=%u\n", r.writes,
+                               static_cast<unsigned>(r.dcAfter), static_cast<unsigned>(r.fccAfter),
+                               r.verified ? "ok" : "bad", static_cast<unsigned>(r.secAfter));
+            }
+          }
+        } else if (battArg == "GAUGE") {
+          // **The capacity half of the gauge, which `CMD:BATT` cannot reach.**
+          // `pct` alone cannot say why it is wrong: StateOfCharge() is
+          // RemainingCapacity() / FullChargeCapacity() (SLUUBD4A 2.21), so a
+          // believable-looking percentage can come from a right RM over a wrong
+          // FCC just as easily as the reverse. Both live above 0x0F, which is
+          // past where `CMD:BATT PROBE` stops.
+          //
+          //   CMD:BATT GAUGE  ->  BATT_GAUGE:volt_mv=4145 curr_ma=1030 avg_ma=1160
+          //                       rm_mah=1016 fcc_mah=3000 dc_mah=3000 soc_pct=34
+          //                       soh_pct=100 chgv_mv=4200 chgi_ma=200 temp_dk=3117
+          //                       battstat=0x4028 fc=0 tca=0 dsg=0 opstat=0x00A4 sec=2
+          //
+          // `fc` is the one field a full-cell question turns on. The gauge only
+          // pins RM to FCC at a *qualified* charge termination of its own, and
+          // the charger's own "done" is not that event, so a board can sit at a
+          // terminated charge with fc=0 forever. T-2076.
+          //
+          // Read-only, every register in TI's SEALED-readable set, so nothing
+          // here depends on the gauge being unsealed and nothing here can
+          // change what the gauge reports next.
+          powerbus::begin();
+          struct GaugeReg {
+            const char* name;
+            uint8_t reg;
+            bool isSigned;
+          };
+          // Order is the reply's order, not the register map's: the three
+          // capacities sit together because they are read together.
+          static constexpr GaugeReg kRegs[] = {
+              {"volt_mv", 0x08, false}, {"curr_ma", 0x0C, true},  {"avg_ma", 0x14, true},   {"rm_mah", 0x10, false},
+              {"fcc_mah", 0x12, false}, {"dc_mah", 0x3C, false},  {"soc_pct", 0x2C, false}, {"soh_pct", 0x2E, false},
+              {"chgv_mv", 0x30, false}, {"chgi_ma", 0x32, false}, {"temp_dk", 0x06, false},
+          };
+          char line[320];
+          size_t pos = 0;
+          pos += static_cast<size_t>(snprintf(line + pos, sizeof(line) - pos, "BATT_GAUGE:"));
+          for (const GaugeReg& r : kRegs) {
+            uint16_t raw = 0;
+            if (!powerbus::read16(g.gaugeAddr, r.reg, raw)) {
+              pos += static_cast<size_t>(snprintf(line + pos, sizeof(line) - pos, "%s=? ", r.name));
+            } else if (r.isSigned) {
+              pos += static_cast<size_t>(snprintf(line + pos, sizeof(line) - pos, "%s=%d ", r.name,
+                                                  static_cast<int>(static_cast<int16_t>(raw))));
+            } else {
+              pos += static_cast<size_t>(
+                  snprintf(line + pos, sizeof(line) - pos, "%s=%u ", r.name, static_cast<unsigned>(raw)));
+            }
+          }
+          uint16_t battStat = 0, opStat = 0;
+          const bool statOk = powerbus::read16(g.gaugeAddr, 0x0A, battStat);
+          const bool opOk = powerbus::read16(g.gaugeAddr, 0x3A, opStat);
+          // Spelled out rather than left to the reader of a hex word, because
+          // these three are what a reading is judged on and SLUUBD4A 2.7 splits
+          // them across both bytes: FC is high-byte bit 1, TCA low-byte bit 6,
+          // DSG low-byte bit 0.
+          if (statOk) {
+            pos += static_cast<size_t>(
+                snprintf(line + pos, sizeof(line) - pos, "battstat=0x%04X fc=%u tca=%u dsg=%u ",
+                         static_cast<unsigned>(battStat), static_cast<unsigned>((battStat >> 9) & 1),
+                         static_cast<unsigned>((battStat >> 6) & 1), static_cast<unsigned>(battStat & 1)));
+          } else {
+            pos += static_cast<size_t>(snprintf(line + pos, sizeof(line) - pos, "battstat=? "));
+          }
+          if (opOk) {
+            snprintf(line + pos, sizeof(line) - pos, "opstat=0x%04X sec=%u", static_cast<unsigned>(opStat),
+                     static_cast<unsigned>((opStat >> 1) & 0x03));
+          } else {
+            snprintf(line + pos, sizeof(line) - pos, "opstat=?");
+          }
+          logSerial.printf("%s\n", line);
+#endif  // ENABLE_GAUGE_CMD
         } else if (battArg == "SCAN") {
           // Whether a charger IC sits on the gauge bus at all is unknown for X3
           // (BoardConfig.h: chargerAddr=0, unlike the T5 S3 Pro's BQ25896 or the
@@ -4635,8 +6922,31 @@ void loop() {
           if (pctOk) snprintf(pctText, sizeof(pctText), "%u", static_cast<unsigned>(pct));
           if (currOk) snprintf(currText, sizeof(currText), "%d", static_cast<int>(static_cast<int16_t>(rawCurrent)));
           if (chgOk) snprintf(chgText, sizeof(chgText), "%u", static_cast<unsigned>((chargerStatus >> 3) & 0x03));
-          logSerial.printf("BATT:mv=%s pct=%s curr_ma=%s chg=%s gauge=0x%02X charger=0x%02X\n", mvText, pctText,
-                           currText, chgText, static_cast<unsigned>(g.gaugeAddr), static_cast<unsigned>(g.chargerAddr));
+
+          // Temperature() beside InternalTemperature(), BQ27220 only. Equal
+          // means Operation Config A [TEMPS] is clear and power.csv's
+          // gauge_temp_c is the gauge's own die; apart means a thermistor is
+          // selected (SLUUBD4A Table 2-5). Which it is depends on what each
+          // board's data memory holds -- LilyGo's factory image writes a whole
+          // table -- so it is read off the board, not assumed (T-2147).
+          char tempText[8] = "?";
+          char intTempText[8] = "?";
+          if (g.gaugeType == BoardConfig::GaugeType::Bq27220) {
+            uint16_t rawTemp = 0, rawIntTemp = 0;
+            // An implausible word stays "?", not the empty field power.csv
+            // writes: an empty token would read as a malformed reply here.
+            if (powerbus::read16(g.gaugeAddr, 0x06, rawTemp)) {
+              const int16_t t = tempreading::bq27220DeciKToDeciC(rawTemp);
+              if (t != tempreading::kNone) tempreading::formatDeciC(t, tempText, sizeof(tempText));
+            }
+            if (powerbus::read16(g.gaugeAddr, 0x28, rawIntTemp)) {
+              const int16_t t = tempreading::bq27220DeciKToDeciC(rawIntTemp);
+              if (t != tempreading::kNone) tempreading::formatDeciC(t, intTempText, sizeof(intTempText));
+            }
+          }
+          logSerial.printf("BATT:mv=%s pct=%s curr_ma=%s chg=%s gauge=0x%02X charger=0x%02X temp_c=%s int_temp_c=%s\n",
+                           mvText, pctText, currText, chgText, static_cast<unsigned>(g.gaugeAddr),
+                           static_cast<unsigned>(g.chargerAddr), tempText, intTempText);
         }
 #endif
 #ifdef ENABLE_CHARGE_CMD
@@ -4955,8 +7265,12 @@ void loop() {
         // **Use it on the home screen, not on the map.** Nothing here asks who
         // owns the radio, because nothing can: `begin()` is idempotent and
         // `end()` is unconditional, so an OFF issued while the map is open
-        // takes the map's own channel down and the map will not notice until it
-        // is left and re-entered. The bench measures a screen that is not
+        // takes the map's own channel down without detaching its receiver
+        // (`end()` logs `transfer hooks still set`). In Follow the map's loop
+        // starts the radio again on the next tick and re-attaches (T-2111), so
+        // the OFF does not even hold there -- except mid-transfer, where the
+        // abandoned transfer lingers until the phone's next begin frame
+        // (docs/transfer-receiver-threading.md). The bench measures a screen that is not
         // driving the radio anyway -- that is the whole point of toggling it by
         // hand.
         //
@@ -5183,7 +7497,13 @@ void loop() {
   }
 
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
-  if (sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
+#ifndef SIMULATOR
+  // A gauge write in flight outranks the sleep timer -- see gaugeload::busy().
+  const bool gaugeBusy = gaugeload::busy();
+#else
+  const bool gaugeBusy = false;
+#endif
+  if (!gaugeBusy && sleepTimeoutMs > 0 && millis() - lastActivityTime >= sleepTimeoutMs) {
     LOG_DBG("SLP", "Auto-sleep triggered after %lu ms of inactivity", sleepTimeoutMs);
     enterDeepSleep(true);
     // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
@@ -5227,9 +7547,27 @@ void loop() {
     activityManager.requestUpdate();
   }
 
+  // One step of the gauge's design-capacity load, before the activity rather
+  // than after it: the step machine paces itself off millis() and is a no-op
+  // once settled, so it belongs inside the window POWER_TELEMETRY measures and
+  // not hidden behind it.
+#ifndef SIMULATOR
+  gaugeload::tick();
+#endif
+
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;
+
+#if defined(ENABLE_WALLET) && ENABLE_WALLET
+  // The wallet's idle lock, on every screen that is not a wallet screen. Before
+  // T-2113 only the wallet screens ran it, so the key stayed in RAM for as long
+  // as the map was open -- and the map holds auto-sleep off. After the activity
+  // loop, so a wallet screen that was just closed has released its claim and a
+  // just-opened one already holds it. WalletIdleDecide.h has why this is the
+  // same clock and not a second one.
+  wallet::Session::instance().expireIfIdleOffWalletScreens();
+#endif
 
   const unsigned long loopDuration = millis() - loopStartTime;
   // Duty cycle of the whole device: iterations, time spent working, worst
@@ -5238,6 +7576,15 @@ void loop() {
   // checked on hardware rather than argued from the code.
   POWER_TELEMETRY.onLoop(static_cast<uint32_t>(loopDuration));
   // At most one CSV row per minute; a no-op on every other iteration.
+#ifdef ENABLE_GNSS_CMD
+  // Guarded because gnssPowerEnable() and the rail mask are: env:simulator and
+  // env:default build this file without them, and an unguarded call here
+  // compiles everywhere else and breaks only there (docs/build-environments.md).
+  gnssRailLingerTick();
+#endif
+  // One cell sample every lowvolt::kSampleMs, a no-op in between. Before the
+  // power row so the row carries the rung this sample put the device on.
+  lowVoltTick();
   PowerLog::tick();
   if (loopDuration > maxLoopDuration) {
     maxLoopDuration = loopDuration;

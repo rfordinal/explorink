@@ -33,11 +33,12 @@ The old web settings page would have been the other consumer, but it was
 removed before this (`webserver-endpoints.md`, "Device settings belong in the
 device menus").
 
-## Four tabs, not five
+## The tabs
 
-`categoryNames[]` (`SettingsActivity.cpp:30`) is now Display, Map, Controls,
-System. The Reader tab is gone, and with it three sub-screens that were only
-reachable from it:
+`categoryNames[]` (`SettingsActivity.cpp`) is Display, Map, **Group**,
+Controls, System -- five where the board builds the group layer or the LoRa
+radio, four where it builds neither. The Reader tab is gone, and with it three
+sub-screens that were only reachable from it:
 
 | Went | What it was |
 |---|---|
@@ -53,6 +54,105 @@ phone's BLE packet and ignores `SETTINGS.clockFormat` outright
 `TextSettingsActivity`, `StatusBarSettingsActivity`, `KOReaderSettingsActivity`
 and `OpdsServerListActivity` are all still compiled and still constructible.
 Only the rows that started them are gone.
+
+## The Group tab
+
+**Added 2026-10-30**, in the pass that renamed the team layer to the group
+layer everywhere.
+
+Before it, everything about who else is on the map was in two places and
+neither of them was about the group:
+
+- the **Map** tab carried `Group markers`, `Record group positions` and
+  `Record my track too`, three rows among fifteen about tiles, zoom, rotation
+  and GNSS;
+- the **Group screen** carried the radio, the beacon cadence and this device's
+  name as control rows of its own;
+- and `loraMeshOn` had a row in **both**, under two different labels -- `LoRa
+  radio` in Settings and `Radio` on the screen. One switch, two names, two
+  places. That is the kind of thing that ends with somebody believing the radio
+  is off because the other screen said so.
+
+The tab now holds all six rows. It sits between Map and Controls, because it is
+about what gets drawn on the map rather than about how the device is held.
+
+| Row | Field | Built when |
+|---|---|---|
+| Group markers | `mapGroupMarkers` | `ENABLE_GROUP_MARKERS` |
+| Record group positions | `mapGroupLogPeers` | `ENABLE_GROUP_MARKERS` |
+| Record my track too | `mapGroupLogSelf` | `ENABLE_GROUP_MARKERS` |
+| LoRa radio | `loraMeshOn` | `ENABLE_LORA_MESH` |
+| Broadcast my position | `loraBeaconSec` | `ENABLE_LORA_MESH` |
+| This device's name | `loraNodeName` | `ENABLE_LORA_MESH` |
+
+So an x4pro (group layer, no radio) gets a three-row tab, a T5 S3 Pro gets all
+six, and an X3 or X4 gets no tab at all -- `SETTINGS_HAS_GROUP_TAB` in
+`SettingsActivity.h` decides `categoryCount` at compile time, because a tab
+with nothing under it is a dead end the rider has to walk back out of.
+
+### The two radio rows are not member pointers
+
+`SettingInfo::Enum` and `::Toggle` can only point at a `uint8_t` member of
+`CrossPointSettings`. The beacon cadence is a `uint16_t` of **seconds**
+(`loraBeaconSec`) and the node name is a `char[21]`, so both go through
+`DynamicEnum` / `DynamicString` with a getter and a setter instead
+(`SettingsList.h`).
+
+That is not a workaround, it is the point: storing the row's index in a second
+field would have given the cadence two homes, which is the defect this whole
+pass removed. Both setters call `loraPresenceSetBeacon()` /
+`loraPresenceSetName()` -- the same calls the Group screen's rows make -- so
+the running node picks a change up without a restart and the two screens can
+never disagree.
+
+A cadence the console set to something outside the five offered values reads as
+the nearest one **at or below** it, never as `Never`: a row showing "off" for a
+radio that is transmitting would be a lie about a radio.
+
+### The Group screen keeps its own copy of these rows, deliberately
+
+Maintainer's call, 2026-10-30. The screen still shows Radio, Broadcast my
+position and This device's name under a `Settings` heading of its own, writing
+the same fields through the same setters.
+
+This is a duplicate of the **surface**, not of the state, and it is the
+opposite of what the tab fixed: there is one switch with one name, shown in the
+two places somebody setting the group up actually stands. The rule that was
+broken before was two *names* for one field, not two ways to reach it.
+
+### String rows drew nothing, and did nothing
+
+**Found on a T5 S3 Pro, 2026-10-30.** `SettingType::STRING` had no branch in
+the settings list's value builder and none in `toggleCurrentSetting()` either.
+Every string row this list has carried was a reader row, and those left the
+menu before anybody noticed. "This device's name" was the first string row on
+a reachable tab: it showed an empty value column and ignored Confirm.
+
+Both branches are there now. Confirm opens `KeyboardEntryActivity` prefilled
+with what the row shows, and writes back through `stringSetter` when the row
+has one -- the node name has to reach the running radio, not just the settings
+struct.
+
+### And the name row was reading the wrong name
+
+Same pass, same board. The row read `SETTINGS.loraNodeName` while the Group
+screen read the running node's name, and on this board those are not the same
+thing: a device that has never been renamed by hand still advertises a name
+derived from its key, and only an explicit rename ever reaches the settings
+field. The panel showed `EI-3e8f` on one screen and nothing on the other.
+
+It reads `loraPresenceStatus().nodeName` now, which is what the Group screen
+reads. One thing, one source -- the point of the whole pass.
+
+### Still open on the Group tab
+
+- **The Group tab is not translated.** `STR_CAT_GROUP` and the three section
+  headings exist in `english.yaml` only, so every other language falls back to
+  English for them. Consistent with the Map tab, which is in the same state.
+- **`drawList()` has no section support.** The Group screen's headings are list
+  rows drawn dimmed, with the cursor stepping over them
+  (`GroupActivity::stepIndex()`). A real sub-header style would mean touching
+  all four themes.
 
 ## Frontlight: a row added, on the boards that have one
 
@@ -247,3 +347,112 @@ the row needs a second cue.
   leaves 30-odd translations saying "(reader)", so it wants its own pass.
 - **No reordering.** The rows inside each tab are still in the order the
   reader-era list put them in.
+
+## Pruning Sleep Screen, 2026-11-06
+
+Unlike the rows above, **Sleep Screen's enum choices were narrowed**, not just
+hidden -- the first time an enum's *option list* shrank rather than a whole
+row. Seven stored modes (`CrossPointSettings::SLEEP_SCREEN_MODE`,
+`CrossPointSettings.h:18-28`), five offered on the panel:
+
+| Dropped | Why |
+|---|---|
+| `Custom` | The only on-device setter, `BmpViewerActivity::doSetSleepCover()` ("set as sleep screen" on a BMP opened from the file browser), has no path to it from Home -- the reader-era file browser it needs is itself unreachable today (no `HomeActivity::activate()` case leads to it, no `CMD:GOTO_FILEBROWSER` exists). Otherwise it needs a BMP placed on `/.sleep` or `/sleep` by hand (`docs/sleep-screen.md`, "Repurposing COVER") |
+| `LocationCustom` | Same BMP dependency and no setter at all, ever -- grep the tree and the only places it is named are the enum definition, `SleepActivity.cpp`'s switch case, and this pass's migration. It also duplicates `Location`'s own no-fix fallback text |
+
+**`QuickResume` was wrongly listed as a third drop in an earlier version of this
+pass, on the claim that it duplicates the independent `Quick Resume Timeout`
+row.** It does not: that row's effect is guarded on `fromTimeout`
+(`main.cpp:2804-2807`), so it only ever fires for an auto-sleep from idle --
+never for a manual sleep, the sleep button or a deliberate gesture. Only
+`sleepScreen == QUICK_RESUME` gets quick resume on *every* sleep, including a
+manual one. A rider who wants to press the sleep button and still wake straight
+back in needs the mode, not the toggle. Caught by the maintainer before this
+built, not by a hardware pass -- `QuickResume` stays a selectable mode.
+
+The note above this section said a persisted-by-index enum "needs a migration,
+not an edit" and left `Hide Battery %`'s dead `In Reader` option alone for that
+reason. This pass is that migration, done once: `STR_SLEEP_SCREEN` is a
+`SettingInfo::DynamicEnum` now (`SettingsList.h`, "The menu offers five of the
+seven stored modes"), not a plain `Enum` over `&CrossPointSettings::sleepScreen`.
+The picker shows the short list; a getter/setter pair translates its 0-4 index
+to and from the real 0-6 `SLEEP_SCREEN_MODE` value, so the stored byte keeps the
+full range and a settings.json hand-edited to `Custom` still renders as `Custom`
+(`SleepActivity.cpp`'s switch is untouched).
+
+Two consequences of going `DynamicEnum`, both load-bearing:
+
+- **No JSON key.** The generic `toJson`/`fromJson` loop skips an entry with no
+  `valuePtr` (`CrossPointSettings.cpp:70,161`), so `sleepScreen` is written and
+  read by hand now, same pattern as `loraBeaconSec` and the frontlight rows.
+  Forgetting this half would have silently stopped persisting the setting at
+  all, not just narrowed its menu.
+- **`SettingsActivity::toggleCurrentSetting()`'s `sleepScreenChanged` flag broke
+  silently.** It matched the row by `setting.valuePtr ==
+  &CrossPointSettings::sleepScreen` -- true for a plain `Enum`, never true for a
+  `DynamicEnum` (no `valuePtr` at all). Fixed by matching `setting.nameId ==
+  StrId::STR_SLEEP_SCREEN` instead, which holds regardless of how the row is
+  built. Anything else that compares a row by `valuePtr` to detect "this
+  specific setting changed" has the same trap waiting the day that row goes
+  dynamic.
+
+**Migration, in `fromJson()`: `LocationCustom` only, onto `Location`** (same
+no-fix fallback text, no BMP dependency) -- not left to silently show the wrong
+label. **`Custom` is deliberately not migrated.** An early draft of this pass
+migrated both, on the reasoning that neither can be reached from the menu
+anymore. A review (Opus, via subagent) caught that this reasoning does not hold
+for `Custom`: unlike `LocationCustom` it has a real setter
+(`BmpViewerActivity::doSetSleepCover()`), so migrating it on load would have
+silently discarded a value a rider genuinely chose -- through a path that is
+itself unreachable today, but that is exactly the "hidden, not deleted" case
+this whole file's convention exists to protect
+(`hiddenFromMenu`/`withHidden()`, top of `getSettingsList()`). `Custom` keeps
+rendering correctly in `SleepActivity.cpp` either way; only the *menu's*
+display of it approximates as "Dark" until the rider picks something from the
+five-item list (`SettingsList.h`, the `DynamicEnum` getter's `default` case).
+
+No real device carries `LocationCustom` (`project no_real_users_yet`), so that
+migration is unverified against an actual pre-pruning `settings.json` -- it is
+read off `fromJson()`'s own clamp-and-load pattern for every other field in
+this file, not measured.
+
+**Status: flashed and hand-tested on three boards, 2026-11-06** -- an X3 and a
+LilyGo T5 S3 Pro at the final merged commit (`9215866f`), an X4 Pro one commit
+earlier (`5a708c99`, before the Custom-migration fix and a `sizeof`
+correctness fix below -- both comment/load-path-only changes a second Opus
+review confirmed do not alter on-device behaviour, so this is not a gap in
+what was actually exercised). On every board: the five-row picker renders and
+cycles correctly (wraps at 5, not 7), Sleep Cover Mode/Filter are confirmed
+gone from Display, a selection round-trips through a save and a hard reset,
+and selecting `Quick Resume` correctly auto-toggles the independent `Quick
+Resume Timeout` row (confirming the `sleepScreenChanged` `nameId` fix above
+actually works). The second Opus review independently re-verified the
+BmpViewerActivity-unreachability claim above by its own grep audit (every
+`goToFileBrowser` caller, every `HomeActivity::activate()` case, the OTA
+firmware-picker path, serial `CMD:GOTO_*`) rather than trusting the first
+pass's conclusion. Not exercised on hardware: the `LocationCustom` migration
+path, and a `Custom` value surviving a load -- both read off the code, not
+measured.
+
+## Walking it with `press.py`
+
+Four buttons reach this screen and none of them is a tab key. **Row 0 is the
+tab bar itself**: `Confirm` on row 0 cycles Display -> Map -> Group -> Controls
+-> System -> Display (`SettingsActivity.cpp`, the `selectedSettingIndex == 0`
+branch), and `Back` on any row jumps back to row 0, a second `Back` leaving the
+screen.
+
+`left` and `right` do **not** change tabs. They fall through to the list, which
+on a fresh entry reads as the cursor jumping into the rows for no reason.
+
+So from a fresh entry the walk to the Group tab is:
+
+```
+python3 tools/press.py --port <by-id> --reply-timeout 20 back confirm confirm
+```
+
+**Screenshot between steps, not only at the end.** `Confirm` one row early
+toggles a setting rather than moving, and on this screen that writes the
+rider's own configuration -- there is no undo and nothing on the panel says a
+value changed. Found 2026-11-26, after `right right` put the cursor on
+`Quick Resume on Timeout` instead of on the next tab.

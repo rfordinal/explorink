@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 
 #include "HeldTilesStore.h"
@@ -10,8 +11,8 @@
 #include "PinRecord.h"
 #include "PinStore.h"
 #include "StaleTilesList.h"
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-#include "TeamSource.h"
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+#include "GroupSource.h"
 #endif
 
 // The channel-free half of the map command console: line assembly, the
@@ -498,6 +499,27 @@ class MapConsoleState {
   // reason as the missing list: this half stays free of the map's headers.
   void setTileFormatVersion(uint16_t version) { tileFormatVersion_ = version; }
 
+  // The panel this board draws on, as `name,width,height,rowBytes,assetBytes`
+  // (wallet::formatPanelField). Reported by `info` as `INFO panel=` so the
+  // phone builds a wallet for this panel at import time -- the asset is the
+  // framebuffer, dithered and rotated at its final size, and cannot be
+  // rescaled after (T-185, docs/wallet-viewer.md).
+  //
+  // Pushed as text rather than included, for the same reason as the tile
+  // format: this half stays free of the wallet's headers. Copied, not
+  // borrowed. Left unset (no wallet in this build, e.g. env:simulator) the
+  // line is omitted, and the phone reads the absence as "has not said" -- a
+  // real state, not an error (docs/ble-version-handshake.md).
+  static constexpr size_t kPanelFieldBytes = 40;
+  void setPanelField(const char* field) {
+    panelField_[0] = '\0';
+    if (field == nullptr) return;
+    const size_t n = strnlen(field, kPanelFieldBytes);
+    if (n == 0 || n >= kPanelFieldBytes) return;  // a cut field would be a wrong panel
+    memcpy(panelField_, field, n);
+    panelField_[n] = '\0';
+  }
+
   // Where `missing` reads its list from. Not owned; must outlive this state.
   // Left unset (the default) `missing` answers `INFO missing=unavailable`,
   // which is what a native test with no SD card behind it should see.
@@ -525,12 +547,12 @@ class MapConsoleState {
   // answers `INFO pins=unavailable` rather than silently doing nothing.
   void setPinsSource(IMapPinsSource* source) { pins_ = source; }
 
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-  // Where `team` goes. Not owned; must outlive this state. Left unset (the
-  // default) every `team` command answers `INFO team=unavailable`, matching
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+  // Where `group` goes. Not owned; must outlive this state. Left unset (the
+  // default) every `group` command answers `INFO group=unavailable`, matching
   // `pins=unavailable`: a build that never wired this must not read as a rider
   // whose group is empty.
-  void setTeamSource(IMapTeamSource* source) { team_ = source; }
+  void setGroupSource(IMapGroupSource* source) { group_ = source; }
 #endif
 
   // Where `points` asks whether a z10 shard is on the card. Not owned; must
@@ -550,11 +572,11 @@ class MapConsoleState {
   // tile line.
   static constexpr uint16_t kPinLogPageSize = 8;
 
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-  // Rows one `team log` command will print. Same bound and same reason as the
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+  // Rows one `group log` command will print. Same bound and same reason as the
   // pin log's: every reply line is one BLE indication waiting for the peer's ATT
   // confirm, and a black box row is a long line.
-  static constexpr uint16_t kTeamLogPageSize = 8;
+  static constexpr uint16_t kGroupLogPageSize = 8;
 #endif
 
   // Entries one `missing` command will print. Bounded because every reply
@@ -575,10 +597,10 @@ class MapConsoleState {
   void writeHave(IMapReplyWriter& out);
   void writeMissing(uint16_t offset, IMapReplyWriter& out) const;
   void writePinList(IMapReplyWriter& out) const;
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-  bool executeTeam(const MapCommand& cmd, IMapReplyWriter& out);
-  void writeTeamList(IMapReplyWriter& out) const;
-  void writeTeamLog(uint16_t offset, IMapReplyWriter& out);
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+  bool executeGroup(const MapCommand& cmd, IMapReplyWriter& out);
+  void writeGroupList(IMapReplyWriter& out) const;
+  void writeGroupLog(uint16_t offset, IMapReplyWriter& out);
 #endif
   void writePoints(IMapReplyWriter& out) const;
   // Non-const: paging the log is what streams the card, and the source is not
@@ -627,8 +649,8 @@ class MapConsoleState {
   const char* screenName_ = nullptr;
   IMissingTilesSource* missingTiles_ = nullptr;
   IMapPinsSource* pins_ = nullptr;
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-  IMapTeamSource* team_ = nullptr;
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+  IMapGroupSource* group_ = nullptr;
 #endif
   IMapPointShardsSource* pointShards_ = nullptr;
   IMapGoneObserver* goneObserver_ = nullptr;
@@ -638,6 +660,7 @@ class MapConsoleState {
   // 0 until MapActivity pushes the real one -- `info` then omits the line
   // rather than claiming version 0, which is not a version that ever existed.
   uint16_t tileFormatVersion_ = 0;
+  char panelField_[kPanelFieldBytes] = {0};
 };
 
 // Line assembler + parser + a reference to the shared state. One of these

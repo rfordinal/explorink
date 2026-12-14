@@ -1140,6 +1140,7 @@ Existing topic docs: `docs/eink-grayscale.md`, `docs/file-formats.md`,
 `docs/power-management.md`, `docs/sleep-screen.md`,
 `docs/map-observation-mode.md`, `docs/map-memory.md`, `docs/zoom-rungs.md`,
 `docs/map-menu.md`, `docs/place-labels.md`, `docs/refresh-modes.md`,
+`docs/wallet-viewer.md`, `docs/wallet-crypto.md`, `docs/wallet-grey.md`,
 `docs/nearby-menu.md`, `docs/map-chrome-register.md`.
 Extend one before adding another.
 
@@ -1180,6 +1181,11 @@ Two hard rules, both about trust:
   more than no doc at all -- especially for panel behaviour, where much of it is
   empirical and two hardware-observed comments in this tree already contradict
   each other.
+* **A migration/decision function's no-op branch should still log at DBG.** A
+  silent `Nothing` return makes a hardware capture unable to tell "nothing to
+  do" from "never ran" -- found 2026-10-31 testing `CardRootMigration.h` on an
+  X3, the same gap `GroupFiles.h`'s own `/trailink/team` -> `/trailink/group`
+  migration already had and was fixed the same day.
 
 Never write "deterministic", "bounded" or "cannot spin" in a comment until you
 have checked it. Twice on 2026-08-13 a claim of that shape was committed and
@@ -1212,3 +1218,9 @@ merging one**: from inside the diff it always looks ready. `docs/branching.md`,
 "A feature nobody can use yet stays on its own branch", has the reasoning; the
 register of which branches these are lives in the parent repo's
 `docs/feature-branches.md`.
+
+**One sanctioned way onto `develop` before that: a compile-time flag that every
+release env leaves unset**, and only on the maintainer's call (the wallet,
+`ENABLE_WALLET`, 2026-12-06). The flag-off build is what a rider runs, so it is
+the one that needs the hardware pass. `docs/branching.md`, "A feature behind a
+flag may live on `develop`".

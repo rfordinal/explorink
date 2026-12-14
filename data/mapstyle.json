@@ -120,9 +120,33 @@
       "require_major": true
     },
     "landuse": {
-      "_comment": "Forest and built-up areas, one tile layer (layer_id 6), two classes. Drawn under everything else: built-up first, then forest, then water, buildings and roads on top. Each class gets its own fill because they are background tones and two adjacent tones that match make their boundary vanish.",
+      "_comment": "Forest, built-up, rock and rock_synth areas, one tile layer (layer_id 6), four classes. Drawn under everything else: built-up first, then forest, then rock_synth, then rock, then water, buildings and roads on top. Each class gets its own fill because they are background tones and two adjacent tones that match make their boundary vanish.",
       "enabled": true,
       "rules": [
+        {
+          "_comment": "Added 2026-10-30 -- a generated rock-massif fill (tiles.py _synth_rock_from_cliffs, landuse_class.py CLASS_ROCK_SYNTH), for a cliff OSM never mapped a bare_rock/scree polygon next to: 222 of these generated against 2 real CLASS_ROCK polygons over the same Sulov build, the fetch_osm 'lower ground on the right of travel' convention turned into a one-sided Shapely buffer on the high side, real CLASS_ROCK subtracted out so the two classes never overlap. Tried `stipple` first, deliberately lighter than real `rock`'s `dark` so a generated outline (a guess at a buffer width, build_config.json cliff_rock_buffer_m) would read as less certain than a surveyed shape. Maintainer's call, 2026-10-30: `dark`, same as real rock -- one solid-reading rock massif on the panel regardless of which half of it came from a survey and which from a buffer, and the generated/real distinction lives in the data and this doc, not in the ink.",
+          "color": "#000000",
+          "fill": "tone",
+          "match": {
+            "class": [
+              "rock_synth"
+            ]
+          },
+          "outline_width": 0,
+          "tone": "dark"
+        },
+        {
+          "_comment": "Added 2026-10-30 -- natural=bare_rock/scree (landuse_class.py CLASS_ROCK). The reference hiking map draws the rock massif as a grey fill with the cliff hachure sitting on its edge, and before this we drew the cliff line with nothing for it to sit on (docs/map-landmarks.md, 'we draw cliff lines and no rock area at all'). Tried `dots`/6 (indistinguishable from forest's own rung-0 hike dots) and `stipple` (visible but still read as close to the forest wash on a real polygon over Prosiecka dolina) before settling on `dark` -- maintainer's call on the host preview, needed to read as rock rather than as denser forest. `dark` is a checkerboard, not solid, deliberately: solid would paint over the cliff hachure that is drawn on top of this layer (MapRenderer.cpp, landuse before contours), and the two features must stay visually separable. OSM's own `bare_rock`/`scree` coverage is uneven -- 2 tiny polygons (55-96 m) at Sulov's own Goticka brana against 762 cliff ways there, but 48 polygons including some 260x326 m ones at Prosiecka -- so this layer will draw nothing at many real cliffs and that is read off the data, not a bug.",
+          "color": "#000000",
+          "fill": "tone",
+          "match": {
+            "class": [
+              "rock"
+            ]
+          },
+          "outline_width": 0,
+          "tone": "dark"
+        },
         {
           "color": "#000000",
           "fill": "tone",
@@ -205,6 +229,37 @@
               "tone_period_px": 4,
               "tone_stagger": true
             }
+          ]
+        }
+      ]
+    },
+    "road_labels": {
+      "_comment": "Street names, tile layer_id 8, laid ALONG the street at its own bearing with a 1 px white outline from the same rotated mask -- the same mechanism as the contour height numbers, and for the same reason: a name that belongs to a line reads as part of it only if it lies on it. The outline knocks out only what the glyphs occupy, so the street still runs visibly behind the text; a knockout box would wipe the very line the name is about. Sizes in DEVICE PIXELS. label_px is a LINE-HEIGHT CAP, not a type size (see layers.places for which faces exist at which heights). OFF everywhere by default and ON only for tourist at rungs 0 and 1, which is a product decision and not a cost one: at 6 m/px a name is longer than the street it names, and a rider is not reading street fabric. With label_px 0 the renderer never opens tile layer 8 at all, so every other mode and rung pays no card read -- the same gate layers.contours.enabled gives the relief layer. max_labels is the real declutter mechanism here, unlike the places where it is a cost cap: a Bratislava city-centre z13 tile offers a MEASURED median of 13 names on one rung-0 panel (docs/street-labels-plan.md, 2026-11-01), so 3 of 13 is what this number means. The second filter is in the data: each record carries the straight run of street under its anchor, and a name wider than that run is refused before the cap is reached, which is what keeps a long name off a short residential stub -- measured, the bottom tenth of streets have 30 px or less at rung 0. label_max_width_px is the ellipsis cap, separate from the places' one because a street name runs longer than a village's. label_halo_px 2 rather than the contour numbers' 1 (maintainer, 2026-11-01, looking at the first render): a street name lies along a cased road, which is far more ink under it than a contour line, and 1 px of white let the casing run through the letters. 3 was tried and thickens the text into the map without reading better. label_px stays 23 and a smaller size is NOT available: the registered faces have line heights 12, 23, 24 and 29, so the only step down from 23 is the 12 px contour-number cut, whose letter spacing falls apart on a name (rendered and rejected the same day). STILL UNJUDGED ON HARDWARE: every choice here was made on the host preview at 1:1, which is what T-558 step 6 exists to close.",
+      "label_bold": false,
+      "label_halo_px": 2,
+      "label_max_width_px": 150,
+      "label_min_gap_px": 8,
+      "label_px": 0,
+      "max_labels": 0,
+      "when": [
+        {
+          "label_px": 23,
+          "max_labels": 3,
+          "modes": [
+            "tourist"
+          ],
+          "steps": [
+            0
+          ]
+        },
+        {
+          "label_px": 23,
+          "max_labels": 2,
+          "modes": [
+            "tourist"
+          ],
+          "steps": [
+            1
           ]
         }
       ]
