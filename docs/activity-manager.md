@@ -594,7 +594,8 @@ the same windows. So `pushQueuedPanel()` sends a batch of more than one window
 as one FAST full refresh: a painter stands aside while anything is queued, so
 a batch is always one paint, and the full refresh (489 ms there) costs less
 than the two windows did (457 + 445 ms). A single window still goes out as a
-window.
+window. Confirmed on the same X4 Pro with `502ce406`: three menu closes, each
+one 488 ms refresh, the map's hint labels on the glass every time.
 
 Four more rules came out of the review before the first flash, each closing a
 way the queue could go wrong:
