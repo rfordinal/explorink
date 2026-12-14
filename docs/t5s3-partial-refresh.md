@@ -1571,7 +1571,7 @@ row's DMA ran (`Bus_EPD::writeScanLine` returns before the transfer ends); the
 floor under it is one `esp_lcd_panel_io_tx_color`, its ISR and a `taskYIELD` a
 row, about 80 us against 15 us of data at 16 MHz. Glass: clean.
 
-### 9c. Rows outside the range take a bare gate pulse, epdiy's shape exactly
+### 9c. Rows outside the range take a bare gate pulse in epdiy's shape
 
 `Bus_EPD::skipScanLine` (added by the patch): wait for the bus, LE low, CKV
 high 4 us plus call overhead, CKV low, 1 us. Used only after **two** real zero
@@ -1594,8 +1594,11 @@ same procedure each time (clean map via `CMD:GOTO_MAP`, then moves):
 | `7ea4c405`, mode 2, epdiy pulse | yes | yes | 34 ms | black |
 | `7ea4c405`, mode 2, epdiy pulse | yes | yes | none | **grey** |
 
-So the 2 us pulse lost gate shifts (or held the gate too briefly), and a short
-pass under-doses (9d). Do not shorten the pulse without judging text.
+So at the same 34 ms floor the first pulse greyed text and epdiy's did not, and
+without the floor even epdiy's pulse under-doses (9d). The first pulse differs
+in two ways at once -- CKV high 2 us against about 4, and LE raised after it --
+and which one lost the gate shift was not separated `[open]`. Do not change the
+pulse without judging text on the glass.
 
 ### 9d. A pass may not be shorter than the table was tuned for
 
@@ -1620,6 +1623,20 @@ quality -- scanning still pixels greyed its whites (their
 cold glass needs more dose, not less. What skipping still buys here: a
 deterministic pass length (a whole-panel pass varies 34-43 ms with the CPU
 clock), and on the evidence of OpenTrailPaper, still pixels no longer scanned.
+
+Two open points from the review of this pass (2026-12-14), neither judged on
+the glass:
+
+- **The floor also pads a frame's last pass.** That pass runs after every pixel
+  finished, so it drives only no-ops (`blit_dmabuf` returns false only when no
+  pixel in the row was active), and the dose of the pass before it ended at its
+  own floor. Skipping the floor when `remain == false` would save most of one
+  pass, about 25-30 ms of the 435 ms. `[read off the code; needs a glass
+  check before it ships]`
+- **34 ms is the low end of the whole-panel 34-43 ms.** OpenTrailPaper pads to
+  what the skipped rows would have cost instead, so a band here may get up to
+  about a fifth less dose than a whole-panel frame on a slow-clock pass. Text
+  judged black at 34 ms on warm glass; cold glass is untested.
 
 ### 9e. Measured, board B, 2026-12-14
 
@@ -1649,5 +1666,6 @@ glass]`; T-274's scrub policy is where it gets settled.
 
 **Not covered.** Board A, any board's sleep to Home, and cold glass. The
 100-move soak ran on the 2 us pulse build and was judged free of streaks and
-marker trails; the grey text was found later by asking about text, so the final
-build needs its own soak.
+marker trails; the grey text was found later by asking about text. The final
+build (`28b5dd92`, epdiy pulse, 34 ms floor) then ran a 60-move soak on board B
+and the glass, text included, was judged clean.
