@@ -1523,7 +1523,7 @@ The panel achieves 16 grey levels (0-15, where 0=white, 15=black) through the LU
 
 Branch `t5s3-partial-window` (firmware and `freeink-sdk`). Measured on **board
 B** (`30:ed:a0:a8:37:74`), build `26ca2e27`, archived as
-`docs/firmware-builds/2026-12-14-t5s3pro-b-t5s3-partial-window-2-*` in the
+`docs/firmware-builds/2026-12-14-t5s3pro-b-t5s3-partial-window-26ca2e27-good-soak100` in the
 parent repo. Three parts, each needed.
 
 ### 9a. The driver writes only the band
