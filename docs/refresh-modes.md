@@ -152,6 +152,12 @@ measuring it there.
 
 #### And on this board a window is dearer than the whole panel
 
+**Superseded 2026-12-14 on branch `t5s3-partial-window`**: a window on the T5
+S3 Pro is a real window now and costs about 150 ms (7 ms prep, 139 ms scan)
+against about 1,000 ms for the old path, measured on board B.
+[`t5s3-partial-refresh.md`](t5s3-partial-refresh.md), section 9. The history
+below is what was true of the whole-panel path.
+
 **T5 S3 Pro, whole-panel `FAST`: ~545 ms, against the window's ~1,030 ms**
 `[measured, 2026-09-07]`. **A window costs about twice a full frame here**,
 which is the reverse of the X4, where the two are the same 500 ms and area does

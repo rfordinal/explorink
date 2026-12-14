@@ -10,8 +10,11 @@ panel: **FastEPD** (bitbank2, <https://github.com/bitbank2/FastEPD>; notes in
 (<https://github.com/RaemondBW/OpenTrailPaper>; notes in
 `docs/prior-art-opentrailpaper.md` in the parent repo).
 
-Nothing here is built. Nothing here is measured on hardware except where the
-line says so. **Every claim below survived an adversarial pass on 2026-09-07**;
+**Built and measured on 2026-12-14: section 9.** A window on this board now
+costs about 150 ms against about 1,000 ms for the whole-panel path it replaced,
+measured on board B. Sections 1-8 are the investigation that led there and are
+kept as written, with the claims section 9 refuted marked in place. Nothing
+else here is measured on hardware except where the line says so. **Every claim below survived an adversarial pass on 2026-09-07**;
 where that pass corrected an earlier version of this doc, the correction is in
 the text rather than in a footnote.
 
@@ -567,6 +570,11 @@ Three facts, the first two verified in upstream source on 2026-09-09 (epdiy at
   `mh = (memory_height + magni_h - 1) / magni_h` (`:907`) -- the whole panel,
   unconditionally.
 
+**Refuted 2026-12-14 (section 9): the row send IS the expensive part.** With
+the blit scoped to 74 rows a marker window still scanned 479 ms over 11 passes.
+The blit overlapped the transfer and only looked like the cost. The paragraph
+below is kept as the reasoning that was tested.
+
 **And the row send is not the expensive part.** Measured: `blit_dmabuf` is
 82-89 % of a pass and the bus is the rest. `blit_dmabuf` is called **per row**,
 with that row's slice of the step framebuffer
@@ -608,6 +616,8 @@ for is worth more than this doc previously said, because the win is inside
 `Panel_EPD`'s scan loop rather than in `LgfxEpdDriver`'s override. That makes it
 an upstream or fork change to M5GFX, not a change to our driver, which is a
 different and larger piece of work. **Written down rather than started.**
+Started and done 2026-12-14 as a build-time patch rather than a fork:
+section 9.
 
 ### The two measurements that settle it
 
@@ -1369,6 +1379,8 @@ or T-274 can be judged.
   flips framebuffer bits and never touches the facade. So it cannot fire today --
   but anyone who wires inversion up later silently turns every window on this
   board into a 37-pass whole-panel clean.
+- **Fixed 2026-12-14**: `windowRefreshAffordable` returns true under
+  `FREEINK_DRIVER_LGFX_EPD`. Kept below as the reason.
 - **`MapActivity::windowRefreshAffordable` is guarding against the wrong
   driver.** It refuses a window when `(w/8 + 1) * h + 4 kB` will not fit the
   largest free heap block (`src/activities/map/MapActivity.cpp:4234-4247`), and
@@ -1447,7 +1459,8 @@ us, its two numbers (32 ms, 518,400) are a source comment and an argument
 respectively, and the OpenTrailPaper items marked epidy-era are **history, not
 their shipping behaviour**.
 
-Nothing in section 5 has been built.
+T-271 and the row skipping T-2151 asked for are built (section 9). The rest of
+section 5 is not.
 
 ## 8. Vendor waveform: epdiy ED047TC1 phases and grey level encoding
 
@@ -1505,3 +1518,96 @@ The panel achieves 16 grey levels (0-15, where 0=white, 15=black) through the LU
 - **Actual measured phase times on this hardware**, using the method in section 3: an unchanged-frame subtraction, or a timer bracket around `blit_dmabuf`, would answer whether the vendor's phase timings match the panel's actual response. The 550 ms / 1570 ms figures are untested on our board.
 - **Grey-level fidelity in the sparse Mode 17 encoding vs Mode 5's full encoding**: whether the reduced LUT precision in Mode 17 is visible on the panel or purely an implementation detail.
 - **Cold performance**: Modes 1-5 specify temperature range 20-30°C, so Mode 17's 550 ms and Mode 2's 1570 ms both degrade below 20°C, per vendor statement in docs/panel-ed047tc1.md. No measurement exists.
+
+## 9. Built: a window costs about 150 ms, 2026-12-14
+
+Branch `t5s3-partial-window` (firmware and `freeink-sdk`). Measured on **board
+B** (`30:ed:a0:a8:37:74`), build `26ca2e27`, archived as
+`docs/firmware-builds/2026-12-14-t5s3pro-b-t5s3-partial-window-2-*` in the
+parent repo. Three parts, each needed.
+
+### 9a. The driver writes only the band
+
+`LgfxEpdDriver::displayWindow` (`freeink-sdk/.../driver/LgfxEpdDriver.cpp`)
+expands only the window's rows and bytes into the 8-bit canvas
+(`fillCanvasBWRect`), then writes those rows to `Panel_EPD` with `pushImage`
+inside one `startWrite`/`endWrite`. `Panel::endWrite` queues the refresh only
+when the outermost transaction closes (`lgfx/v1/Panel.hpp:88`), so the band
+reaches the panel task as one rectangle. The cast is the one section 5 named,
+`reinterpret_cast<const lgfx::grayscale_t*>`.
+
+Falls back to the whole-panel path for a misaligned or out-of-panel rectangle,
+and while grey is on the glass (`g_greyOnGlass`, set by `displayGray`, cleared
+by `display`): the old path re-drove every grey pixel to B/W on the next fast
+frame, and a window would leave grey standing outside its band. Same call
+`Ssd1677Driver::displayWindow` makes for the same state.
+
+Prep for a marker window: **7 ms**, against 160-440 ms for the whole-panel
+fill and push.
+
+### 9b. The scan blits only rows it armed
+
+`scripts/patch_m5gfx.py` patches the M5GFX libdep at build time (same shape as
+`patch_wolfssl.py`), idempotent by a versioned marker, aborting on a missing
+anchor. In `Panel_EPD::task_update` every arming site sets `row_armed`; the rows
+armed since the panel last went idle form a range, and the pass calls
+`blit_dmabuf` only inside it. Outside it the row is zero, which is exactly what
+`blit_dmabuf` writes for a row with nothing in flight. The range resets when a
+pass ends with `remain == false`, and starts as the whole panel at boot.
+
+This is exact for every frame, not only windows. A whole-panel fast push where
+only the marker changed blitted **1,375 rows over 11 passes** instead of 5,940.
+A clean (`epd_text`) frame arms every non-white pixel, so its range is the whole
+panel and nothing changes for it.
+
+### 9c. The real wall was the transaction per row, so rows are skipped
+
+With 9a and 9b only, a marker window measured **prep 6 ms, scan 517 ms, 803
+rows blitted, task 479 ms**: 43 ms a pass with almost no blit. The 2026-09-09
+reading that the blit was 82-89 % of a pass was true of the time spent in it,
+but the blit ran while the previous row's DMA was in flight
+(`Bus_EPD::writeScanLine` returns before the transfer ends). Removing it
+exposed the floor under it: each row is one `esp_lcd_panel_io_tx_color` call,
+an end-of-transfer ISR (`Bus_EPD::notify_line_done`) and a `taskYIELD` wait,
+about 80 us a row against 15 us of data at 16 MHz.
+
+So rows outside the range no longer go through the LCD peripheral at all. The
+patch adds `Bus_EPD::skipScanLine`: LE low, CKV high 2 us, CKV low, LE high --
+the same control sequence a transfer makes, minus the data. That is equivalent
+to sending a zero row only if the source shift register already holds zeros, so
+the first out-of-range row of each run is still sent for real
+(`latched_zero`), and every later one is skipped. Row 0 is never skipped: it
+carries `beginTransaction`'s start pulse. Every gate row still gets its CKV
+pulse, so the gate scan is unchanged. This is epdiy's I2S path
+(`render_i2s.c:72-87`, section 2c), on a bus section 2c had called unable to
+do it: the LCD peripheral cannot, but CKV and LE are plain GPIOs in
+`Bus_EPD`, so the CPU can.
+
+### 9d. Measured, board B, 2026-12-14
+
+`CMD:EPDWIN` (devel, `ENABLE_EPDLUT_CMD`) switches one binary between three
+window modes and reports the last full and window refresh. Marker moves of
+about 25 px on the Modra z13 tiles, 11 passes each, `epd_fast`:
+
+| mode | window | prep | scan (driver wait) | task scan | rows blitted |
+|---|---|---|---|---|---|
+| 0, whole panel (the old path) | full | 440 ms | 559 ms | 468 ms | 5,940 |
+| 1, band prep only | 120x434 | 52 ms | 505 ms | 462 ms | 5,940 |
+| 2, band prep, blit and skip | 80x71 | **7 ms** | **139 ms** | 101 ms | 770 |
+
+Mode 0's prep varied 170-440 ms between runs on the same frame: the CPU drops
+to 80 MHz between commands (`[PWR] Going to low-power mode`), section 3's
+open question, and it is not what this work changed. The 40 ms between the
+driver's wait and the task's own scan is the queue hop, the rail power-up
+(`Bus_EPD::powerControl`, 1 ms delays) and `display()`'s `vTaskDelay(1)`.
+
+**Soak.** 100 `pos` lines across four points, mode 2: 92 marker windows and 8
+whole-map redraws, no reset, no panic. Judged on the glass by the maintainer
+afterwards: **clean**, no streaks, no marker trail beyond the usual.
+
+**Not covered.** Board A, and any board's sleep to Home: this changes which
+rows are read and sent, not the waveform, so the sleep-to-Home rule for
+waveform changes does not apply directly, but a hardware pass there would be
+the cheap confirmation. The scan on a window is still 11 passes: pass count is
+T-273's lever, untouched here.
+

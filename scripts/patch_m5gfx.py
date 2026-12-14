@@ -1,26 +1,28 @@
 """
-PlatformIO pre-build script: scope Panel_EPD's per-pass blit to the rows that
-can still hold a pixel mid-waveform (T5 S3 Pro partial refresh).
+PlatformIO pre-build script: make Panel_EPD's scan cost scale with what changed
+(T5 S3 Pro partial refresh). docs/t5s3-partial-refresh.md, section 9.
 
-Why this exists: on the T5 S3 Pro a pass costs 34 ms and 82-89 % of that is
-`blit_dmabuf` re-reading the whole 1,036.8 kB step framebuffer, one row at a
-time, whether or not anything in the row is armed (measured 2026-09-09,
-`docs/t5s3-partial-refresh.md`, "The scan is 34 ms a pass"). The S3 LCD
-peripheral still has to clock all 540 rows, so the rows are still sent -- but a
-row nothing was armed in since the panel last went idle reads back as all
-no-op, and a memset of 240 bytes gives the same bytes without the PSRAM sweep.
+Why: every pass clocks all 540 rows, and each row is one esp_lcd transaction,
+an end-of-transfer ISR and a yield -- about 80 us a row against 15 us of data
+at 16 MHz. A marker window cost 43 ms a pass even with nothing to read
+(measured on board B, 2026-12-14). Two edits:
 
-The patch tracks, inside `task_update`, the union of rows the arming loops
-actually armed since the last pass that left nothing in flight, and blits only
-those. Everything else is the library's own code. It also exports three
-counters for the last finished frame (passes, rows blitted, scan time) so the
-saving is measured on the board rather than argued.
+1. Panel_EPD::task_update tracks the rows it armed since the panel last went
+   idle and runs blit_dmabuf only inside that range. Outside it a row is all
+   no-op, which is what blit_dmabuf would have produced.
+2. Bus_EPD::skipScanLine advances the gate with a bare LE/CKV pulse. Used only
+   when the previous row sent zeros, so the source shift register already
+   holds the no-op line it would have been sent again. epdiy's I2S path does
+   the same (render_i2s.c).
 
-A runtime switch, `lgfx::epd_scan_scope`, turns the scoping off so the same
-binary can be timed both ways (`CMD:EPDWIN` in a devel build).
+Every gate row still gets its CKV pulse; only the data transfer is skipped.
+It also exports the last finished frame's passes, rows blitted and scan time,
+so the saving is measured on the board rather than argued, and a runtime
+switch, lgfx::epd_scan_scope, turns both edits off for an A/B on one binary
+(CMD:EPDWIN in a devel build).
 
-Idempotent by marker; aborts the build if an anchor is missing, because a
-half-patched Panel_EPD.cpp is worse than an unpatched one.
+Idempotent by a versioned marker; aborts the build if an anchor is missing,
+because a half-patched Panel_EPD.cpp is worse than an unpatched one.
 """
 
 from pathlib import Path
