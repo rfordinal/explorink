@@ -264,9 +264,9 @@ There are two tasks relevant to the activity system:
 └──────────────────────┘     └──────────────────────────┘
 ```
 
-Both tasks run at priority 1. Since the ESP32-C3 is single-core, they alternate execution: the main task runs `loop()`, then at the end of the loop iteration, notifies the render task if an update was requested. The render task wakes, acquires the mutex, calls `render()`, releases the mutex, and blocks again.
+The loop task runs at priority 3 and the render task at 1, since 2026-12-14 (`main.cpp`, `kLoopTaskPriority`; `input-gestures.md`, "On the boards, 2026-12-14", has the inherited-priority gap that forced it). The render task runs whenever the loop sleeps at the end of an iteration. In order: the main task runs `loop()`, then at the end of the loop iteration, notifies the render task if an update was requested. The render task wakes, acquires the mutex, calls `render()`, releases the mutex, and blocks again.
 
-The X4 Pro and the T5 S3 Pro are dual-core S3s, and the reasoning does not change on them: `ActivityManager::begin()` pins the render task to core 1 and `CONFIG_ARDUINO_RUNNING_CORE=1` puts `loopTask` on core 1 as well, so the two still share one core and still alternate. Nothing in this firmware runs a render in parallel with `loop()`.
+The X4 Pro and the T5 S3 Pro are dual-core S3s, and the reasoning does not change on them: `ActivityManager::begin()` pins the render task to core 1 and `CONFIG_ARDUINO_RUNNING_CORE=1` puts `loopTask` on core 1 as well, so the two still share one core. Nothing in this firmware runs a render in parallel with `loop()`.
 
 Do not use `xTaskCreate` inside activities. If you have a use case that seems to require a background task, open a discussion to propose a lifecycle-aware `Worker` abstraction first.
 

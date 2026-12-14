@@ -387,8 +387,11 @@ is the re-arm watchdog below.
 
 **Core 0, priority 3.** `ActivityManager` pins its render task to core 1
 (`src/activities/ActivityManager.cpp:40`) and the Arduino loop task runs there
-too, both at priority 1. A radio task on core 0 is behind neither of them, and
-3 is far below the BLE host's tasks, which must not wait for a radio read.
+too. A radio task on core 0 is behind neither of them, and 3 is far below the
+BLE host's tasks, which must not wait for a radio read. Since 2026-12-14 the
+loop task sits at 3 as well, because the render task inherited this task's 3
+through the shared SPI bus and held it through a whole compose
+(`input-gestures.md`, "On the boards, 2026-12-14").
 
 **Woken by a DIO1 interrupt, but never waiting on it alone.** `LoraRadio` gained
 `setPacketAction()` / `clearPacketAction()`, thin pass-throughs to RadioLib's

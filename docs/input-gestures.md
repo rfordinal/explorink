@@ -562,6 +562,25 @@ lifted above the input task by a third one. The fix keeps the split and restores
 their invariant instead: the task that reads input never sits below the radio
 task (`main.cpp`, `kLoopTaskPriority`).
 
+**The fix, and where it stops.** `[read]` The loop task now runs at 3
+(`main.cpp`, `kLoopTaskPriority`, a `static_assert` against LoraService's 3): it
+preempts an ordinary compose and time-slices with one that inherited from the
+radio. Two limits, both found by the review of that change:
+
+1. **A BLE map transfer lifts the render task higher.** The NimBLE host task
+   (`configMAX_PRIORITIES - 4`) writes each frame to the card through
+   HalStorage's mutex (`MapTransferReceiver.h`, "Threading"), the mutex the
+   render task takes for every tile read. A transfer that meets a compose
+   leaves the render task at the host's priority for the rest of it, on every
+   board, and no loop priority short of WiFi's covers that. The real fix is the
+   render task not holding `RenderLock` as a mutex across its card reads, so
+   that releasing the card's lock also drops what it inherited. `[open]`
+2. **A spin that only calls `yield()` now starves the render task.** At 3,
+   `yield()` hands the core to nothing below. The end of `loop()` sleeps a tick
+   instead; `CrossPointWebServerActivity`'s `handleClient()` loop still yields,
+   so the web-server screen repaints slower while a client sits connected and
+   silent. No hang: `Back` is read inside that loop.
+
 This gap is over step 3's 300 ms gate. The 10 double taps of that run still all
 toggled; a double tap made inside such a gap collapses to one edge.
 

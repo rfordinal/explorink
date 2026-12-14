@@ -223,14 +223,24 @@ void cycleFrontlight(const char* source) {
 // Measured 2026-12-14: a 765 ms loop gap with the render task at 3 on base 1
 // (docs/input-gestures.md, "On the boards, 2026-12-14").
 //
-// So the loop sits at the highest priority that can be inherited that way:
-// it then preempts an ordinary compose and time-slices with an inheriting one.
-// The render task still runs whenever the loop sleeps in its end-of-loop
-// delay, which is every iteration -- see the skipLoopDelay() branch in loop().
+// So the loop sits at LoraService's priority: it then preempts an ordinary
+// compose and time-slices with one that inherited from the radio. The render
+// task still runs whenever the loop sleeps in its end-of-loop delay, which is
+// every iteration -- see the skipLoopDelay() branch in loop().
+//
+// **It does not cover every inheritance, and a priority cannot.** The NimBLE
+// host task (configMAX_PRIORITIES - 4) writes BLE map transfers to the card
+// through HalStorage's mutex (MapTransferReceiver.h, "Threading"), the same
+// mutex the render task takes for every tile read. A transfer that meets a
+// compose lifts the render task to that priority for the rest of the compose,
+// on every board. Raising the loop that far would put it above WiFi and lwIP;
+// the fix for that case is the render task not holding RenderLock as a mutex
+// across its card reads, and it is open (docs/input-gestures.md, "On the
+// boards, 2026-12-14").
 constexpr unsigned kLoopTaskPriority = 3;
 constexpr unsigned kLoraServiceTaskPriority = 3;
 static_assert(kLoopTaskPriority >= kLoraServiceTaskPriority,
-              "the loop must not sit below a task the render task can inherit from");
+              "the loop must not sit below LoraService: the render task inherits from it (kLoopTaskPriority)");
 
 void toggleFrontlight(const char* source) {
   if (!frontlight.present()) return;
@@ -1017,8 +1027,9 @@ static const LoraPins kT5S3LoraPins = {
 //
 //   Core 0. ActivityManager pins its render task to core 1 and the Arduino
 //   loop task runs there too, so a radio task on core 0 is not behind either
-//   of them for CPU. Priority 3 sits above both (they run at 1) and far below
-//   the BLE host's tasks, which must not be delayed by a radio read.
+//   of them for CPU. Priority 3 sits above the render task (1), equal to the
+//   loop task (kLoopTaskPriority; a static_assert keeps it so), and far
+//   below the BLE host's tasks, which must not be delayed by a radio read.
 //
 //   It never touches storage, the panel or the console. SdFat is not
 //   thread-safe (lib/hal/HalStorage.cpp) and neither is an activity, so the
