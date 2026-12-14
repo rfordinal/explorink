@@ -28,7 +28,12 @@ from pathlib import Path
 Import("env")  # noqa: F821 (SCons-injected global)
 
 PROJECT_DIR = Path(env.subst("$PROJECT_DIR"))  # noqa: F821
-MARKER = "EXPLORINK_SCAN_SCOPE"
+# Bump the suffix whenever the edits change. A tree patched by an older
+# version carries the bare prefix, and the script refuses it instead of
+# stacking new edits on old ones: delete .pio/libdeps/<env>/M5GFX and rebuild,
+# PlatformIO reinstalls it pristine.
+MARKER_PREFIX = "EXPLORINK_SCAN_SCOPE"
+MARKER = MARKER_PREFIX + "_V2"
 
 HPP_EDITS = [
     (
@@ -41,6 +46,44 @@ HPP_EDITS = [
         "  extern volatile uint32_t epd_frames;\n"
         "\n"
         "  struct Panel_EPD : public Panel_HasBuffer\n  {",
+        1,
+    ),
+]
+
+BUS_HPP_EDITS = [
+    (
+        "  void writeScanLine(const uint8_t *data, uint32_t length);\n",
+        "  void writeScanLine(const uint8_t *data, uint32_t length);\n"
+        "  // " + MARKER + ": advance the gate one row without a transfer.\n"
+        "  void skipScanLine(void);\n",
+        1,
+    ),
+]
+
+# A skipped row is the same LE/CKV sequence a transfer makes (writeScanLine
+# raises CKV and drops LE, notify_line_done drops CKV and raises LE), minus the
+# data. The source shift register keeps what the last transfer left in it, so
+# this is only equivalent to sending a zero line when that last transfer WAS a
+# zero line -- Panel_EPD guarantees it by sending the first out-of-range row of
+# each run for real. CKV high for 2 us: a zero row drives nothing, so its gate
+# time does not matter, and 2 us stays inside the 200 kHz CKV ceiling epdiy
+# cites for this panel family (render_i2s.c). Same move epdiy's I2S path makes.
+BUS_CPP_EDITS = [
+    (
+        "bool Bus_EPD::init(void)\n{",
+        "// " + MARKER + "\n"
+        "void Bus_EPD::skipScanLine(void)\n"
+        "{\n"
+        "  while (_bus_busy) { taskYIELD(); }\n"
+        "  lgfx::gpio_lo(_config.pin_le);\n"
+        "  lgfx::gpio_hi(_config.pin_ckv);\n"
+        "  lgfx::delayMicroseconds(2);\n"
+        "  lgfx::gpio_lo(_config.pin_ckv);\n"
+        "  lgfx::gpio_hi(_config.pin_le);\n"
+        "  lgfx::delayMicroseconds(1);\n"
+        "}\n"
+        "\n"
+        "bool Bus_EPD::init(void)\n{",
         1,
     ),
 ]
@@ -94,6 +137,7 @@ CPP_EDITS = [
         "      int w = (memory_w + 15) >> 4;\n      remain = false;\n",
         "      int w = (memory_w + 15) >> 4;\n      remain = false;\n"
         "      const bool scope = epd_scan_scope && magni_h == 1;\n"
+        "      bool latched_zero = false;\n"
         "      if (frame_passes == 0) frame_start_us = lgfx::micros();\n"
         "      ++frame_passes;\n",
         1,
@@ -104,11 +148,17 @@ CPP_EDITS = [
         "        }\n",
         "        if (!scope || ((int32_t)y >= act_top && (int32_t)y <= act_bot)) {\n"
         "          ++frame_blit_rows;\n"
+        "          latched_zero = false;\n"
         "          if (blit_dmabuf(dma_buf, &me->_step_framebuf[(y * memory_w >> 1) * 2], me->_lut_2pixel, w)) {\n"
         "            remain = true;\n"
         "          }\n"
+        "        } else if (latched_zero) {\n"
+        "          bus->scanlineDone();\n"
+        "          bus->skipScanLine();\n"
+        "          continue;\n"
         "        } else {\n"
         "          memset(dma_buf, 0, w * sizeof(uint32_t));\n"
+        "          latched_zero = true;\n"
         "        }\n",
         1,
     ),
@@ -133,6 +183,11 @@ def _apply(path: Path, edits) -> None:
     text = path.read_text()
     if MARKER in text:
         return
+    if MARKER_PREFIX in text:
+        raise SystemExit(
+            "patch_m5gfx: %s carries an older %s patch -- delete the M5GFX libdep and rebuild"
+            % (path, MARKER_PREFIX)
+        )
     for old, new, count in edits:
         found = text.count(old)
         if found != count:
@@ -146,8 +201,12 @@ def _apply(path: Path, edits) -> None:
 
 
 for base in PROJECT_DIR.glob(".pio/libdeps/*/M5GFX/src/lgfx/v1/platforms/esp32"):
-    hpp = base / "Panel_EPD.hpp"
-    cpp = base / "Panel_EPD.cpp"
-    if hpp.exists() and cpp.exists():
-        _apply(hpp, HPP_EDITS)
-        _apply(cpp, CPP_EDITS)
+    files = [
+        (base / "Bus_EPD.h", BUS_HPP_EDITS),
+        (base / "Bus_EPD.cpp", BUS_CPP_EDITS),
+        (base / "Panel_EPD.hpp", HPP_EDITS),
+        (base / "Panel_EPD.cpp", CPP_EDITS),
+    ]
+    if all(f.exists() for f, _ in files):
+        for f, edits in files:
+            _apply(f, edits)
