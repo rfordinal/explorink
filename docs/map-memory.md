@@ -690,8 +690,11 @@ read 60 to 90 s after boot.
 The 512 B of total heap is IRAM: `.iram0.text` grew 290 B and
 `.iram0.text_end` 222 B, while `.dram0.data` and `.dram0.bss` did not move, and
 on a C3 DRAM starts where IRAM ends (`riscv32-esp-elf-size -A`, both ELFs).
-`vTaskPrioritySet()` is new on this path and FreeRTOS keeps its kernel in IRAM;
-which other function makes up the rest is not split out. Flash grew 988 B.
+`vTaskPrioritySet()` is new on this path and FreeRTOS keeps its kernel in IRAM
+(`CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH` unset in the C3 libs `sdkconfig`):
+`riscv32-esp-elf-nm` finds it at `0x4038e60c` in the branch ELF and not at all
+in `develop`'s. Which other function makes up the rest is not split out. Flash
+grew 988 B.
 
 The low figure is `develop`'s, not the branch's. At 26 KB free the map menu's
 15 KB backdrop is refused by `kMenuBackdropHeapReserve` on both builds, so every
