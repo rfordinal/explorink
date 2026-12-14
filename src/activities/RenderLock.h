@@ -2,7 +2,8 @@
 
 class Activity;  // forward declaration
 
-// RAII helper to lock rendering mutex for the duration of a scope.
+// RAII helper to hold the render lock for the duration of a scope. A binary
+// semaphore, not a mutex: ActivityManager.h, renderingSemaphore, has why.
 class RenderLock {
   bool isLocked = false;
 

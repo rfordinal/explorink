@@ -453,7 +453,7 @@ void ActivityManager::requestUpdateAndWait() {
   // Atomic section to perform checks
   taskENTER_CRITICAL(&activityManagerSpinlock);
   auto currTaskHandler = xTaskGetCurrentTaskHandle();
-  auto mutexHolder = xSemaphoreGetMutexHolder(renderingMutex);
+  auto mutexHolder = renderingHolder.load();
   bool isRenderTask = (currTaskHandler == renderTaskHandle);
   bool alreadyWaiting = (waitingTaskHandle != nullptr);
   bool holdingRenderLock = (mutexHolder == currTaskHandler);
@@ -482,14 +482,25 @@ namespace {
 // The caller's address is read in the constructors below, which name the call
 // site only because they are out of line: this file is the only one that defines
 // them and the build has no LTO, so no caller can inline them away.
-void takeRenderingMutex(SemaphoreHandle_t mutex, [[maybe_unused]] uintptr_t callerPc) {
+// The semaphore and its holder are passed in because they are ActivityManager's
+// private members and only RenderLock is its friend.
+void takeRenderingSemaphore(SemaphoreHandle_t sem, std::atomic<TaskHandle_t>& holder,
+                            [[maybe_unused]] uintptr_t callerPc) {
 #ifdef ENABLE_TOUCHLOG_CMD
   const uint32_t start = micros();
-  xSemaphoreTake(mutex, portMAX_DELAY);
+  xSemaphoreTake(sem, portMAX_DELAY);
   DebugTouchLog::noteRenderLockWait(micros() - start, callerPc);
 #else
-  xSemaphoreTake(mutex, portMAX_DELAY);
+  xSemaphoreTake(sem, portMAX_DELAY);
 #endif
+  holder.store(xTaskGetCurrentTaskHandle());
+}
+
+void giveRenderingSemaphore(SemaphoreHandle_t sem, std::atomic<TaskHandle_t>& holder) {
+  // Cleared before the give: after it, another task may already hold the lock
+  // and have written its own handle.
+  holder.store(nullptr);
+  xSemaphoreGive(sem);
 }
 
 uintptr_t callerAddress(void* raw) {
@@ -504,34 +515,38 @@ uintptr_t callerAddress(void* raw) {
 }  // namespace
 
 RenderLock::RenderLock() {
-  takeRenderingMutex(activityManager.renderingMutex, callerAddress(__builtin_return_address(0)));
+  takeRenderingSemaphore(activityManager.renderingSemaphore, activityManager.renderingHolder,
+                         callerAddress(__builtin_return_address(0)));
   isLocked = true;
 }
 
 RenderLock::RenderLock([[maybe_unused]] Activity&) {
-  takeRenderingMutex(activityManager.renderingMutex, callerAddress(__builtin_return_address(0)));
+  takeRenderingSemaphore(activityManager.renderingSemaphore, activityManager.renderingHolder,
+                         callerAddress(__builtin_return_address(0)));
   isLocked = true;
 }
 
 RenderLock::~RenderLock() {
   if (isLocked) {
-    xSemaphoreGive(activityManager.renderingMutex);
+    giveRenderingSemaphore(activityManager.renderingSemaphore, activityManager.renderingHolder);
     isLocked = false;
   }
 }
 
 void RenderLock::unlock() {
   if (isLocked) {
-    xSemaphoreGive(activityManager.renderingMutex);
+    giveRenderingSemaphore(activityManager.renderingSemaphore, activityManager.renderingHolder);
     isLocked = false;
   }
 }
 
 /**
  *
- * Checks if renderingMutex is busy.
+ * Checks if the render lock is held.
  *
- * @return true if renderingMutex is busy, otherwise false.
+ * @return true if it is held, otherwise false.
  *
  */
-bool RenderLock::peek() { return xQueuePeek(activityManager.renderingMutex, NULL, 0) != pdTRUE; };
+// xQueuePeek answers the same on a binary semaphore as on a mutex: pdTRUE when
+// the token is there to take.
+bool RenderLock::peek() { return xQueuePeek(activityManager.renderingSemaphore, NULL, 0) != pdTRUE; };

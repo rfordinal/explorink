@@ -459,7 +459,7 @@ void EpubReaderActivity::loop() {
       return;
     }
 
-    // Skips page turn if renderingMutex is busy
+    // Skips page turn if the render lock is busy
     if (RenderLock::peek()) {
       lastPageTurnTime = millis();
       return;

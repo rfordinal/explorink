@@ -213,34 +213,27 @@ void cycleFrontlight(const char* source) {
 // level, so the Settings row and the user button's rungs are the only things
 // that decide how bright "on" is -- one number, three ways to set it.
 // The loop task's priority, raised from Arduino's 1 in setup(). It is the task
-// that reads input, so a long map compose on the render task must never hold it
-// off. Equal priorities would time-slice, but the render task does not keep its
-// base priority: it holds RenderLock for a whole compose, takes the SD card's
-// SPI bus inside it, and on the T5 S3 Pro the SX1262 shares that bus. When
-// LoraService (priority 3) waits for the bus, the render task inherits 3, and
-// FreeRTOS gives it back only once the holder holds no mutex at all
-// (tasks.c, xTaskPriorityDisinherit) -- that is, at the end of the compose.
-// Measured 2026-12-14: a 765 ms loop gap with the render task at 3 on base 1
-// (docs/input-gestures.md, "On the boards, 2026-12-14").
+// that reads input, so it preempts a map compose on the render task (priority
+// 1) instead of time-slicing with it, and the compose runs while the loop
+// sleeps in its end-of-loop delay -- every iteration, see the skipLoopDelay()
+// branch in loop().
 //
-// So the loop sits at LoraService's priority: it then preempts an ordinary
-// compose and time-slices with one that inherited from the radio. The render
-// task still runs whenever the loop sleeps in its end-of-loop delay, which is
-// every iteration -- see the skipLoopDelay() branch in loop().
-//
-// **It does not cover every inheritance, and a priority cannot.** The NimBLE
-// host task (configMAX_PRIORITIES - 4) writes BLE map transfers to the card
-// through HalStorage's mutex (MapTransferReceiver.h, "Threading"), the same
-// mutex the render task takes for every tile read. A transfer that meets a
-// compose lifts the render task to that priority for the rest of the compose,
-// on every board. Raising the loop that far would put it above WiFi and lwIP;
-// the fix for that case is the render task not holding RenderLock as a mutex
-// across its card reads, and it is open (docs/input-gestures.md, "On the
-// boards, 2026-12-14").
+// It was raised for a measured fault that T-2154 then fixed at its source. The
+// render task inherited LoraService's 3 through the SPI bus the SX1262 shares
+// with the card on a T5 S3 Pro, and kept it for the rest of a compose because
+// RenderLock was a mutex: FreeRTOS gives an inherited priority back only once
+// the holder holds no mutex at all (tasks.c, xTaskPriorityDisinherit). 765 ms
+// loop gap, 2026-12-14 (docs/input-gestures.md, "On the boards, 2026-12-14").
+// RenderLock is a semaphore now (ActivityManager.h, renderingSemaphore), so the
+// lift ends with the bus transfer, and the same is true of the NimBLE host's,
+// which no loop priority short of WiFi's could have covered. Kept at 3 because
+// input-first is right on its own; the assert below keeps the loop from ever
+// sitting under the radio task, so a render lifted for one transfer still
+// time-slices with it.
 constexpr unsigned kLoopTaskPriority = 3;
 constexpr unsigned kLoraServiceTaskPriority = 3;
 static_assert(kLoopTaskPriority >= kLoraServiceTaskPriority,
-              "the loop must not sit below LoraService: the render task inherits from it (kLoopTaskPriority)");
+              "the loop must not sit below LoraService (kLoopTaskPriority)");
 
 void toggleFrontlight(const char* source) {
   if (!frontlight.present()) return;
