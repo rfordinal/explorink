@@ -7333,7 +7333,16 @@ void MapActivity::pushQueuedPanel() {
   panelFullPending_ = false;
   taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
 
-  if (full) {
+  // More than one window from one paint goes out as one full refresh. On an
+  // X4 Pro the first window's displayFinish() re-syncs the controller's OLD
+  // plane from the WHOLE framebuffer, so every later window in the batch diffs
+  // the new picture against itself and drives nothing. Seen on glass
+  // 2026-12-14: closing the map menu queued the dialog and the hint band, the
+  // framebuffer held the map's hints and the panel kept the menu's
+  // (docs/activity-manager.md, "One painter, one push"). A painter stands aside
+  // while anything is queued, so a batch is always one paint, and one FAST
+  // refresh (489 ms there) is cheaper than the two windows (457 + 445 ms).
+  if (full || count > 1) {
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     return;
   }

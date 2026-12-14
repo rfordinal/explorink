@@ -583,16 +583,18 @@ push only reads the framebuffer, and a queued window's pixels are already in
 it. Refusing on any push cost every menu opened while the marker moved a full
 card re-render on close (branch review, 2026-12-14).
 
-**One painter, one push -- and the menu close breaks it.** `[open]`, read off
-the driver, not seen on glass. `restoreMenuBackdrop()` paints once and queues
-up to three windows (the dialog, the hint band, the side strip). On an X4 Pro
-the first window's `displayFinish()` copies the whole framebuffer into the OLD
-plane, so the second and third find nothing to change, and the popup's hint
-labels could stay on the glass after a close. It predates the queue: the
-synchronous code pushed the same three windows. One union window is the
-obvious fix and costs a tall band, which `Ssd1677Driver`'s per-window buffer
-cannot always afford on an X4 or X3. To settle first: on an X4 Pro, open the
-map menu, press Back, and look at the bottom hint band.
+**One painter, one push.** `[measured]` on an X4 Pro, 2026-12-14.
+`restoreMenuBackdrop()` paints once and queues up to three windows (the
+dialog, the hint band, the side strip). The first window's `displayFinish()`
+copies the whole framebuffer into the OLD plane, so the second found nothing to
+change: after a menu close the framebuffer held the map's hint labels
+(`CMD:SCREENSHOT`) and the glass showed the menu's, which the maintainer saw
+appear and then come back. It predates the queue; the synchronous code pushed
+the same windows. So `pushQueuedPanel()` sends a batch of more than one window
+as one FAST full refresh: a painter stands aside while anything is queued, so
+a batch is always one paint, and the full refresh (489 ms there) costs less
+than the two windows did (457 + 445 ms). A single window still goes out as a
+window.
 
 Four more rules came out of the review before the first flash, each closing a
 way the queue could go wrong:
