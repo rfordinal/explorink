@@ -599,8 +599,9 @@ one 488 ms refresh, the map's hint labels on the glass every time. The T5 S3
 Pro (board A) closed three menus from a backdrop with the map's labels on the
 glass too. The X3 never reached this path: with about 25 KB free on the map it
 skips the backdrop (`menu backdrop skipped: 15293 bytes, free heap 24164`) and
-every close re-renders from the card. Whether that heap figure is this branch's
-or older is `[open]`: no X3 map capture from `develop` exists to compare.
+every close re-renders from the card. The figure is `develop`'s: an A/B on the
+same X3 put the branch 556 B below it (`map-memory.md`, "T-266 on a C3 costs
+512 B of heap").
 
 Four more rules came out of the review before the first flash, each closing a
 way the queue could go wrong:
