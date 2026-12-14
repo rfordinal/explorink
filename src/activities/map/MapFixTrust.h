@@ -34,12 +34,10 @@
 //
 // It also keeps the panel still. Every change to the marker's shape costs a
 // windowed refresh, and on an X4 that costs the same as a full one whatever its
-// area -- ~500 ms, measured 2026-08-05, docs/map-follow.md. On a T5 S3 Pro it is
-// dearer than a full frame rather than equal to it: ~1,030 ms windowed against
-// ~545 ms whole-panel (docs/refresh-modes.md, measured 2026-09-07), because
-// LgfxEpdDriver does not override displayWindow() and every window request there
-// falls through to a whole-panel push. That is a driver gap, not a panel law --
-// docs/t5s3-partial-refresh.md is the plan to close it. A
+// area -- ~500 ms, measured 2026-08-05, docs/map-follow.md. On a T5 S3 Pro a
+// marker window costs about 435 ms since LgfxEpdDriver drives the band
+// (2026-12-14; before that every window fell through to a whole-panel push at
+// ~1,030 ms, docs/t5s3-partial-refresh.md, section 9). Cheap is not free. A
 // continuous mapping would repaint the marker on accuracy noise alone, with the
 // rider parked. Hence the hysteresis below, and hence three states rather than
 // ten.

@@ -95,8 +95,9 @@ void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
   // LgfxEpdDriver board, so the whole T5 S3 Pro line) makes the facade take the
   // blocking path inside this call, the later wait returns instantly, and
   // billing 0 here dropped a whole refresh out of panel_busy_ms. Verified off
-  // source 2026-09-09: LgfxEpdDriver overrides neither displayWindow nor
-  // supportsAsyncDisplay, so PanelDriver's `return false` stands.
+  // source 2026-09-09: LgfxEpdDriver does not override supportsAsyncDisplay,
+  // so PanelDriver's `return false` stands. (It has overridden displayWindow
+  // since 2026-12-14; that does not touch this path.)
   //
   // So ask first, and when nothing will defer, bill what this call really cost.
   const bool defers = einkDisplay.supportsAsyncRefresh();
@@ -137,12 +138,12 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, b
   //
   // This comment used to say a window "addresses only a rectangle, so it is
   // neither a full frame nor free". That is true of Ssd1677Driver, which
-  // overrides displayWindow and drives the rectangle. It is false of
-  // LgfxEpdDriver, which overrides nothing, so PanelDriver's base
-  // implementation drops the rectangle and pushes a whole Fast frame -- on the
-  // T5 S3 Pro this bucket and ref_fast are the *same operation*, and the
-  // measured 2x between them is unexplained rather than a cost of scoping
-  // (docs/t5s3-partial-refresh.md, section 1).
+  // overrides displayWindow and drives the rectangle. Until 2026-12-14 it was
+  // false of LgfxEpdDriver, which dropped the rectangle and pushed a whole Fast
+  // frame, so on the T5 S3 Pro this bucket and ref_fast were the same
+  // operation. Since then LgfxEpdDriver drives the band too, and a window there
+  // costs about 435 ms against about 1,000 ms (docs/t5s3-partial-refresh.md,
+  // section 9). A power.csv from before that date still mixes the two.
   POWER_TELEMETRY.onRefreshUs(PowerTelemetry::Refresh::Window, micros() - startedUs, site);
 }
 
