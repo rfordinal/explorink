@@ -539,20 +539,72 @@ render; requesting would bounce the work to the next tick.
 
 ### What still runs on the main task, and how it stays safe
 
-Small paints stay where they were, because routing a 40x40 marker patch through
-a task switch buys nothing: the busy badge, the marker move, the chrome swap,
-the menu backdrop, the pin notice, the option popup. Each one asks
-`frameInFlight()` first -- `pendingFrame_` for a frame that is queued, and
-`RenderLock::peek()` for one already being composed, the same non-blocking test
-`EpubReaderActivity` uses for its background build. `pendingFrame_` alone cannot
-answer the second question, because `render()` clears it before composing.
+Small paints are **drawn** where they were: the busy badge, the marker move,
+the chrome swap, the menu backdrop, the pin notice, the option popup, the header
+and debug strips. Drawing a 40x40 marker patch takes microseconds and routing it
+through a task switch buys nothing.
+
+**Pushing** them is another matter, and since T-266 step 2 the push is not on
+the main task. A window push waits out the panel refresh: 0.63 s on an X4 Pro,
+1.1 s on a T5 S3 Pro (`input-gestures.md`, "Where the loop waits"), and on the
+main task that is a deaf input sampler -- a home-key double tap inside it
+collapsed into one edge, 7 of 19 times during marker moves on an X4 Pro. So a
+painter calls `queueWindow()` (or `queueFullRefresh()` for the popup) instead
+of `displayBufferWindow()`, and `render()` pushes the queue before any compose.
+`queueWindow()` decides from the geometry alone whether the panel would take the
+rectangle (`GfxRenderer::canDisplayWindow()`), so each caller keeps the fallback
+it had when the push answered synchronously.
+
+Each painter asks `frameInFlight()` first -- `pendingFrame_` for a frame that
+is queued, the panel queue for a push that is waiting, and `RenderLock::peek()`
+for a compose or a push the render task is running now, the same non-blocking
+test `EpubReaderActivity` uses for its background build. The queues alone cannot
+answer the last question, because `render()` empties them before it starts.
+
+**Paint and push stay strictly alternated**, and that is load-bearing on the X4
+Pro: its window refresh re-syncs the controller's OLD plane from the *whole*
+framebuffer when it ends (`Uc8279X4Driver::displayFinish()`). A second paint
+drawn before the first push landed would be recorded as already on the glass,
+and its own push would find nothing to change. Because the queue counts as in
+flight, the second painter stands aside until the push is done.
+
+Two painters used to refuse while anything was in flight and order a full frame
+instead, and now wait a tick: the chrome swap after a lock toggle (the
+`drawnTouchMode_` check in `loop()` simply runs again next tick) and the menu
+close (`restoreMenuBackdrop()` sets `pendingBackdropRestore_`, and
+`servicePendingPaints()` puts the backdrop back once the panel is idle). A
+compose in flight still makes the menu close drop its backdrop, because the
+frame on its way replaces the picture the backdrop was taken from
+(`composeInFlight()`).
+
+Four more rules came out of the review before the first flash, each closing a
+way the queue could go wrong:
+
+- **A frame request cancels a pending backdrop restore** (`requestFrame()`).
+  The frame repaints the whole panel; restoring afterwards would paste the old
+  picture into the new one.
+- **A new menu cancels it too** (`captureMenuBackdrop()`).
+- **The chained popups wait for an idle panel** (`servicePendingPinPopup()` and
+  its siblings paint the backdrop into the framebuffer first).
+- **A fix yields one idle tick after a marker push** (`fixYieldPending_`).
+  `loop()` reads the next fix before the header, the held presses and
+  `serviceDeferredInput()`, and a push keeps the panel busy for the whole
+  refresh, so with a 1.1 s push and 1 Hz fixes on a T5 S3 Pro the fix would win
+  every idle tick. The skipped fix is held, not lost.
+
+The sleep marker in `onExit()` still pushes synchronously: it runs under the
+`RenderLock` `ActivityManager` holds for the exit, and there is no next tick to
+queue into. It first pushes whatever the last `loop()` queued
+(`pushQueuedPanel()`), because `ActivityManager` handles the exit before the
+tail notification that would have woken the render task.
 
 Three different answers, depending on what the paint is for:
 
 - **Skip it.** The badge, the marker move, the header and debug repaints. The
   frame being composed says the same thing or draws the same values.
-- **Refuse and let the caller re-render.** `swapChrome()`,
-  `captureMenuBackdrop()`, `restoreMenuBackdrop()`. Reading the framebuffer
+- **Refuse and let the caller re-render.** `captureMenuBackdrop()`, and
+  `restoreMenuBackdrop()` while a compose is in flight. (`swapChrome()` was
+  here too; its caller now waits a tick instead, see above.) Reading the framebuffer
   mid-compose captures half a frame; writing to it tears one. Every caller has a
   full-render fallback -- including the touch dismiss, which used to treat a held
   backdrop as proof that the map was underneath. A refusal made that false, and

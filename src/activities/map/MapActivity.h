@@ -329,7 +329,8 @@ class MapActivity final : public Activity,
   // popup, and the marker when its window is unaffordable). Supersedes any
   // window queued before it: the framebuffer is already right everywhere.
   void queueFullRefresh();
-  // Render task, from render(): pushes what was queued, in order.
+  // Pushes what was queued, in order. From render() on the render task, and
+  // once from onExit() on the way into sleep, under the exit's RenderLock.
   void pushQueuedPanel();
   // The one check every main-task request shares (requestFrame(), queue*()).
   void checkOnLoopTask(const char* what) const;
@@ -438,6 +439,17 @@ class MapActivity final : public Activity,
   // moved until it is done.
   bool pendingLadderSync_ = false;
   bool hasPendingFix_ = false;
+  // Fairness between a fix and everything else that waits for an idle panel
+  // (T-266 step 2 review). A marker push keeps frameInFlight() true for the
+  // whole refresh, and loop() reads the next fix before the header, the held
+  // presses and serviceDeferredInput() get a look -- so with a 1.1 s push and
+  // 1 Hz fixes on a T5 S3 Pro the fix would win every idle tick and a held zoom
+  // press would wait for the rider to stop. moveMarker() sets the first flag;
+  // the next idle tick skips fixes once (fixTurnYielded_) and lets the others
+  // paint. A fix is held, not lost: getLatest() does not consume, and a held
+  // one stays in hasPendingFix_.
+  bool fixYieldPending_ = false;
+  bool fixTurnYielded_ = false;
   int32_t pendingFixLatE7_ = 0;
   int32_t pendingFixLonE7_ = 0;
   uint8_t pendingFixHeading_ = 0;

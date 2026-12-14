@@ -3699,6 +3699,12 @@ void MapActivity::onExit() {
   // the same bool the clean-frame request at the end of this function reads --
   // enterDeepSleep() writes it before goToSleep() runs (main.cpp).
   if (!APP_STATE.showBootScreen) {
+    // A paint queued in the last loop() before sleep has not reached the panel:
+    // ActivityManager handles the exit before the tail notification that would
+    // wake the render task. Pushed here, under the exit's own RenderLock, so the
+    // sleep marker does not land beside a marker the glass never lost (T-266
+    // step 2 review).
+    pushQueuedPanel();
     drawSleepMarker();
   }
 
@@ -3821,11 +3827,18 @@ void MapActivity::loop() {
   // below and the input handling further down all still see this frame's press.
   if (mappedInput.wasAnyPressed()) clockFineUntilMs_ = millis() + kClockFineAfterInputMs;
 
-  if (pendingPinPopup_ != PinPopup::None) servicePendingPinPopup();
+  // Not while anything is in flight: the pin and nearby paths paint the menu
+  // backdrop into the framebuffer, and doing that under a running push breaks
+  // paint/push alternation (queueWindow()) -- on an X4 Pro the push would then
+  // record the backdrop as already on the glass. Held, not dropped: the pending
+  // value stays set and the next idle tick opens the popup.
+  if (!frameInFlight()) {
+    if (pendingPinPopup_ != PinPopup::None) servicePendingPinPopup();
 #if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
-  if (pendingGroupPopup_ != GroupPopup::None) servicePendingGroupPopup();
+    if (pendingGroupPopup_ != GroupPopup::None) servicePendingGroupPopup();
 #endif
-  if (pendingNearbyPopup_ != NearbyPopup::None) servicePendingNearbyPopup();
+    if (pendingNearbyPopup_ != NearbyPopup::None) servicePendingNearbyPopup();
+  }
 
   if (pinNoticeUntilMs_ != 0 &&
       (static_cast<int32_t>(millis() - pinNoticeUntilMs_) >= 0 || mappedInput.wasAnyPressed())) {
@@ -4002,8 +4015,13 @@ void MapActivity::loop() {
   // Skipping costs nothing: getLatest() does not consume (BlePositionServer.cpp),
   // so the packet is still there on the next idle tick, and the seq dedup below
   // is what decides whether it is new.
+  // One idle tick in two after a marker push goes to everything else
+  // (fixYieldPending_ has why).
+  fixTurnYielded_ = fixYieldPending_ && !frameInFlight();
+  if (fixTurnYielded_) fixYieldPending_ = false;
+
   freeink::PositionUpdate update;
-  if (!frameInFlight() && freeink::BlePositionServer::getInstance().getLatest(update)) {
+  if (!fixTurnYielded_ && !frameInFlight() && freeink::BlePositionServer::getInstance().getLatest(update)) {
     // showingPersistedFix_ is in the condition because onEnter() seeds
     // lastDrawnSeq_ = 0 and hasReceivedAny_ = true for the card's last fix. A
     // phone whose rolling counter happens to sit at 0 would then have its first
@@ -4061,7 +4079,7 @@ void MapActivity::loop() {
   // marker's trust and the altitude before applyFix() decides. The receiver
   // keeps its own buffer and produces another sample a second later, so a
   // skipped tick costs nothing the panel could show anyway.
-  if (!frameInFlight()) pollGnssFix();
+  if (!fixTurnYielded_ && !frameInFlight()) pollGnssFix();
 
   // The receiver's own numbers, written every loop. set() is a vsnprintf into
   // the slot's buffer -- no drawing, no panel, no allocation -- and
@@ -4664,6 +4682,9 @@ bool MapActivity::captureMenuBackdrop() {
   // some later close -- a rectangle of a frame with a different anchor and a
   // different rung, stamped into the middle of the current map and held there by
   // e-ink until the next full frame.
+  // A new menu owns the panel; a restore still pending from the last close
+  // would paint the map under it, or over it.
+  pendingBackdropRestore_ = false;
   if (frameInFlight()) {
     dropMenuBackdrop();
     return false;
@@ -6892,7 +6913,7 @@ void MapActivity::serviceDeferredInput() {
 
   // A fix beats a ladder press: it is the answer to "where am I", and it is the
   // one thing here that goes stale on its own.
-  if (hasPendingFix_) {
+  if (hasPendingFix_ && !fixTurnYielded_) {
     hasPendingFix_ = false;
     applyFix(pendingFixLatE7_, pendingFixLonE7_, pendingFixHeading_, pendingFixSeq_);
     return;
@@ -7122,6 +7143,15 @@ void MapActivity::checkOnLoopTask(const char* what) const {
 
 void MapActivity::requestFrame(FrameRequest kind, int32_t latE7, int32_t lonE7, uint8_t headingStep, uint8_t seq) {
   checkOnLoopTask("frame");
+  // A menu close still waiting to put its backdrop back (restoreMenuBackdrop())
+  // is answered by this frame: it repaints the whole panel, popup pixels
+  // included. Restoring afterwards would paste the old picture into the new
+  // one, which is exactly the stale rectangle the backdrop rules exist to
+  // prevent (T-266 step 2 review). Main task only, like the backdrop itself.
+  if (pendingBackdropRestore_) {
+    pendingBackdropRestore_ = false;
+    dropMenuBackdrop();
+  }
   taskENTER_CRITICAL(&mapFrameRequestSpinlock);
   // Last request wins. Three quick zoom presses used to paint three frames back
   // to back because each call site drew its own; they now coalesce into the one
@@ -7661,6 +7691,7 @@ void MapActivity::moveMarker(int16_t sx, int16_t sy, uint8_t headingStep) {
   } else {
     ++partialMoves_;
   }
+  fixYieldPending_ = true;
 
   markerDrawnX_ = sx;
   markerDrawnY_ = sy;
