@@ -5097,14 +5097,19 @@ void loop() {
           logSerial.println("EPDLUT_ERR:range:0,1");
         }
       } else if (cmd == "EPDWIN" || cmd.startsWith("EPDWIN ")) {
-        // Window-refresh mode and the timing of the last two refreshes, so a
-        // partial refresh is measured on the board against the whole-panel path
-        // it replaces, on one binary.
+        // Window-refresh mode, the scan-pass floor, and the timing of the last
+        // two refreshes, so a partial refresh is measured on the board against
+        // the whole-panel path it replaces, on one binary.
         //
-        //   CMD:EPDWIN      ->  EPDWIN_OK:<mode> full:<...> win:<...>
-        //   CMD:EPDWIN 0    ->  window = whole panel (the pre-2026-12-14 path)
-        //   CMD:EPDWIN 1    ->  scoped prep, whole-panel blit in the scan
-        //   CMD:EPDWIN 2    ->  scoped prep and scoped blit (default)
+        //   CMD:EPDWIN           ->  EPDWIN_OK:<mode> minpass=<ms> full:<...> win:<...>
+        //   CMD:EPDWIN 0         ->  window = whole panel (the pre-2026-12-14 path)
+        //   CMD:EPDWIN 1         ->  band prep, whole-panel blit in the scan
+        //   CMD:EPDWIN 2         ->  band prep, scoped blit and row skipping (default)
+        //   CMD:EPDWIN 2 34      ->  same, and no scan pass shorter than 34 ms
+        //
+        // The floor exists because a pass's length is the dose a waveform step
+        // delivers (t5s3-partial-refresh.md, section 9), so a short scoped pass
+        // has to be judged on the glass against a long one.
         //
         // Each record: prep and scan in ms as the driver saw them, the rect,
         // and from the patched panel task its passes, rows blitted summed over
@@ -5112,16 +5117,34 @@ void loop() {
         // EPDLUT: a bench instrument, and mode 0 makes the map slower on purpose.
         String rest = cmd.length() > 6 ? cmd.substring(7) : String("");
         rest.trim();
-        if (!rest.isEmpty() && !freeink::setLgfxWindowMode(rest.toInt())) {
-          logSerial.println("EPDWIN_ERR:range:0,2");
+        bool ok = true;
+        if (!rest.isEmpty()) {
+          const int sp = rest.indexOf(' ');
+          String modeArg = sp < 0 ? rest : rest.substring(0, sp);
+          String passArg = sp < 0 ? String("") : rest.substring(sp + 1);
+          passArg.trim();
+          auto digits = [](const String& s) {
+            if (s.isEmpty()) return false;
+            for (unsigned i = 0; i < s.length(); ++i) {
+              if (s[i] < '0' || s[i] > '9') return false;
+            }
+            return true;
+          };
+          ok = digits(modeArg) && (passArg.isEmpty() || digits(passArg)) &&
+               freeink::setLgfxWindowMode(modeArg.toInt()) &&
+               (passArg.isEmpty() || freeink::setLgfxMinPassUs(static_cast<uint32_t>(passArg.toInt()) * 1000u));
+        }
+        if (!ok) {
+          logSerial.println("EPDWIN_ERR:usage:<0-2> [minpass_ms 0-100]");
         } else {
           freeink::LgfxRefreshTiming f, w;
           freeink::getLgfxRefreshTiming(f, w);
           logSerial.printf(
-              "EPDWIN_OK:%d full:prep=%lu scan=%lu rect=%u,%u,%ux%u passes=%lu blit=%lu task=%lu "
+              "EPDWIN_OK:%d minpass=%lu full:prep=%lu scan=%lu rect=%u,%u,%ux%u passes=%lu blit=%lu task=%lu "
               "win:prep=%lu scan=%lu rect=%u,%u,%ux%u passes=%lu blit=%lu task=%lu\n",
-              freeink::getLgfxWindowMode(), (unsigned long)(f.prepUs / 1000), (unsigned long)(f.scanUs / 1000), f.x,
-              f.y, f.w, f.h, (unsigned long)f.passes, (unsigned long)f.blitRows, (unsigned long)(f.taskScanUs / 1000),
+              freeink::getLgfxWindowMode(), (unsigned long)(freeink::getLgfxMinPassUs() / 1000),
+              (unsigned long)(f.prepUs / 1000), (unsigned long)(f.scanUs / 1000), f.x, f.y, f.w, f.h,
+              (unsigned long)f.passes, (unsigned long)f.blitRows, (unsigned long)(f.taskScanUs / 1000),
               (unsigned long)(w.prepUs / 1000), (unsigned long)(w.scanUs / 1000), w.x, w.y, w.w, w.h,
               (unsigned long)w.passes, (unsigned long)w.blitRows, (unsigned long)(w.taskScanUs / 1000));
         }

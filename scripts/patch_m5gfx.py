@@ -16,6 +16,8 @@ at 16 MHz. A marker window cost 43 ms a pass even with nothing to read
    the same (render_i2s.c).
 
 Every gate row still gets its CKV pulse; only the data transfer is skipped.
+A third edit puts a floor under the pass length (epd_min_pass_us), because a
+shorter pass is a smaller dose per waveform step.
 It also exports the last finished frame's passes, rows blitted and scan time,
 so the saving is measured on the board rather than argued, and a runtime
 switch, lgfx::epd_scan_scope, turns both edits off for an A/B on one binary
@@ -25,6 +27,7 @@ Idempotent by a versioned marker; aborts the build if an anchor is missing,
 because a half-patched Panel_EPD.cpp is worse than an unpatched one.
 """
 
+import re
 from pathlib import Path
 
 Import("env")  # noqa: F821 (SCons-injected global)
@@ -35,13 +38,14 @@ PROJECT_DIR = Path(env.subst("$PROJECT_DIR"))  # noqa: F821
 # stacking new edits on old ones: delete .pio/libdeps/<env>/M5GFX and rebuild,
 # PlatformIO reinstalls it pristine.
 MARKER_PREFIX = "EXPLORINK_SCAN_SCOPE"
-MARKER = MARKER_PREFIX + "_V2"
+MARKER = MARKER_PREFIX + "_V3"
 
 HPP_EDITS = [
     (
         "  struct Panel_EPD : public Panel_HasBuffer\n  {",
         "  // " + MARKER + ": see scripts/patch_m5gfx.py in the firmware repo.\n"
         "  extern volatile bool epd_scan_scope;\n"
+        "  extern volatile uint32_t epd_min_pass_us;\n"
         "  extern volatile uint32_t epd_last_passes;\n"
         "  extern volatile uint32_t epd_last_blit_rows;\n"
         "  extern volatile uint32_t epd_last_scan_us;\n"
@@ -67,9 +71,10 @@ BUS_HPP_EDITS = [
 # data. The source shift register keeps what the last transfer left in it, so
 # this is only equivalent to sending a zero line when that last transfer WAS a
 # zero line -- Panel_EPD guarantees it by sending the first out-of-range row of
-# each run for real. CKV high for 2 us: a zero row drives nothing, so its gate
-# time does not matter, and 2 us stays inside the 200 kHz CKV ceiling epdiy
-# cites for this panel family (render_i2s.c). Same move epdiy's I2S path makes.
+# each run for real. CKV high 2 us, then 3 us more before the next row may
+# raise it: a 5 us period, the 200 kHz CKV ceiling epdiy cites for this panel
+# family (render_i2s.c). A zero row drives nothing, so only the gate shift
+# needs the time, and a missed edge would offset every row after the run.
 BUS_CPP_EDITS = [
     (
         "bool Bus_EPD::init(void)\n{",
@@ -82,7 +87,7 @@ BUS_CPP_EDITS = [
         "  lgfx::delayMicroseconds(2);\n"
         "  lgfx::gpio_lo(_config.pin_ckv);\n"
         "  lgfx::gpio_hi(_config.pin_le);\n"
-        "  lgfx::delayMicroseconds(1);\n"
+        "  lgfx::delayMicroseconds(3);\n"
         "}\n"
         "\n"
         "bool Bus_EPD::init(void)\n{",
@@ -91,11 +96,30 @@ BUS_CPP_EDITS = [
 ]
 
 CPP_EDITS = [
+    # A floor under the pass length. On an active-matrix panel a pixel holds
+    # the source level from one gate pulse to the next, so the dose one LUT
+    # step delivers is the pass period. Scoping the scan makes a small band's
+    # pass short (9 ms against 34-43 ms for a whole panel, board B
+    # 2026-12-14) and the tables were tuned at the long one. The driver sets
+    # the floor; 0 leaves the pass as short as the work.
+    (
+        "      vTaskDelay(1);\n      bus->scanlineDone();\n      bus->endTransaction();\n",
+        "      if (epd_min_pass_us) {\n"
+        "        while ((uint32_t)(lgfx::micros() - pass_start) + 1500u < epd_min_pass_us) { vTaskDelay(1); }\n"
+        "        while ((uint32_t)(lgfx::micros() - pass_start) < epd_min_pass_us) {}\n"
+        "      }\n"
+        "      vTaskDelay(1);\n      bus->scanlineDone();\n      bus->endTransaction();\n",
+        1,
+    ),
     # Globals, ahead of task_update and still inside lgfx::v1.
     (
         "  void Panel_EPD::task_update(Panel_EPD* me)\n  {",
         "  // " + MARKER + "\n"
-        "  volatile bool epd_scan_scope = true;\n"
+        "  // Off by default: .pio/libdeps outlives a branch switch, so a patched\n"
+        "  // library must behave as stock until the driver that knows about it\n"
+        "  // switches it on (LgfxEpdDriver::applyScanScope).\n"
+        "  volatile bool epd_scan_scope = false;\n"
+        "  volatile uint32_t epd_min_pass_us = 0;\n"
         "  volatile uint32_t epd_last_passes = 0;\n"
         "  volatile uint32_t epd_last_blit_rows = 0;\n"
         "  volatile uint32_t epd_last_scan_us = 0;\n"
@@ -141,7 +165,8 @@ CPP_EDITS = [
         "      const bool scope = epd_scan_scope && magni_h == 1;\n"
         "      bool latched_zero = false;\n"
         "      if (frame_passes == 0) frame_start_us = lgfx::micros();\n"
-        "      ++frame_passes;\n",
+        "      ++frame_passes;\n"
+        "      const uint32_t pass_start = lgfx::micros();\n",
         1,
     ),
     (
@@ -183,7 +208,8 @@ CPP_EDITS = [
 
 def _apply(path: Path, edits) -> None:
     text = path.read_text()
-    if MARKER in text:
+    # Whole-token match: a substring test would let a future _V30 pass as _V3.
+    if re.search(re.escape(MARKER) + r"\b", text):
         return
     if MARKER_PREFIX in text:
         raise SystemExit(
