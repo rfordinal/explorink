@@ -544,6 +544,12 @@ So the gap needs radio traffic during a tile read, which is why it is rare and
 why no bench without a mesh around showed it. Any board where the card shares
 a bus with a radio that runs above priority 1 has the same shape.
 
+**Point 4 is gone since T-2154: `RenderLock` is a binary semaphore**
+(`activity-manager.md`, "RenderLock is a semaphore"). A semaphore is not
+counted as a held mutex, so the render task's lift ends with the bus transfer
+that caused it instead of with the compose. `[read]` off the pinned FreeRTOS;
+the measurement is below.
+
 `[measured]` The fix on three boards, `5c6a25b9`, marker bench (`pos` every
 2 s), no thumb:
 
@@ -589,9 +595,9 @@ radio. Two limits, both found by the review of that change:
    HalStorage's mutex (`MapTransferReceiver.h`, "Threading"), the mutex the
    render task takes for every tile read. A transfer that meets a compose
    leaves the render task at the host's priority for the rest of it, on every
-   board, and no loop priority short of WiFi's covers that. The real fix is the
-   render task not holding `RenderLock` as a mutex across its card reads, so
-   that releasing the card's lock also drops what it inherited. `[open]`
+   board, and no loop priority short of WiFi's covers that. Fixed at the
+   source in T-2154: `RenderLock` is a semaphore, so releasing the card's lock
+   drops what it lent (`activity-manager.md`, "RenderLock is a semaphore").
 2. **A spin that only calls `yield()` now starves the render task.** At 3,
    `yield()` hands the core to nothing below. The end of `loop()` sleeps a tick
    instead; `CrossPointWebServerActivity`'s `handleClient()` loop still yields,

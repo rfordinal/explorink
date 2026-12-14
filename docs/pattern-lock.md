@@ -201,7 +201,7 @@ a permanent lockout. Read it off the pattern with
 `patternlock::isWellFormed(path, startCell)` takes the start for the same reason
 and refuses a pattern that begins anywhere else.
 
-**`onEntryEnded` can run under the render mutex.** The exit path calls it from
+**`onEntryEnded` can run under the render lock.** The exit path calls it from
 `onExit()`, and the manager takes a `RenderLock` before destroying an activity;
 that mutex is not recursive, so a callback that repaints -- `requestUpdateAndWait()`
 or its own `RenderLock` -- deadlocks the device. Count, persist, return. Found in
