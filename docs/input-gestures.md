@@ -381,6 +381,32 @@ What this means for the plan: a GT911 reader task would read through all of the
 above, and moving the panel wait off the main task would remove it for every
 input, buttons included. Which comes first is T-266's step 3 decision.
 
+### After step 2, 2026-12-14
+
+`[measured]` The map's window pushes now run on the render task
+(`activity-manager.md`, "What still runs on the main task"). Firmware
+`fcca7f6a`, same bench (`pos` every 2 s), both boards at once, 20 minutes:
+
+| board | worst loop gap before | after | gaps over 100 ms after |
+|---|---|---|---|
+| X4 Pro | 640 ms, every marker move | 135 ms | 1 in 22,761 samples |
+| T5 S3 Pro board A | 1.1 s, every marker move | 143 ms | 22 in 21,426 samples |
+
+`RenderLock` waits stayed at zero. The 100 to 143 ms gaps are unnamed: the
+gap trace starts at 300 ms. The thumb count during marker moves is still to run.
+
+### `CMD:LOOPGAP_ARM <ms>`: a hang leaves a coredump
+
+A loop that stops for good leaves nothing: no panic, so no coredump, and the
+task watchdog does not watch `loopTask` (a T5 S3 Pro sat silent 2.5 minutes,
+2026-12-14). Armed, the `gapwatch` task on the other core calls `abort()` once
+the sampler has been silent longer than `<ms>`, and the panic handler writes
+every task's stack. `0` disarms; a reset disarms too. It found the
+`setCpuFrequencyMhz()` deadlock (`power-management.md`, "Two tasks changing the
+clock deadlock inside the Arduino core") on its first armed run. Devel only,
+same flag as the rest of this block, and off until asked for: another screen
+may legitimately hold the loop for long.
+
 ## What is in place today, and why it is a patch
 
 `src/MappedInputManager.cpp`, `pumpHomeKey()` holds the first tap for a 500 ms

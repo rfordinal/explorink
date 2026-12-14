@@ -2946,6 +2946,39 @@ halTiltSensor.hadActivity() || activityManager.preventAutoSleep()` is true --
 i.e. on the very next iteration after any physical input, before that input's
 effect (a menu selection, an activity switch) is even acted on.
 
+### Two tasks changing the clock deadlock inside the Arduino core
+
+`[measured]` T5 S3 Pro board A, 2026-12-14, coredump. `setPowerSaving()` runs on
+two tasks: the loop task (the idle throttle above) and the render task, through
+`HalPowerManager::Lock` at the top of every `render()`
+(`ActivityManager::renderTaskLoop()`). Arduino's `setCpuFrequencyMhz()` is not
+safe to run from both at once:
+
+- `triggerApbChangeCallback()` takes `apb_change_lock` once for the BEFORE pass
+  and again for the AFTER pass (`cores/esp32/esp32-hal-cpu.c`).
+- The SPI driver's callback locks the bus mutex on BEFORE and unlocks it on
+  AFTER (`cores/esp32/esp32-hal-spi.c`, `_on_apb_change()`).
+
+So a task between its two passes holds the SPI mutex, and the other, inside its
+BEFORE pass, holds `apb_change_lock` and waits for that mutex. The coredump had
+`loopTask` and `ActivityManager` stopped in exactly those two places, and the
+board sat silent with no reset: neither task watchdog nor panic sees it.
+
+The race existed since the map's frames moved to the render task (T-2024), but
+it needed a `render()` to start in the same moment as a loop throttle change.
+T-266 step 2 wakes the render task on every marker move and made it minutes.
+**Fixed** by `HalPowerManager::freqMutex`, which serialises `setPowerSaving()`
+(`lib/hal/HalPowerManager.h`): the same two-board bench that hung in 4 minutes
+ran 20 clean minutes on it, a hang abort armed on both (`CMD:LOOPGAP_ARM`,
+`input-gestures.md`). Whether the 2026-10-30 board A freeze on the map
+was this deadlock is `[open]`: same symptom, no coredump. Evidence and both
+stacks: parent repo `docs/crashes/2026-12-14-t5s3pro-a-step2-hang/`.
+
+ESP-IDF's own answer to the same problem is `esp_pm` power-management locks,
+which change the clock from one place and are taken from any task. Arduino's
+call is a direct register change with callbacks, and serialising its caller is
+the smallest fix that keeps it.
+
 ## A PSRAM board's floor is 80 MHz too, and the radio has nothing to do with it
 
 **Read off the code, 2026-09-07.** Two independent rules set the idle floor, and
