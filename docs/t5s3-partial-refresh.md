@@ -1605,6 +1605,19 @@ driver's wait and the task's own scan is the queue hop, the rail power-up
 whole-map redraws, no reset, no panic. Judged on the glass by the maintainer
 afterwards: **clean**, no streaks, no marker trail beyond the usual.
 
+**What a clean frame covers changes.** `epd_text` skips a pixel already
+requested white under its own bank (section 2b). Before this, the first marker
+move after a clean was a whole-panel fast push that re-tagged every pixel, so
+the next clean re-drove the whole screen. Now a window re-tags only its band:
+white pixels nothing touched since the last clean keep the clean bank's tag and
+the next clean skips them. Every pixel that changed since then went through a
+fast push and is re-driven, and so is every non-white pixel. `[read off the
+code, not judged on the glass separately]` -- the 100-move soak ended in no
+clean, so whether the narrower scrub leaves visible residue after a long session
+is open; T-274's scrub policy is where that gets settled. A board with
+`cleanBankNeedsFreshBackground` gets no windows at all (`displayWindow`'s
+`usable`), because `normalizeForCleanBank` decides from the last push only.
+
 **Not covered.** Board A, and any board's sleep to Home: this changes which
 rows are read and sent, not the waveform, so the sleep-to-Home rule for
 waveform changes does not apply directly, but a hardware pass there would be
