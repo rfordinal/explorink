@@ -1,0 +1,14 @@
+3955329 [DBG] [MAPCON] rx: pos <redacted>
+3955330 [DBG] [MAP] fix #164 re-anchors: at <x>,<y>, heading 0 vs frame's 0, 4 moves in -- keep-in
+3955331 [DBG] [PWR] Restoring normal CPU frequency
+3955332 [DBG] [MAP] renderViewport start: lat=<redacted> lon=<redacted> heading=0 seq=164
+3956274 [DBG] [MAP] 1 pin mark(s) drawn
+3956275 [DBG] [MAP] group: 0 drawn, 1 too old, 0 off the panel, 0 label(s) with nowhere clear
+3956275 [DBG] [MAP] ring skipped: no viewed point set
+3956294 [DBG] [MAP] reset z13 col <c> row <r>: 4 tiles ok, 0 missing (mask 0x0), 430 ways, 2316 filtered, 3 places, 192662 bytes
+3956294 [DBG] [MAP] render 924 ms: landuse 434, relief 0, buildings 0, water 72, roads 375, route 0, places 43, labels 0; 0 contour lines, 0 heights; 5772 points projected, 1449 ways off screen, 694 ms in the card, 16 crc32 skipped, 0 cells skipped (0 K[3956294] [DBG] [MAP] heap: 152064 before tile load, 152064 after, delta 0; framebuffer ready in 956 ms
+3956298 [DBG] [GFX] Time = 966 ms from clearScreen to displayBuffer
+3956840 [DBG] [MAP] frame composed on the render task, stack free 4584 bytes
+3956867 [DBG] [PWR] Going to low-power mode (80 MHz)
+3955770,331,1, 0x4214f69d 0x42137957 0x42152e44 0x40383f5d
+3956170,731,1, 0x4214f69d 0x42137957 0x42152e44 0x40383f5d

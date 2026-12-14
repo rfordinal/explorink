@@ -675,6 +675,29 @@ about 20 minutes later, after the fix build, the same commit loaded `1 << 12`
 and matched the fix to the byte. `docs/build-environments.md`, "Where `custom_sdkconfig` actually
 lands", has the general rule.
 
+## Measured: T-266 on a C3 costs 512 B of heap, and the 25 KB was already there
+
+`[measured]` 2026-12-14, one X3, two builds one hour apart: `develop` at
+`78eae19b` and `t266-async-input` at `502ce406`, whose only code difference is
+the branch. Same card, same persisted state, map at zoom 1 (tourist), `[MEM]`
+read 60 to 90 s after boot.
+
+| build | free | total heap | MaxAlloc |
+|---|---|---|---|
+| `develop` | 26,112 B | 243,624 B | 22,516 B |
+| branch | 25,556 B | 243,112 B | 21,492 B |
+
+The 512 B of total heap is IRAM: `.iram0.text` grew 290 B and
+`.iram0.text_end` 222 B, while `.dram0.data` and `.dram0.bss` did not move, and
+on a C3 DRAM starts where IRAM ends (`riscv32-esp-elf-size -A`, both ELFs).
+`vTaskPrioritySet()` is new on this path and FreeRTOS keeps its kernel in IRAM;
+which other function makes up the rest is not split out. Flash grew 988 B.
+
+The low figure is `develop`'s, not the branch's. At 26 KB free the map menu's
+15 KB backdrop is refused by `kMenuBackdropHeapReserve` on both builds, so every
+menu close on an X3 re-renders from the card (`activity-manager.md`, "One
+painter, one push").
+
 ## What is still unmeasured
 
 - **The map path on the 5,120 B host stack.** At 4,096 a tile push at MTU 517

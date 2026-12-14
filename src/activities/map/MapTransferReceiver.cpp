@@ -386,7 +386,8 @@ void MapTransferReceiver::detach(const char* reason) {
   // reads and writes when its write returns. So wait the frame out.
   //
   // vTaskDelay, not a busy spin: this runs on the activity task, which is
-  // priority 1 against the NimBLE host task's configMAX_PRIORITIES - 4
+  // priority 3 (kLoopTaskPriority, main.cpp) against the NimBLE host task's
+  // configMAX_PRIORITIES - 4
   // (nimble_port_freertos.c:44). A busy spin would still be preempted, it
   // would just burn the CPU the frame needs to finish.
   //

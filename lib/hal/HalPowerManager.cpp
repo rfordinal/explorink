@@ -43,6 +43,10 @@ void HalPowerManager::begin() {
   if (BoardConfig::ACTIVE.batteryAdc >= 0) {
     pinMode(BoardConfig::ACTIVE.batteryAdc, INPUT);
   }
+  // Before normalFreq: setPowerSaving() does nothing until normalFreq is set,
+  // so the mutex exists before the first call that would need it.
+  freqMutex = xSemaphoreCreateMutex();
+  assert(freqMutex != nullptr);
   normalFreq = getCpuFrequencyMhz();
   // States the starting clock so every millisecond from boot lands in a bucket.
   // Without this the first accrual would be attributed to whatever the default
@@ -56,6 +60,18 @@ void HalPowerManager::setPowerSaving(bool enabled) {
   if (normalFreq <= 0) {
     return;  // invalid state
   }
+  // See freqMutex in the header: two tasks changing the clock at once is a
+  // deadlock inside the Arduino core, not a stale read. Held across the whole
+  // decision so isLowPower and the clock cannot disagree either.
+  struct FreqGuard {
+    SemaphoreHandle_t m;
+    explicit FreqGuard(SemaphoreHandle_t mutex) : m(mutex) {
+      if (m) xSemaphoreTake(m, portMAX_DELAY);
+    }
+    ~FreqGuard() {
+      if (m) xSemaphoreGive(m);
+    }
+  } guard(freqMutex);
 
   auto wifiMode = WiFi.getMode();
   if (wifiMode != WIFI_MODE_NULL) {

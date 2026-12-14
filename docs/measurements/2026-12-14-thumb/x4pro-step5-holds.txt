@@ -1,0 +1,28 @@
+[2685648] [DBG] [INPUT] touch pressed
+[2686130] [DBG] [INPUT] touch released
+[2686131] [DBG] [INPUT] swipe (0.30, 0.99) -> (0.15, 0.99)
+[2687618] [DBG] [INPUT] home key pressed
+[2687619] [INF] [HKEY] press since_tap=1546776
+[2688329] [DBG] [INPUT] home key long-pressed
+[2688329] [INF] [HKEY] hold since_tap=1547486
+[2688330] [INF] [BTN] Home key hold: frontlight 100%
+[2691353] [DBG] [INPUT] home key pressed
+[2691353] [INF] [HKEY] press since_tap=1550510
+[2692062] [DBG] [INPUT] home key long-pressed
+[2692062] [INF] [HKEY] hold since_tap=1551219
+[2692063] [INF] [BTN] Home key hold: frontlight 0%
+[2695226] [DBG] [INPUT] home key pressed
+[2695227] [INF] [HKEY] press since_tap=1554384
+[2695924] [DBG] [INPUT] home key long-pressed
+[2695924] [INF] [HKEY] hold since_tap=1555081
+[2695925] [INF] [BTN] Home key hold: frontlight 100%
+[2698715] [DBG] [INPUT] home key pressed
+[2698715] [INF] [HKEY] press since_tap=1557872
+[2699425] [DBG] [INPUT] home key long-pressed
+[2699425] [INF] [HKEY] hold since_tap=1558582
+[2699426] [INF] [BTN] Home key hold: frontlight 0%
+[2702377] [DBG] [INPUT] home key pressed
+[2702377] [INF] [HKEY] press since_tap=1561534
+[2703086] [DBG] [INPUT] home key long-pressed
+[2703086] [INF] [HKEY] hold since_tap=1562243
+[2703087] [INF] [BTN] Home key hold: frontlight 100%

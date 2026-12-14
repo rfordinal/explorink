@@ -27,6 +27,18 @@ class HalPowerManager {
   enum LockMode { None, NormalSpeed };
   LockMode currentLockMode = None;
   SemaphoreHandle_t modeMutex = nullptr;  // Protect access to currentLockMode
+  // One clock change at a time. setPowerSaving() is called from the loop task
+  // (main.cpp's idle throttle) and from the render task (Lock, on every
+  // render()), and Arduino's setCpuFrequencyMhz() deadlocks when two tasks run
+  // it at once: each runs the APB-change callbacks in two passes, the SPI
+  // callback takes the bus mutex in the first and gives it back in the second,
+  // and apb_change_lock is taken separately for each pass
+  // (esp32-hal-cpu.c, triggerApbChangeCallback(); esp32-hal-spi.c,
+  // _on_apb_change()). One task between its passes holds the SPI mutex and
+  // waits for apb_change_lock; the other holds apb_change_lock and waits for the
+  // SPI mutex. Coredump of exactly that, T5 S3 Pro board A, 2026-12-14
+  // (parent docs/crashes/2026-12-14-t5s3pro-a-step2-hang/).
+  SemaphoreHandle_t freqMutex = nullptr;
 
  public:
   // The idle floor with the radio down. 10 MHz on a C3 with no PSRAM; 80 on a

@@ -82,8 +82,7 @@ namespace DebugTouchLog {
 //
 // Returns false when the controller could not be addressed at all; the caller
 // prints the error, this prints the data.
-bool capture(Print& out, uint32_t durationMs, uint32_t intervalUs, bool clearAfterRead,
-             uint32_t clearDelayMs = 0);
+bool capture(Print& out, uint32_t durationMs, uint32_t intervalUs, bool clearAfterRead, uint32_t clearDelayMs = 0);
 
 // How long the input sampler actually goes unread (`CMD:LOOPGAP`).
 //
@@ -108,6 +107,55 @@ void noteUpdate();
 // deliberate: a measurement is "since I last asked", so a render can be isolated
 // by reading, doing the thing, and reading again.
 void reportGaps(Print& out);
+
+// Turns a hung loop into a coredump (T-266 step 2, the T5 S3 Pro hang of
+// 2026-12-14). A loop that stops for good leaves nothing behind: no panic, so
+// no coredump, and the task watchdog does not watch loopTask here -- the board
+// sat silent for 2.5 minutes. With this armed, the gapwatch task on the other
+// core calls abort() once the sampler has been silent longer than `ms`, and the
+// panic handler writes every task's stack to the coredump partition. 0 disarms.
+// Off until asked for: other screens may legitimately hold the loop for long
+// (a sync, the web server), and an abort there is a reset for nothing.
+void armHangAbort(uint32_t ms);
+
+// How long the main task waits to take `RenderLock` (T-266 step 1, T-2032).
+//
+// `CMD:LOOPGAP` says the loop went unsampled for up to 3.25 s on a T5 S3 Pro
+// with the map render already on its own task (docs/lora-bringup.md). The
+// suspect is a main-task `RenderLock` taken while the render task holds it for a
+// whole frame; there are about 250 mentions of `RenderLock` in `src/`, so reading
+// the code cannot name the one that blocks. This does: every wait over
+// `kRenderWaitFloorUs` is kept with the caller's return address, and the ten
+// worst are printed inside the `CMD:LOOPGAP` report with their `millis()`, so a
+// slow wait can be lined up with the gap it caused. Decode an address with
+// `addr2line -e firmware.elf <pc>` against the flashed build's own ELF.
+//
+// Only the Arduino loop task is recorded: a wait on another task cannot delay
+// `gpio.update()`, and counting it would put a culprit in the table that is not
+// one.
+void noteRenderLockWait(uint32_t waitUs, uintptr_t callerPc);
+
+// Where the loop task IS while the sampler goes unread (T-266 step 1).
+//
+// The first bench on 2026-12-12 answered the question above with a zero: no
+// main-task `RenderLock` wait over 2 ms on either S3 board, while the T5 S3 Pro
+// still lost 0.5 to 1 s of input after every map frame. Reading the loop for
+// the culprit is the slow way, so this asks the stack instead. A watcher task on
+// the other core checks the sampler every 50 ms; once a gap passes 300 ms it
+// snapshots the loop task's saved stack and keeps up to twelve return addresses,
+// at 300, 700 and 1,100 ms into the gap. `CMD:LOOPGAP` prints them as
+// `GAPTRACE` lines for `addr2line`.
+//
+// The state is printed with the trace because it changes what the trace means.
+// Blocked: the addresses are where it waits, and they are exact. Ready: it was
+// switched out mid-work, also exact. Running: its live frame is in the other
+// core's registers, so the saved one is stale and no addresses are kept -- the
+// state alone then says "computing, not waiting".
+//
+// Xtensa only (the S3 boards this flag is set on); the frame walk is the one
+// esp_backtrace_print_all_tasks() uses, components/esp_system/port/arch/xtensa/
+// debug_helpers.c, in the pinned ESP-IDF.
+void startGapWatch();
 
 #endif  // ENABLE_TOUCHLOG_CMD
 

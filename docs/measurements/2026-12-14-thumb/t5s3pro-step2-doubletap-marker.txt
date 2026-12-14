@@ -1,0 +1,166 @@
+[6692910] [DBG] [INPUT] touch pressed
+[6692992] [DBG] [INPUT] touch released
+[6692993] [DBG] [INPUT] swipe (0.95, 0.06) -> (0.91, 0.28)
+[6700403] [DBG] [INPUT] home key pressed
+[6700445] [DBG] [INPUT] home key tapped
+[6700445] [INF] [HKEY] raw_tap since_tap=0
+[6700649] [DBG] [INPUT] home key pressed
+[6700710] [DBG] [INPUT] home key tapped
+[6700711] [INF] [HKEY] raw_tap since_tap=266
+[6700711] [INF] [HKEY] double since_tap=0
+[6700842] [INF] [BTN] Home key: touch locked
+[6702887] [DBG] [INPUT] home key pressed
+[6702954] [DBG] [INPUT] home key tapped
+[6702955] [INF] [HKEY] raw_tap since_tap=2244
+[6703306] [DBG] [INPUT] home key pressed
+[6703366] [DBG] [INPUT] home key tapped
+[6703367] [INF] [HKEY] raw_tap since_tap=412
+[6703367] [INF] [HKEY] double since_tap=0
+[6703602] [INF] [BTN] Home key: touch unlocked
+[6705317] [DBG] [INPUT] home key pressed
+[6705378] [DBG] [INPUT] home key tapped
+[6705379] [INF] [HKEY] raw_tap since_tap=2012
+[6705544] [DBG] [INPUT] home key pressed
+[6705608] [DBG] [INPUT] home key tapped
+[6705609] [INF] [HKEY] raw_tap since_tap=230
+[6705609] [INF] [HKEY] double since_tap=0
+[6705759] [INF] [BTN] Home key: touch locked
+[6707427] [DBG] [INPUT] home key pressed
+[6707466] [DBG] [INPUT] home key tapped
+[6707466] [INF] [HKEY] raw_tap since_tap=1857
+[6707653] [DBG] [INPUT] home key pressed
+[6707714] [DBG] [INPUT] home key tapped
+[6707715] [INF] [HKEY] raw_tap since_tap=249
+[6707715] [INF] [HKEY] double since_tap=0
+[6707888] [INF] [BTN] Home key: touch unlocked
+[6709333] [DBG] [INPUT] home key pressed
+[6709386] [DBG] [INPUT] home key tapped
+[6709387] [INF] [HKEY] raw_tap since_tap=1672
+[6709545] [DBG] [INPUT] home key pressed
+[6709599] [DBG] [INPUT] home key tapped
+[6709600] [INF] [HKEY] raw_tap since_tap=213
+[6709600] [INF] [HKEY] double since_tap=0
+[6709766] [INF] [BTN] Home key: touch locked
+[6711926] [DBG] [INPUT] home key pressed
+[6711994] [DBG] [INPUT] home key tapped
+[6711995] [INF] [HKEY] raw_tap since_tap=2395
+[6712216] [DBG] [INPUT] home key pressed
+[6712246] [DBG] [INPUT] home key tapped
+[6712247] [INF] [HKEY] raw_tap since_tap=252
+[6712247] [INF] [HKEY] double since_tap=0
+[6712480] [INF] [BTN] Home key: touch unlocked
+[6714874] [DBG] [INPUT] home key pressed
+[6714957] [DBG] [INPUT] home key tapped
+[6714958] [INF] [HKEY] raw_tap since_tap=2711
+[6715210] [DBG] [INPUT] home key pressed
+[6715270] [DBG] [INPUT] home key tapped
+[6715271] [INF] [HKEY] raw_tap since_tap=313
+[6715271] [INF] [HKEY] double since_tap=0
+[6715476] [INF] [BTN] Home key: touch locked
+[6717269] [DBG] [INPUT] home key pressed
+[6717336] [DBG] [INPUT] home key tapped
+[6717336] [INF] [HKEY] raw_tap since_tap=2065
+[6717547] [DBG] [INPUT] home key pressed
+[6717577] [DBG] [INPUT] home key tapped
+[6717578] [INF] [HKEY] raw_tap since_tap=242
+[6717578] [INF] [HKEY] double since_tap=0
+[6717793] [INF] [BTN] Home key: touch unlocked
+[6720042] [DBG] [INPUT] home key pressed
+[6720103] [DBG] [INPUT] home key tapped
+[6720104] [INF] [HKEY] raw_tap since_tap=2526
+[6720294] [DBG] [INPUT] home key pressed
+[6720359] [DBG] [INPUT] home key tapped
+[6720360] [INF] [HKEY] raw_tap since_tap=256
+[6720360] [INF] [HKEY] double since_tap=0
+[6720507] [INF] [BTN] Home key: touch locked
+[6722060] [DBG] [INPUT] home key pressed
+[6722129] [DBG] [INPUT] home key tapped
+[6722130] [INF] [HKEY] raw_tap since_tap=1770
+[6722267] [DBG] [INPUT] home key pressed
+[6722326] [DBG] [INPUT] home key tapped
+[6722327] [INF] [HKEY] raw_tap since_tap=197
+[6722327] [INF] [HKEY] double since_tap=0
+[6722578] [INF] [BTN] Home key: touch unlocked
+[6724250] [DBG] [INPUT] home key pressed
+[6724302] [DBG] [INPUT] home key tapped
+[6724303] [INF] [HKEY] raw_tap since_tap=1976
+[6724481] [DBG] [INPUT] home key pressed
+[6724533] [DBG] [INPUT] home key tapped
+[6724534] [INF] [HKEY] raw_tap since_tap=231
+[6724534] [INF] [HKEY] double since_tap=0
+[6724707] [INF] [BTN] Home key: touch locked
+[6726388] [DBG] [INPUT] home key pressed
+[6726452] [DBG] [INPUT] home key tapped
+[6726452] [INF] [HKEY] raw_tap since_tap=1918
+[6726604] [DBG] [INPUT] home key pressed
+[6726641] [DBG] [INPUT] home key tapped
+[6726642] [INF] [HKEY] raw_tap since_tap=190
+[6726642] [INF] [HKEY] double since_tap=0
+[6726817] [INF] [BTN] Home key: touch unlocked
+[6728270] [DBG] [INPUT] home key pressed
+[6728330] [DBG] [INPUT] home key tapped
+[6728331] [INF] [HKEY] raw_tap since_tap=1689
+[6728468] [DBG] [INPUT] home key pressed
+[6728511] [DBG] [INPUT] home key tapped
+[6728512] [INF] [HKEY] raw_tap since_tap=181
+[6728512] [INF] [HKEY] double since_tap=0
+[6728658] [INF] [BTN] Home key: touch locked
+[6730763] [DBG] [INPUT] home key pressed
+[6730824] [DBG] [INPUT] home key tapped
+[6730825] [INF] [HKEY] raw_tap since_tap=2313
+[6730962] [DBG] [INPUT] home key pressed
+[6731013] [DBG] [INPUT] home key tapped
+[6731014] [INF] [HKEY] raw_tap since_tap=189
+[6731014] [INF] [HKEY] double since_tap=0
+[6731248] [INF] [BTN] Home key: touch unlocked
+[6733144] [DBG] [INPUT] home key pressed
+[6733231] [DBG] [INPUT] home key tapped
+[6733231] [INF] [HKEY] raw_tap since_tap=2217
+[6733392] [DBG] [INPUT] home key pressed
+[6733456] [DBG] [INPUT] home key tapped
+[6733461] [INF] [HKEY] raw_tap since_tap=230
+[6733461] [INF] [HKEY] double since_tap=0
+[6733697] [INF] [BTN] Home key: touch locked
+[6735412] [DBG] [INPUT] home key pressed
+[6735489] [DBG] [INPUT] home key tapped
+[6735490] [INF] [HKEY] raw_tap since_tap=2029
+[6735663] [DBG] [INPUT] home key pressed
+[6735724] [DBG] [INPUT] home key tapped
+[6735725] [INF] [HKEY] raw_tap since_tap=235
+[6735725] [INF] [HKEY] double since_tap=0
+[6735902] [INF] [BTN] Home key: touch unlocked
+[6737599] [DBG] [INPUT] home key pressed
+[6737660] [DBG] [INPUT] home key tapped
+[6737661] [INF] [HKEY] raw_tap since_tap=1936
+[6737820] [DBG] [INPUT] home key pressed
+[6737893] [DBG] [INPUT] home key tapped
+[6737894] [INF] [HKEY] raw_tap since_tap=233
+[6737894] [INF] [HKEY] double since_tap=0
+[6738044] [INF] [BTN] Home key: touch locked
+[6740385] [DBG] [INPUT] home key pressed
+[6740436] [DBG] [INPUT] touch pressed
+[6740475] [DBG] [INPUT] home key tapped
+[6740475] [DBG] [INPUT] touch released
+[6740475] [DBG] [INPUT] touch tap at (0.99, 0.51)
+[6740476] [INF] [HKEY] raw_tap since_tap=2582
+[6740724] [DBG] [INPUT] home key pressed
+[6740785] [DBG] [INPUT] home key tapped
+[6740786] [INF] [HKEY] raw_tap since_tap=310
+[6740786] [INF] [HKEY] double since_tap=0
+[6740971] [INF] [BTN] Home key: touch unlocked
+[6742804] [DBG] [INPUT] home key pressed
+[6742893] [DBG] [INPUT] home key tapped
+[6742894] [INF] [HKEY] raw_tap since_tap=2108
+[6743053] [DBG] [INPUT] home key pressed
+[6743090] [DBG] [INPUT] home key tapped
+[6743091] [INF] [HKEY] raw_tap since_tap=197
+[6743091] [INF] [HKEY] double since_tap=0
+[6743330] [INF] [BTN] Home key: touch locked
+[6745240] [DBG] [INPUT] home key pressed
+[6745328] [DBG] [INPUT] home key tapped
+[6745329] [INF] [HKEY] raw_tap since_tap=2238
+[6745468] [DBG] [INPUT] home key pressed
+[6745507] [DBG] [INPUT] home key tapped
+[6745508] [INF] [HKEY] raw_tap since_tap=179
+[6745508] [INF] [HKEY] double since_tap=0
+[6745688] [INF] [BTN] Home key: touch unlocked

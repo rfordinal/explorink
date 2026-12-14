@@ -212,6 +212,36 @@ void cycleFrontlight(const char* source) {
 // SETTINGS.frontlightBrightness rather than FrontlightManager's own remembered
 // level, so the Settings row and the user button's rungs are the only things
 // that decide how bright "on" is -- one number, three ways to set it.
+// The loop task's priority, raised from Arduino's 1 in setup(). It is the task
+// that reads input, so a long map compose on the render task must never hold it
+// off. Equal priorities would time-slice, but the render task does not keep its
+// base priority: it holds RenderLock for a whole compose, takes the SD card's
+// SPI bus inside it, and on the T5 S3 Pro the SX1262 shares that bus. When
+// LoraService (priority 3) waits for the bus, the render task inherits 3, and
+// FreeRTOS gives it back only once the holder holds no mutex at all
+// (tasks.c, xTaskPriorityDisinherit) -- that is, at the end of the compose.
+// Measured 2026-12-14: a 765 ms loop gap with the render task at 3 on base 1
+// (docs/input-gestures.md, "On the boards, 2026-12-14").
+//
+// So the loop sits at LoraService's priority: it then preempts an ordinary
+// compose and time-slices with one that inherited from the radio. The render
+// task still runs whenever the loop sleeps in its end-of-loop delay, which is
+// every iteration -- see the skipLoopDelay() branch in loop().
+//
+// **It does not cover every inheritance, and a priority cannot.** The NimBLE
+// host task (configMAX_PRIORITIES - 4) writes BLE map transfers to the card
+// through HalStorage's mutex (MapTransferReceiver.h, "Threading"), the same
+// mutex the render task takes for every tile read. A transfer that meets a
+// compose lifts the render task to that priority for the rest of the compose,
+// on every board. Raising the loop that far would put it above WiFi and lwIP;
+// the fix for that case is the render task not holding RenderLock as a mutex
+// across its card reads, and it is open (docs/input-gestures.md, "On the
+// boards, 2026-12-14").
+constexpr unsigned kLoopTaskPriority = 3;
+constexpr unsigned kLoraServiceTaskPriority = 3;
+static_assert(kLoopTaskPriority >= kLoraServiceTaskPriority,
+              "the loop must not sit below LoraService: the render task inherits from it (kLoopTaskPriority)");
+
 void toggleFrontlight(const char* source) {
   if (!frontlight.present()) return;
   if (frontlight.brightness() > 0) {
@@ -997,8 +1027,9 @@ static const LoraPins kT5S3LoraPins = {
 //
 //   Core 0. ActivityManager pins its render task to core 1 and the Arduino
 //   loop task runs there too, so a radio task on core 0 is not behind either
-//   of them for CPU. Priority 3 sits above both (they run at 1) and far below
-//   the BLE host's tasks, which must not be delayed by a radio read.
+//   of them for CPU. Priority 3 sits above the render task (1), equal to the
+//   loop task (kLoopTaskPriority; a static_assert keeps it so), and far
+//   below the BLE host's tasks, which must not be delayed by a radio read.
 //
 //   It never touches storage, the panel or the console. SdFat is not
 //   thread-safe (lib/hal/HalStorage.cpp) and neither is an activity, so the
@@ -2342,8 +2373,8 @@ static void loraServiceBegin() {
   // 1) and far below the BLE host, which must not wait behind a radio read.
   // 4096 bytes of stack: this path is RadioLib plus a 64-byte buffer, with no
   // printing and no filesystem in it.
-  const BaseType_t created =
-      xTaskCreatePinnedToCore(&loraServiceTaskFn, "LoraService", 4096, nullptr, 3, &gLoraServiceTask, 0);
+  const BaseType_t created = xTaskCreatePinnedToCore(&loraServiceTaskFn, "LoraService", 4096, nullptr,
+                                                     kLoraServiceTaskPriority, &gLoraServiceTask, 0);
   if (created != pdPASS) {
     gLoraServiceTask = nullptr;
     LOG_ERR("LORA", "service task not created -- radio console disabled");
@@ -3920,6 +3951,11 @@ void setupDisplayAndFonts(bool seamless = false) {
 
 void setup() {
   BoardConfig::holdPowerRails();
+#ifndef SIMULATOR
+  // setup() runs in loopTask, so this is the loop's own priority from here on
+  // (kLoopTaskPriority has why).
+  vTaskPrioritySet(nullptr, kLoopTaskPriority);
+#endif
 
   t1 = millis();
 
@@ -4610,19 +4646,34 @@ void loop() {
   // from a press already spent as a tap. That is how one double tap on Home
   // locked the panel, opened the map, and lit the frontlight when the map
   // finished rendering (measured 2026-09-05).
-  if (mappedInputManager.wasHomeKeyLongPress()) {
+  while (mappedInputManager.takeHomeKeyLongPress()) {
     toggleFrontlight("Home key hold");
   }
   // The third gesture on the same key: a double tap locks or unlocks the panel.
-  // Resolved in MappedInputManager, which holds the first tap for the double-tap
-  // window and decides between Confirm and this -- a tap that had already
-  // selected could not be taken back once the second tap arrived.
+  // Resolved in MappedInputManager (HomeKeyRecogniser), which holds the first
+  // tap for the double-tap window and decides between Confirm and this -- a tap
+  // that had already selected could not be taken back once the second tap
+  // arrived. A while, not an if: double taps made inside a blocking sub-loop
+  // wait in a count, and each one is a toggle the rider asked for.
   //
-  // No board condition here: wasHomeKeyDoubleTap() is false on a board that has
-  // no home key or no digitizer, because pumpHomeKey() never resolves one there.
-  if (mappedInputManager.wasHomeKeyDoubleTap()) {
+  // No board condition here: takeHomeKeyDoubleTap() is false on a board that
+  // has no home key or no digitizer, because the recogniser never produces one
+  // there.
+  bool touchLockToggled = false;
+  while (mappedInputManager.takeHomeKeyDoubleTap()) {
     toggleTouchLock();
+    touchLockToggled = true;
   }
+  // A finger on the glass in the same frame as the toggle must not act through
+  // it. Locking is already covered -- every glass query asks
+  // TouchPolicy::touchAnywhere() after this point -- but an unlock would let a
+  // thumb resting on the panel edge beside the key land as a tap: the 2026-12-14
+  // thumb runs logged `touch tap at (0.99, ...)` beside the key on an X4 Pro.
+  // The rest of that contact is dropped; the next one is delivered normally.
+  // Covers only a contact down or releasing in the toggle's own frame: whether
+  // the GT911 reports the key and the glass in one frame is open
+  // (docs/input-gestures.md, "One recogniser, 2026-12-14").
+  if (touchLockToggled) gpio.suppressTouchContact();
   // The Settings row writes the level straight into SETTINGS, so the light has
   // to be told. Only while it is on: changing the level must not turn it on.
   static uint8_t appliedFrontlightBrightness = SETTINGS.frontlightBrightness;
@@ -5228,6 +5279,12 @@ void loop() {
           DebugTouchLog::capture(logSerial, static_cast<uint32_t>(durationMs), static_cast<uint32_t>(intervalUs),
                                  clearAfterRead, static_cast<uint32_t>(clearDelayMs < 0 ? 0 : clearDelayMs));
         }
+      } else if (cmd.startsWith("LOOPGAP_ARM ")) {
+        // Devel only, like the rest of this block: a reset on demand is not a
+        // command for a shipped build.
+        const long ms = cmd.substring(12).toInt();
+        DebugTouchLog::armHangAbort(ms > 0 ? static_cast<uint32_t>(ms) : 0);
+        logSerial.printf("LOOPGAP_ARM_OK:%ld\n", ms > 0 ? ms : 0L);
       } else if (cmd == "LOOPGAP") {
         // How long the input sampler goes unread. Read it, do the thing being
         // measured, read it again -- the report resets on read, so the second
@@ -7650,7 +7707,10 @@ void loop() {
   // Otherwise, use longer delay to save power
   if (activityManager.skipLoopDelay()) {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
-    yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
+    // A one-tick sleep, not yield(): this task sits above the render task
+    // (kLoopTaskPriority), and yield() only hands the core to equal or higher
+    // priorities, so a web-server screen would never repaint.
+    delay(1);
   } else {
     // Reads lastFullClockTime, not lastActivityTime: an activity that only
     // asked not to be slept (the map) must still be allowed to throttle.

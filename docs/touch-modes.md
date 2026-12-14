@@ -241,9 +241,10 @@ The home key carries three gestures:
   rider reaches for with gloves on.
 
 **The single tap has to wait, and that is the price of the double tap.**
-`MappedInputManager::pumpHomeKey()` holds the first tap for
-`HOME_KEY_DOUBLE_TAP_WINDOW_MS` (500 ms) and then decides: no second tap means
-Confirm, a second tap means the lock and the held Confirm is dropped. Firing
+`HomeKeyRecogniser` (`src/util/HomeKeyRecogniser.h`) holds the first tap for
+500 ms from its release and then decides: no second press means Confirm, a
+second press means the lock and the held Confirm is dropped. The rules and what
+is still open are in `input-gestures.md`, "One recogniser, 2026-12-14". Firing
 Confirm on arrival cannot work — it would activate whatever the cursor was on
 before the second tap could mean the lock instead, and a select cannot be taken
 back. Half a second is still small against a panel refresh measured in whole
@@ -314,34 +315,12 @@ stale frames want the frame discarded.
 [`input-gestures.md`](input-gestures.md) carries that question and the
 measurement that settles it.
 
-Three filters in `pumpHomeKey()`, all of them our side of a noisy source:
-
-- **The window is 500 ms**, not 300. The second tap is seen later than the finger
-  made it.
-- **A refractory window of 500 ms after any resolved gesture.** A tap arriving
-  inside it is the tail of a gesture already answered, not a new one.
-- **A hold is believed only while no tap has been made of the current press**
-  (`homeTapConsumedSinceDown`, cleared on each press edge). That is what rejects
-  the stale hold.
-
-Residual risk, stated rather than hidden: if the SDK ever missed a *press* edge
-while this layer had consumed a tap, a genuine hold would be rejected. The press
-edge is what starts the SDK's own hold timer, so a hold cannot fire without one
-having been seen there -- but this layer only sees it if something queries input
-that frame.
-
-Three details in that machine:
-
-- **A hold cancels a pending tap.** The SDK suppresses the hold's own release tap
-  (`InputManager::serviceTouch`), so without this a tap-then-hold would light the
-  frontlight and then still select when the window ran out.
-- **The window is timed off the per-frame input pump**, the same one the hint
-  boxes use, so it resolves on whatever query the activity makes rather than
-  needing a tick of its own. An activity that asked for no input at all would
-  hold the Confirm longer, and would also have nothing to do with it.
-- **Only a board whose key carries the double tap pays the latency.**
-  `TouchPolicy::homeKeyDoubleTapLocksTouch()` is false everywhere else, and there
-  the tap is Confirm the instant it lands.
+How the key is filtered since T-266 step 5 (2026-12-14) lives in one place,
+`input-gestures.md`, "One recogniser, 2026-12-14": the window is timed release
+to press and decided on the press, the refractory window is gone, and a hold
+from a press already spent as a tap is ignored. The September filters this
+section used to list are replaced; the stale-hold case they were written for is
+still open there.
 
 **`TouchConfig::hasHomeKey` gates nothing, and this cost a session.** It reads
 like the flag that turns the key on -- it is `false` for this board -- but
@@ -360,8 +339,9 @@ Four details worth knowing:
   to for exactly one thing.
 - **A hold never also toggles the lock or selects.** The SDK reports the tap only
   on release and only when the hold threshold was not crossed
-  (`InputManager::serviceTouch`), and `pumpHomeKey()` drops any pending tap when
-  the hold fires.
+  (`InputManager::serviceTouch`). A press inside the double-tap window is the
+  double tap itself, so a hold on it is swallowed rather than lighting the
+  frontlight.
 - **Nothing has to be remembered across the lock.** It is one persisted flag,
   `CrossPointSettings::touchLocked`, and it never touches the mode the rider
   chose -- unlocking simply stops overriding it. The first version stored

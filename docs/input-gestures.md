@@ -11,16 +11,16 @@ built. Every claim carries how it is known.
 `docs/touch-modes.md` is the touch-mode feature this analysis came out of. This
 file is about the input layer underneath it.
 
-**Premise changed 2026-09-17, and one branch is stranded by it.** T-2024 moved
-the map compose to the render task, so `loop()` no longer stalls for seconds and
-the frame-latch problem this file measures is largely gone. What is still broken
-is double-tap and long-press recognition. The unmerged `t266-gt911-task` branch
-contains both a sampling task (now probably unnecessary) and a recogniser (still
-needed), and
-[`input-gestures-handover-2026-09-17.md`](input-gestures-handover-2026-09-17.md)
-says which findings belong to which half, what ran on hardware, and the one
-measurement that should be taken before deleting anything. **Read it before
-touching that branch.**
+**Premise, 2026-12-14.** T-2024 moved the map compose to the render task on
+2026-09-17, and the loop was thought free of long stalls. T-2032 measured 3 s
+gaps the next day, and step 1 of T-266 found the main task still waiting out
+every panel refresh: 640 ms on an X4 Pro, 1.1 s on a T5 S3 Pro. T-266 step 2
+moved those waits to the render task ("After step 2, 2026-12-14"), and step 5
+replaced the home key's filters with one recogniser ("One recogniser,
+2026-12-14"). The September `t266-gt911-task` branch is superseded: its
+sampling task was not needed, and its recogniser is rebuilt in the app. Its
+handover note was deleted with this change and stays in git
+(`git show 29316322:docs/input-gestures-handover-2026-09-17.md`).
 
 ## What is wrong: gesture recognition is not a layer
 
@@ -34,7 +34,7 @@ so one recogniser's *output* is another recogniser's *level input*:
 | the same file, `updateConfirmBackHold` / `updateConfirmPowerHold` | board-style long presses, emitted as a **fake key level** |
 | the same file, `pollGt911` | the GT911 home key's tap and hold |
 | `src/main.cpp`, `boardButtonHook()` | the T5 S3 Pro user button and BOOT: edges, a 600 ms hold that repeats every 500 ms, taps-on-release |
-| `src/MappedInputManager.cpp`, `pumpHomeKey` / `pumpHintTouch` | a second home-key recogniser, plus synthetic key levels for the hint boxes |
+| `src/util/HomeKeyRecogniser.h`, fed by `MappedInputManager::pumpHomeKey`; `pumpHintTouch` | a second home-key recogniser over the SDK's edges, plus synthetic key levels for the hint boxes |
 | per activity, and `src/util/ButtonNavigator.cpp` | long press by polling a held time, and auto-repeat |
 
 Two terms, because the rest of this file needs them. A **level** is "is this key
@@ -273,14 +273,333 @@ ever exists. Every implementation surveyed in "How other systems do it" does
 exactly that, and mainline Linux drives this same chip from the interrupt that is
 wired to GPIO10 on this board and read by nothing.
 
-## What is in place today, and why it is a patch
+## Where the loop waits, 2026-12-12
 
-`src/MappedInputManager.cpp`, `pumpHomeKey()` holds the first tap for a 500 ms
-window, ignores taps for 500 ms after a resolved gesture, and believes a hold only
-while no tap has been made of the current press. It works against the symptoms
-and it is the wrong shape: it filters a noisy stream instead of making the stream
-trustworthy, and its window measures *poll latency* rather than finger timing,
-because the events it times are stamped when they are read.
+`[measured]` X4 Pro and T5 S3 Pro board A, `develop` `2b05310a` plus the
+instrument below. Raw replies, the bench script and a verdict per file:
+`measurements/2026-12-12-loopgap-s3/`.
+
+**The map render is no longer the gap, and `RenderLock` is not either.** Zero
+main-task `RenderLock` waits over 2 ms, on both boards, in every run. A full
+frame on the X4 Pro leaves the loop at its 57 ms cadence (worst 96 ms over 60
+frames). The T-2032 picture -- 3.25 s gaps lined up with compose windows on a
+September tree -- does not reproduce on today's `develop`.
+
+**What is left is the panel, driven from the main task.** Every remaining gap
+over 300 ms was traced to one shape: a `displayBufferWindow()` called from
+`MapActivity::loop()`, and the panel driver waiting for the refresh to finish
+before it returns.
+
+| board | caller on the main task | driver wait | gap |
+|---|---|---|---|
+| X4 Pro | `moveMarker()`, `MapActivity.cpp:7544` | `Uc8279X4Driver::displayFinish()` -> `EpdBus::waitRefreshComplete()` | 0.63 s, every marker move |
+| T5 S3 Pro | `moveMarker()`, `MapActivity.cpp:7544` | `LgfxEpdDriver::display()` -> `Panel_EPD::waitDisplay()` | 1.1 s, every marker move |
+| T5 S3 Pro | `updateHeaderStatus()`, `MapActivity.cpp:2204` | same | 0.5 to 1.3 s, with no input at all: 17 gaps over 1 s in 10 idle minutes, and every one traced was this call |
+| T5 S3 Pro | `updateDebugOverlay()`, `MapActivity.cpp:3231` | same | about 0.5 s per frame; only with `mapDebugInfo` on |
+| X4 Pro | `swapChrome()`, `MapActivity.cpp:4645` | `Uc8279X4Driver::displayFinish()` | 0.48 to 0.64 s, once per lock toggle (the padlock in the header) |
+| X4 Pro | `showBusy()`, `MapActivity.cpp:1402` | same | 0.57 s, entering or leaving observation mode |
+| X4 Pro | `servicePendingPaints()` -> `OptionPopup::processRender()`, `OptionPopup.h:368` | `Uc8279X4Driver::display()`, a full `displayBuffer()` | 0.62 s, opening the map menu |
+
+The last three were found 2026-12-14 and only follow a user action. With no
+input the X4 Pro's settled map has no gap over 79 ms; the T5 S3 Pro has its
+header refresh (row 3).
+
+A marker move is what a ride mostly is: a fix that does not leave the window
+moves the marker, and only every twelfth re-anchors a frame. So on a T5 S3 Pro
+the key is deaf for about 1.1 s out of every fix interval.
+
+**And the thumb agrees.** 20 double taps by hand during marker moves on the T5
+S3 Pro: 15 toggled the lock, 6 did not (21 attempts in the log). All six are a
+gap: four show the press and the release read within 20 ms of each other,
+straight after a `marker move` line -- both taps collapsed into one edge inside
+the wait; one lost its second tap to a marker move that started just after the
+first; one had its second press read 587 ms after the first tap, past the
+500 ms window, and the refractory filter swallowed it. No Confirm fired, but
+only because all six happened on a locked panel. All six were unlock attempts;
+the X4 Pro run below lost 5 of 11 unlock attempts and 2 of 8 lock attempts.
+`[open]`, and probably nothing: a miss leaves the state as it was, so the next
+attempt is from the same state, and misses cluster on whichever state was
+current when the gaps came.
+
+### Thumb counts, 2026-12-14
+
+`[measured]` Build `3d5d5e22` on both boards, home key by the maintainer's
+thumb, every event logged by `HKEY`. Extracts with positions removed:
+`measurements/2026-12-14-thumb/`.
+
+| test | X4 Pro | T5 S3 Pro board A |
+|---|---|---|
+| double tap during marker moves (one `pos` every 2 s) | 12 of 19 | 15 of 21 (2026-12-12) |
+| double tap on a settled map | 20 of 20 | 20 of 20 |
+| hold, 1 s or more | 10 of 10, read 700 to 709 ms after the press | 10 of 10, 702 to 712 ms |
+| ten slow pairs, separate taps | no false double over 500 ms | no false double over 500 ms |
+
+**The double tap is reliable when the loop runs.** Every settled-map attempt
+passed on both boards, the second tap 160 to 346 ms after the first. The misses
+are all during marker moves.
+
+**X4 Pro, the seven misses during marker moves.** Four are the collapse: the
+only edge was read 13 to 70 ms after a panel wait ended (three marker moves, one
+re-anchor), so both taps fell inside the wait. One is the order problem: the first tap was read before a
+wait, the second inside it; after the wait the loop resolved the first tap's
+500 ms window before reading the second, so the second landed 650 ms "after"
+the first and the refractory filter took it. Two have no second edge at all:
+one with no wait anywhere near it, one whose second tap should have fallen in a
+wait and was never read after it. A third such loss came on a settled map in
+the pairs test. Three lost edges on the X4 Pro and none on the T5 S3 Pro is
+`[open]`: a light touch and a dropped GT911 frame look the same in this log.
+Two of the seven misses were on an unlocked panel, and there the single tap
+fired a Confirm; one of them opened the map menu.
+
+**The double tap window is timed at read, not at the press.** `pumpHomeKey()`
+stamps `now` when it reads the edge (`MappedInputManager.cpp`, the
+`wasHomeKeyTapped()` branch), so a wait between the two reads adds to the
+finger's own gap. That is the fifth miss above.
+
+**Separate taps: three bands, fixed by two constants.** Both boards, 20 slow
+pairs in all:
+
+| gap between the taps | what it becomes | why |
+|---|---|---|
+| under 500 ms | double tap, toggles the lock | `HOME_KEY_DOUBLE_TAP_WINDOW_MS`, `MappedInputManager.cpp:134` |
+| 500 to 1000 ms | one Confirm; the second tap is dropped (`tap_swallowed_refractory`) | the first resolves at +500 ms and arms `HOME_KEY_REFRACTORY_MS` (500 ms, `:143`) from there |
+| over 1000 ms | two Confirms | both resolve on their own |
+
+So two Confirms on the key need more than a second between them, and a slow
+double tap (430 to 460 ms was seen) sits 40 to 70 ms from becoming a Confirm.
+The maintainer's own pairs aimed at 0.7 s spread from 0.35 to 1.2 s: one
+gesture, all three bands. Whether the bands are right is a design question for
+the redesign, not a defect of today's code.
+
+**One gap is not the panel.** Once a minute or so on the T5 S3 Pro the loop task
+sits *ready* in its own `delay()` (`main.cpp`, end of `loop()`) for 0.9 to 1.1 s:
+runnable, and not run. The render task shares its core and its priority
+(`ActivityManager::begin()`: core 1, priority 1), which should time-slice.
+Named on 2026-12-14: it is a map compose on the render task holding a priority
+it inherited from the LoRa task ("On the boards, 2026-12-14").
+
+What this means for the plan: a GT911 reader task would read through all of the
+above, and moving the panel wait off the main task would remove it for every
+input, buttons included. Which comes first is T-266's step 3 decision.
+
+### After step 2, 2026-12-14
+
+`[measured]` The map's window pushes now run on the render task
+(`activity-manager.md`, "What still runs on the main task"). Firmware
+`fcca7f6a`, same bench (`pos` every 2 s), both boards at once, 20 minutes:
+
+| board | worst loop gap before | after | gaps over 100 ms after |
+|---|---|---|---|
+| X4 Pro | 640 ms, every marker move | 135 ms | 1 in 22,761 samples |
+| T5 S3 Pro board A | 1.1 s, every marker move | 143 ms | 22 in 21,426 samples |
+
+`RenderLock` waits stayed at zero. The 100 to 143 ms gaps are unnamed: the
+gap trace starts at 300 ms.
+
+`[measured]` Thumb, same build, same bench, one board at a time, 8 minutes each
+(`measurements/2026-12-14-thumb/`, the `*-step2-*` files):
+
+| | X4 Pro | T5 S3 Pro board A |
+|---|---|---|
+| double tap during marker moves | 38 of 40 (step 1: 12 of 19) | 20 of 20 (step 1: 15 of 21) |
+| second tap after the first | 144 to 352 ms | 179 to 412 ms |
+| worst loop gap over the run | 89 ms | 273 ms |
+| double tap to the `BTN` toggle line | 38 to 70 ms | 131 to 251 ms |
+
+**No miss was the loop.** Both X4 Pro misses are one tap of the pair landing on
+the panel edge (`touch tap at (0.99, 0.42)` and `(0.99, 0.49)`), not on the key;
+the key saw one tap and fired a Confirm. Nothing is lost between two reads any
+more: every key edge the GT911 raised was read.
+
+**The T5 S3 Pro's worst gaps are the toggle itself.** Nine of the ten gaps over
+200 ms end 14 to 20 ms after a `Home key: touch` line, and each starts at the
+second tap's read; the tenth, 211 ms, has no toggle near it and is unnamed. In between, `toggleTouchLock()` (`main.cpp`) runs
+`SETTINGS.saveToFile()` on the loop task: an SD write, 131 to 251 ms there
+against 38 to 70 ms on the X4 Pro. It costs nothing to the gesture, which has
+already resolved, and stays under step 3's 300 ms gate. Why the T5 S3 Pro's
+card write is three to four times slower is `[open]`.
+
+### `CMD:LOOPGAP_ARM <ms>`: a hang leaves a coredump
+
+A loop that stops for good leaves nothing: no panic, so no coredump, and the
+task watchdog does not watch `loopTask` (a T5 S3 Pro sat silent 2.5 minutes,
+2026-12-14). Armed, the `gapwatch` task on the other core calls `abort()` once
+the sampler has been silent longer than `<ms>`, and the panic handler writes
+every task's stack. `0` disarms; a reset disarms too. It found the
+`setCpuFrequencyMhz()` deadlock (`power-management.md`, "Two tasks changing the
+clock deadlock inside the Arduino core") on its first armed run. Devel only,
+same flag as the rest of this block, and off until asked for: another screen
+may legitimately hold the loop for long.
+
+## One recogniser, 2026-12-14
+
+`[read]` Built in T-266 step 5 and host-tested; `[measured]` on both boards
+the same day (below).
+`src/util/HomeKeyRecogniser.h` decides tap, double tap and hold. It is fed once
+per frame by `MappedInputManager::pumpHomeKey()` with the three edges the SDK
+reports (`InputManager::pollGt911`: press, short release, the 700 ms hold).
+Host test: `test/home_key_recogniser`.
+
+It lives in the app, on the loop, because T-266 step 3 found no need for a
+reader task (worst loop gap on the map 89 ms on an X4 Pro, 273 ms on a T5 S3
+Pro, "After step 2" above), and the SDK stays a mirror
+(`docs/freeink-sdk-fork.md`).
+
+| rule | value | why |
+|---|---|---|
+| double tap | second **press** within 500 ms of the first release | decided on the down edge, as Android's `GestureDetector` calls `onDoubleTap` on the second `ACTION_DOWN`; a press inside the window wins however late its release (CrossPoint's second-contact rule) |
+| late press | forgiven up to 300 ms past the window, if the previous poll was inside it | the press is seen only at a poll; bounded so a T-2032 stall cannot make a lock toggle of two separate taps |
+| single tap | Confirm once the window runs out; dropped if older than 1.5 s from its release | a Confirm acts on what is under the cursor, and after a stall that has moved |
+| double tap, hold | counted until `main.cpp` takes them; never age | a mode toggle stays the toggle the rider asked for, and a blocking sub-loop that pumps `update()` can no longer lose one (failure inventory item 3) |
+| press that made a double tap | its hold and its release emit nothing | one press, one gesture |
+| after a lock toggle | the rest of the glass contact in that frame is dropped (`HalGPIO::suppressTouchContact()`) | a thumb on the panel edge beside the key must not tap through an unlock |
+| refractory window | **gone** | no phantom raw tap in 60 thumb pairs on 2026-12-14; it swallowed real taps |
+| board without the double tap | tap fires on release, hold passes through | unchanged from before |
+
+The three bands in "Thumb counts" are replaced. Release to next press under
+500 ms is a double tap; over it, two Confirms, each after its own window.
+
+**Behaviour that changed, on purpose.** A tap and then a hold whose press lands
+inside the window is now a lock toggle: the press resolves the double tap and
+the hold is swallowed. Before, it lit the frontlight and dropped the Confirm. A
+triple tap is a double tap and a Confirm, and the Confirm selects after an
+unlock. A double tap made inside a blocking sub-loop toggles when the sub-loop
+returns, not inside it.
+
+**Open:**
+
+1. **A lost release still becomes a hold.** When the GT911 drops the key-up
+   frame, the SDK's level stays down and its hold fires 700 ms after the press.
+   The edges are a press and then silence, the same as a real hold, so no
+   recogniser over edges can tell them apart. The `hold_ignored` guard covers
+   only a skipped pump. This is the 2026-09-05 shape, and it stays open until
+   the key level is read with its own time (the step 4 reader).
+2. **Key and glass in one frame: they do come together** (X4 Pro, below:
+   `home key pressed` and `touch pressed` 1 ms apart, the glass contact at
+   `(0.99, 0.41)`). So the contact drop after a toggle has something to catch.
+   It covers that frame only; a thumb still on the glass after it is a new
+   contact.
+3. **No lower bound on the interval** (Android's 40 ms). Not needed so far: no
+   bounce seen. A bounce would now read as a double tap.
+4. **Timing is at the read, not at the press.** The late-press credit bounds
+   the error; it does not remove it.
+
+### On the boards, 2026-12-14
+
+`[measured]` Build `29316322`, the maintainer's thumb, marker bench (`pos`
+every 2 s), one board at a time. Extracts: `measurements/2026-12-14-thumb/`,
+the `*-step5-*` files.
+
+| | X4 Pro | T5 S3 Pro board A |
+|---|---|---|
+| double tap during marker moves | 19 of 21 | 18 of 20, then 10 of 10 |
+| hold, 1 s | 5 of 5, read 697 to 710 ms after the press | 5 of 5 and 3 of 3, 704 to 720 ms |
+| Confirm instead of a double tap | 2 | 0 |
+| `hold_ignored`, `confirm_stale` | 0 | 0 |
+
+**Every miss was before the recogniser.** Each key edge the SDK reported came
+out as the gesture it was. Two misses had no second edge at all, key or glass,
+with the loop running (the Confirm resolved on time, 505 ms after the release).
+Two landed on the glass beside the key, `(0.99, 0.43)` and `(0.99, 0.53)`. On
+the X4 Pro both misses fired a Confirm and opened the map menu, which the
+maintainer closed with Back; that is the cost of a missed second tap, and
+nothing on our side of the SDK can see it.
+
+**The 839 ms gap is the render task's compose.** `[measured]` T5 S3 Pro, second
+run: one loop gap of 839 ms, and the trace caught the loop task *ready* in its
+own `delay()` (`main.cpp`, end of `loop()`) at 331 and 731 ms into it. It ends
+17 ms before a 924 ms map compose on the render task finishes (z13, 430 ways,
+`t5s3pro-step5-839ms-gap-context.txt`). So the "ready for a second, once a
+minute" gap of step 1 ("Thumb counts, 2026-12-14") is a compose. Earlier
+benches did not show it because they composed at z1 to z5, in under 300 ms.
+
+Both tasks run at priority 1 on core 1, and the pinned IDF time-slices equal
+priorities (`FreeRTOSConfig.h`, `configUSE_TIME_SLICING 1`), so the loop should
+get a tick in turn. It does not, and the reason is **priority inheritance that
+outlives the mutex it came through**.
+
+`[measured]` `afb833b1`, 30-minute marker bench at z13, no thumb: one 765 ms
+gap, and `GAPTRACE` (which since this pass names the task on the loop's core
+and its priorities) read `ActivityManager/3/1` both times: the render task at
+current priority 3 on base priority 1, loop ready at 1
+(`measurements/2026-12-14-thumb/t5s3pro-gaptrace-inheritance.txt`). The other
+151 composes, four of them over 800 ms, cost the loop nothing.
+
+`[read]` How the 3 gets there and why it stays:
+
+1. The render task holds `renderingMutex` (`RenderLock`) for a whole compose
+   (`ActivityManager.cpp`, `renderTaskLoop`).
+2. Inside it, it reads tiles from the SD card. On the T5 S3 Pro the card shares
+   one SPI bus with the SX1262 (`main.cpp`, "The SD card and the SX1262 share
+   one SPI bus"), so both sides take the same bus lock.
+3. `LoraService` runs at priority 3 (`main.cpp`, its `xTaskCreatePinnedToCore`).
+   When it waits for the bus while the render task holds it, the render task
+   inherits 3.
+4. FreeRTOS drops an inherited priority only once the holder holds **no** mutex
+   at all (`tasks.c`, `xTaskPriorityDisinherit`, "Only disinherit if no other
+   mutexes are held"). The render task still holds `renderingMutex`, so it
+   stays at 3 until the compose ends, and the loop at 1 does not run.
+
+So the gap needs radio traffic during a tile read, which is why it is rare and
+why no bench without a mesh around showed it. Any board where the card shares
+a bus with a radio that runs above priority 1 has the same shape.
+
+`[measured]` The fix on three boards, `5c6a25b9`, marker bench (`pos` every
+2 s), no thumb:
+
+| board | run | worst loop gap | over 300 ms |
+|---|---|---|---|
+| T5 S3 Pro board A, z13, mesh on | 30 min, 151 composes, 4 over 800 ms | 246 ms | none |
+| X4 Pro | 10 min | 86 ms | none |
+| X3 (C3, one core) | 10 min, 77 composes up to 1.17 s, 223 marker moves | not instrumented (no `CMD:LOOPGAP` on `env:default`) | -- |
+
+The X3 row answers the single-core worry: with the loop above the render task
+the frames still composed and pushed, no watchdog, no panic. The T5 S3 Pro row
+is **not proof of the fix**. The gap needs radio traffic during a tile read,
+and the run before the fix also had exactly one in 30 minutes; three mesh lines
+in this one show the radio was heard, not that it met a tile read. What the
+fix changes is read off the scheduler, not seen: at 3 the loop time-slices
+with a render task that inherited 3.
+
+**OpenTrailPaper, the same board, cannot have this gap** (`52feb4f`, read
+2026-12-14). Its SX1262 shares the card's bus too, and one recursive mutex
+covers both (`src/sd_bus.h`; `src/lora_radio.cpp` takes it per radio transfer).
+But three things differ:
+
+| | OpenTrailPaper | ours before the fix |
+|---|---|---|
+| who reads input | the UI task, which also renders | the loop task; the render task only renders |
+| input task's priority | 2 (`main.cpp:676`, `"ui"`) | 1 |
+| radio task's priority | 2 (`main.cpp:670`, `"mesh"`), equal to the UI | 3, above both |
+| a render that meets input | aborts the frame on a touch IRQ (`ui_dashboard.cpp`, "frame dropped for a touch") | runs to the end |
+
+Whatever the UI task inherits there, input rides along with it, because input
+and render are one task. Ours split them in T-2024, so the render task can be
+lifted above the input task by a third one. The fix keeps the split and restores
+their invariant instead: the task that reads input never sits below the radio
+task (`main.cpp`, `kLoopTaskPriority`).
+
+**The fix, and where it stops.** `[read]` The loop task now runs at 3
+(`main.cpp`, `kLoopTaskPriority`, a `static_assert` against LoraService's 3): it
+preempts an ordinary compose and time-slices with one that inherited from the
+radio. Two limits, both found by the review of that change:
+
+1. **A BLE map transfer lifts the render task higher.** The NimBLE host task
+   (`configMAX_PRIORITIES - 4`) writes each frame to the card through
+   HalStorage's mutex (`MapTransferReceiver.h`, "Threading"), the mutex the
+   render task takes for every tile read. A transfer that meets a compose
+   leaves the render task at the host's priority for the rest of it, on every
+   board, and no loop priority short of WiFi's covers that. The real fix is the
+   render task not holding `RenderLock` as a mutex across its card reads, so
+   that releasing the card's lock also drops what it inherited. `[open]`
+2. **A spin that only calls `yield()` now starves the render task.** At 3,
+   `yield()` hands the core to nothing below. The end of `loop()` sleeps a tick
+   instead; `CrossPointWebServerActivity`'s `handleClient()` loop still yields,
+   so the web-server screen repaints slower while a client sits connected and
+   silent. No hang: `Back` is read inside that loop.
+
+This gap is over step 3's 300 ms gate. The 10 double taps of that run still all
+toggled; a double tap made inside such a gap collapses to one edge.
 
 ## How other systems do it
 
@@ -311,8 +630,8 @@ Two things follow for this file.
   instead. Stamping the sample puts 300 ms back in play.
 - **`DOUBLE_TAP_MIN_TIME = 40` is what open question 3 is asking for**, and it is
   a lower bound on the interval rather than a refractory period after a resolved
-  gesture. A lower bound drops a bounce and keeps a fast third tap.
-  `HOME_KEY_REFRACTORY_MS` drops both.
+  gesture. A lower bound drops a bounce and keeps a fast third tap. The
+  refractory window dropped both; it went in T-266 step 5.
 
 ### The web platform
 
@@ -383,8 +702,9 @@ cancel.
 2. Gesture timing is measured from when the sample was taken.
 3. There is a way to say "do not make a gesture of this stream".
 
-`pumpHomeKey()` does none of the three. The proposed shape below is a return to
-the ordinary one, not a rewrite for elegance.
+Our home key does the third and not the first two: it runs on the loop and
+times the edges at the read ("One recogniser, 2026-12-14"). The proposed shape
+below is a return to the ordinary one, not a rewrite for elegance.
 
 ### What is ours, and not borrowed
 
@@ -399,7 +719,9 @@ read.
 
 ## The proposed shape
 
-**Not built.** Three layers, one vocabulary, a spec per key.
+**Not built as a whole.** For the home key, L2 exists in the app over the SDK's
+edges, without L0/L1's sample stamps ("One recogniser, 2026-12-14"). Three
+layers, one vocabulary, a spec per key.
 
 - **L0, level sources.** GPIO/ADC, the expander button, the GT911 key bit, touch
   contact, and app-injected virtual keys. They report a level and a sample time
@@ -445,10 +767,9 @@ unless marked otherwise.
    latched key turns the rider's *next screen touch* into a tap event seconds
    late. `[inferred]`
 3. **Blocking sub-loops eat resolved gestures.** `CrossPointWebServerActivity`
-   and `FontDownloadActivity` call `mappedInput.update()` themselves; each pump
-   resolves and clears the one-shot gesture flags, and only `Back` is read. The
-   home key's Select, the touch lock and the frontlight are lost for the whole
-   duration of those screens.
+   and `FontDownloadActivity` call `mappedInput.update()` themselves, and only
+   `Back` is read. The home key's double tap and hold are counted since
+   2026-12-14 and survive them; its Select still expires there.
 4. **The power-saving cadence drops short presses.** After three idle seconds the
    loop delay becomes 50 ms while the debounce needs the same state in two
    samples; a tap shorter than one gap is never committed. `[inferred]`
@@ -531,6 +852,38 @@ again.
 A first attempt hooked `MappedInputManager::update()` and reported zero samples
 forever: in this firmware only two activities call it, and `loop()` calls
 `gpio.update()` directly.
+
+**Two more blocks in the same reply, since 2026-12-12** (`src/DebugTouchLog.h`
+has the why of each):
+
+- `RENDERLOCK_WAIT` / `RENDERLOCK_WORST`: every loop-task `RenderLock` take over
+  2 ms, the ten worst with the caller's address and `millis()`, so a wait can be
+  lined up with the gap it made.
+- `GAPTRACE`: a watcher task on the other core snapshots the loop task's saved
+  stack 300, 700 and 1,100 ms into any gap and keeps up to twelve return
+  addresses plus the task state. Blocked or ready means the addresses are where
+  it is; running means it is computing and the saved frame is stale, so none are
+  kept. Eight samples per read, the rest counted in `dropped=`. Xtensa only.
+
+Decode either with the **flashed build's own ELF**:
+`xtensa-esp32s3-elf-addr2line -pfC -e firmware.elf <pc-1>`. A trace names the
+waiting call to the line, which reading the loop could not: that is how
+"Where the loop waits, 2026-12-12" was found in one bench run.
+
+**Send nothing the screen will not eat.** `pos` and `info` are map-console words.
+Off the map nothing consumes them, and `main.cpp`'s stuck-head drain (the block
+just before the `CMD:` reader) removes one byte at a time, each after its own
+five-second wait, so a few dozen stray lines block every `CMD:` for tens of
+minutes. It cost two board resets on 2026-12-12: once when a T5 S3 Pro's first
+`confirm` stopped on the satellite screen, once when a stray glass tap opened the
+map menu mid-bench.
+
+**Read the reply whole, and only once.** `CMD:LOOPGAP` resets its window as it
+answers, so a reader that drops lines destroys the evidence. `tools/mapcmd.py`
+(parent repo) prints only the `NAME:` header lines and loses the histogram, the
+worst list and the `GAPTRACE` entries; it cost a T5 S3 Pro run with two traced
+gaps on 2026-12-14. Use `loopgap_bench.py`, which prints the block between
+`LOOPGAP_BEGIN` and `LOOPGAP_END`.
 
 ### `delay<N>`, and why the capture arms itself
 

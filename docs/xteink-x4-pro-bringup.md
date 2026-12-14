@@ -236,7 +236,7 @@ Read off the code before the pass; all three since confirmed on hardware:
   (`src/MappedInputManager.cpp`, `wasPressed`/`wasReleased`).
 - `loop()` toggles the frontlight on a home-key **hold**, gated only by
   `FrontlightManager::present()` (`src/main.cpp`, the
-  `mappedInputManager.wasHomeKeyLongPress()` branch).
+  `mappedInputManager.takeHomeKeyLongPress()` branch).
 
 **The fourth was the lock, and it was gated off.** The home key's double tap
 locks and unlocks the touch panel on the T5, and both the policy

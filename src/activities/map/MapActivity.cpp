@@ -1401,7 +1401,7 @@ void MapActivity::showBusy() {
   // Windowed: the rest of the panel keeps the map that is already on it. A
   // full refresh here would cost the same waveform time and throw the picture
   // away twice.
-  if (!renderer.displayBufferWindow(x, y, w, h, PowerTelemetry::WindowSite::Chrome)) {
+  if (!queueWindow(x, y, w, h, PowerTelemetry::WindowSite::Chrome)) {
     LOG_ERR(kLogTag, "busy badge window rejected: %d,%d %dx%d", x, y, w, h);
     return;
   }
@@ -2203,7 +2203,7 @@ void MapActivity::updateHeaderStatus() {
 
   // Windowed, like the busy badge: the map on the rest of the panel is
   // untouched and a full refresh would cost a second and throw it away twice.
-  if (!renderer.displayBufferWindow(x, y, w, h, PowerTelemetry::WindowSite::Status)) {
+  if (!queueWindow(x, y, w, h, PowerTelemetry::WindowSite::Status)) {
     LOG_ERR(kLogTag, "header status window rejected: %d,%d %dx%d", x, y, w, h);
   }
 }
@@ -2675,8 +2675,8 @@ void MapActivity::updateHikeElevationLine() {
   // Windowed, like the row above: the map on the rest of the panel is
   // untouched and a full refresh would cost a second to redraw something a
   // few characters wide.
-  if (!renderer.displayBufferWindow(0, kHeaderBarHeight, renderer.getScreenWidth(), kHikeElevationLineHeight,
-                                    PowerTelemetry::WindowSite::Status)) {
+  if (!queueWindow(0, kHeaderBarHeight, renderer.getScreenWidth(), kHikeElevationLineHeight,
+                   PowerTelemetry::WindowSite::Status)) {
     LOG_ERR(kLogTag, "hike elevation line window rejected");
   }
 }
@@ -3229,8 +3229,7 @@ void MapActivity::updateDebugOverlay() {
   // windowRefreshAffordable() first, same as the busy badge and the follow
   // frame's union window: displayBufferWindow() allocates a buffer per call
   // and a refused allocation aborts the device rather than failing.
-  if (!windowRefreshAffordable(w, h) ||
-      !renderer.displayBufferWindow(x, y, w, h, PowerTelemetry::WindowSite::Overlay)) {
+  if (!windowRefreshAffordable(w, h) || !queueWindow(x, y, w, h, PowerTelemetry::WindowSite::Overlay)) {
     LOG_ERR(kLogTag, "debug window rejected: %d,%d %dx%d", x, y, w, h);
   }
 }
@@ -3702,6 +3701,12 @@ void MapActivity::onExit() {
   // the same bool the clean-frame request at the end of this function reads --
   // enterDeepSleep() writes it before goToSleep() runs (main.cpp).
   if (!APP_STATE.showBootScreen) {
+    // A paint queued in the last loop() before sleep has not reached the panel:
+    // ActivityManager handles the exit before the tail notification that would
+    // wake the render task. Pushed here, under the exit's own RenderLock, so the
+    // sleep marker does not land beside a marker the glass never lost (T-266
+    // step 2 review).
+    pushQueuedPanel();
     drawSleepMarker();
   }
 
@@ -3824,11 +3829,18 @@ void MapActivity::loop() {
   // below and the input handling further down all still see this frame's press.
   if (mappedInput.wasAnyPressed()) clockFineUntilMs_ = millis() + kClockFineAfterInputMs;
 
-  if (pendingPinPopup_ != PinPopup::None) servicePendingPinPopup();
+  // Not while anything is in flight: the pin and nearby paths paint the menu
+  // backdrop into the framebuffer, and doing that under a running push breaks
+  // paint/push alternation (queueWindow()) -- on an X4 Pro the push would then
+  // record the backdrop as already on the glass. Held, not dropped: the pending
+  // value stays set and the next idle tick opens the popup.
+  if (!frameInFlight()) {
+    if (pendingPinPopup_ != PinPopup::None) servicePendingPinPopup();
 #if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
-  if (pendingGroupPopup_ != GroupPopup::None) servicePendingGroupPopup();
+    if (pendingGroupPopup_ != GroupPopup::None) servicePendingGroupPopup();
 #endif
-  if (pendingNearbyPopup_ != NearbyPopup::None) servicePendingNearbyPopup();
+    if (pendingNearbyPopup_ != NearbyPopup::None) servicePendingNearbyPopup();
+  }
 
   if (pinNoticeUntilMs_ != 0 &&
       (static_cast<int32_t>(millis() - pinNoticeUntilMs_) >= 0 || mappedInput.wasAnyPressed())) {
@@ -3960,7 +3972,14 @@ void MapActivity::loop() {
   // it overrides the stored preference (TouchPolicy::mode()). Polling the stored
   // field would have missed every lock and unlock.
   const uint8_t effectiveTouchMode = static_cast<uint8_t>(TouchPolicy::mode());
-  if (drawnTouchMode_ != effectiveTouchMode) {
+  // Not while anything is in flight, and retried next tick rather than refused.
+  // A queued push means the panel is still showing the last paint, and painting
+  // the chrome now would break paint/push alternation (queueWindow()). A
+  // compose used to make swapChrome() refuse and the caller order a second full
+  // frame; waiting it out instead lets the swap work from the snapshots that
+  // frame takes, and a lock toggle right after a marker move no longer costs a
+  // whole redraw. drawnTouchMode_ is left alone so the mismatch is still there.
+  if (drawnTouchMode_ != effectiveTouchMode && !frameInFlight()) {
     const bool firstFrame = drawnTouchMode_ == 0xFF;
     // TouchPolicy::hintsVisible() on a panel board, for the old and the new mode.
     constexpr uint8_t kButtons = CrossPointSettings::TOUCH_BUTTONS_ONLY;
@@ -3998,8 +4017,13 @@ void MapActivity::loop() {
   // Skipping costs nothing: getLatest() does not consume (BlePositionServer.cpp),
   // so the packet is still there on the next idle tick, and the seq dedup below
   // is what decides whether it is new.
+  // One idle tick in two after a marker push goes to everything else
+  // (fixYieldPending_ has why).
+  fixTurnYielded_ = fixYieldPending_ && !frameInFlight();
+  if (fixTurnYielded_) fixYieldPending_ = false;
+
   freeink::PositionUpdate update;
-  if (!frameInFlight() && freeink::BlePositionServer::getInstance().getLatest(update)) {
+  if (!fixTurnYielded_ && !frameInFlight() && freeink::BlePositionServer::getInstance().getLatest(update)) {
     // showingPersistedFix_ is in the condition because onEnter() seeds
     // lastDrawnSeq_ = 0 and hasReceivedAny_ = true for the card's last fix. A
     // phone whose rolling counter happens to sit at 0 would then have its first
@@ -4057,7 +4081,7 @@ void MapActivity::loop() {
   // marker's trust and the altitude before applyFix() decides. The receiver
   // keeps its own buffer and produces another sample a second later, so a
   // skipped tick costs nothing the panel could show anyway.
-  if (!frameInFlight()) pollGnssFix();
+  if (!fixTurnYielded_ && !frameInFlight()) pollGnssFix();
 
   // The receiver's own numbers, written every loop. set() is a vsnprintf into
   // the slot's buffer -- no drawing, no panel, no allocation -- and
@@ -4644,8 +4668,7 @@ bool MapActivity::swapChrome(const bool sideChanged) {
     LOG_DBG(kLogTag, "chrome swap union %dx%d unaffordable -- full render instead", window.width, window.height);
     return false;
   }
-  if (!renderer.displayBufferWindow(window.x, window.y, window.width, window.height,
-                                    PowerTelemetry::WindowSite::Chrome)) {
+  if (!queueWindow(window.x, window.y, window.width, window.height, PowerTelemetry::WindowSite::Chrome)) {
     LOG_ERR(kLogTag, "chrome swap window rejected: %d,%d %dx%d", window.x, window.y, window.width, window.height);
     return false;
   }
@@ -4661,7 +4684,17 @@ bool MapActivity::captureMenuBackdrop() {
   // some later close -- a rectangle of a frame with a different anchor and a
   // different rung, stamped into the middle of the current map and held there by
   // e-ink until the next full frame.
-  if (frameInFlight()) {
+  // A new menu owns the panel; a restore still pending from the last close
+  // would paint the map under it, or over it.
+  pendingBackdropRestore_ = false;
+  // A compose, not any work in flight: a queued or running panel push only
+  // READS the framebuffer, so copying out of it meanwhile is read against read,
+  // and a queued window's pixels are already there -- the copy is exactly what
+  // the glass is about to show. Gating on frameInFlight() here refused the
+  // backdrop for every menu opened during a marker push once those pushes moved
+  // to the render task (T-266 step 2), 0.6 s of every 2 on a moving map, and
+  // each such close paid the full card re-render (branch review, 2026-12-14).
+  if (composeInFlight()) {
     dropMenuBackdrop();
     return false;
   }
@@ -4723,9 +4756,17 @@ bool MapActivity::restoreMenuBackdrop() {
   // falls back to a full render -- and drop the pixels, because a backdrop that
   // outlives its own frame is a stale rectangle waiting for a later close to
   // paste it onto a newer map.
-  if (frameInFlight()) {
+  if (composeInFlight()) {
     dropMenuBackdrop();
     return false;
+  }
+  // Only a panel push in flight: the picture under the menu is still the right
+  // one, but painting it now would break paint/push alternation
+  // (queueWindow()). Put it back once the panel is idle; the popup's pixels
+  // stay up until then, the same wait the synchronous push used to impose.
+  if (frameInFlight() && menuBackdrop_) {
+    pendingBackdropRestore_ = true;
+    return true;
   }
   if (!menuBackdrop_) return false;
   const Rect rect = menuBackdropRect_;
@@ -4754,7 +4795,7 @@ bool MapActivity::restoreMenuBackdrop() {
   // and nothing in between them was touched.
   const Rect hints = GUI.buttonHintsRect(renderer);
   if (!windowRefreshAffordable(rect.width, rect.height) ||
-      !renderer.displayBufferWindow(rect.x, rect.y, rect.width, rect.height, PowerTelemetry::WindowSite::Chrome)) {
+      !queueWindow(rect.x, rect.y, rect.width, rect.height, PowerTelemetry::WindowSite::Chrome)) {
     LOG_ERR(kLogTag, "menu close window rejected: %d,%d %dx%d", rect.x, rect.y, rect.width, rect.height);
     return false;
   }
@@ -4762,8 +4803,7 @@ bool MapActivity::restoreMenuBackdrop() {
   // instead -- drawMapButtonHints() drew that, and it lives in the same rect,
   // so an empty rect here means there is genuinely nothing to refresh.
   if (hints.width > 0 && hints.height > 0) {
-    if (!renderer.displayBufferWindow(hints.x, hints.y, hints.width, hints.height,
-                                      PowerTelemetry::WindowSite::Chrome)) {
+    if (!queueWindow(hints.x, hints.y, hints.width, hints.height, PowerTelemetry::WindowSite::Chrome)) {
       LOG_ERR(kLogTag, "menu close hint window rejected: %d,%d %dx%d", hints.x, hints.y, hints.width, hints.height);
     }
   }
@@ -4784,7 +4824,7 @@ bool MapActivity::restoreMenuBackdrop() {
     // No `y` test any more: the dialog window above covers only the dialog, so
     // the side strip needs its own refresh wherever it sits.
     if (side.width > 0 && side.height > 0) {
-      if (!renderer.displayBufferWindow(side.x, side.y, side.width, side.height, PowerTelemetry::WindowSite::Chrome)) {
+      if (!queueWindow(side.x, side.y, side.width, side.height, PowerTelemetry::WindowSite::Chrome)) {
         LOG_ERR(kLogTag, "side hint window rejected: %d,%d %dx%d", side.x, side.y, side.width, side.height);
       }
     }
@@ -6630,7 +6670,7 @@ void MapActivity::drawPinNotice(const char* text) {
   const int textY = y + (h - renderer.getLineHeight(UI_12_FONT_ID)) / 2;
   renderer.drawText(UI_12_FONT_ID, textX > x ? textX : x + 4, textY, text, true);
 
-  if (!renderer.displayBufferWindow(x, y, w, h, PowerTelemetry::WindowSite::Chrome)) {
+  if (!queueWindow(x, y, w, h, PowerTelemetry::WindowSite::Chrome)) {
     LOG_ERR(kLogTag, "pin notice window rejected: %d,%d %dx%d", x, y, w, h);
   }
   pinNoticeUntilMs_ = millis() + kPinNoticeMs;
@@ -6656,7 +6696,7 @@ void MapActivity::clearPinNotice() {
     LOG_ERR(kLogTag, "pin notice restore rejected: %d,%d %dx%d", rect.x, rect.y, rect.width, rect.height);
     return;
   }
-  if (!renderer.displayBufferWindow(rect.x, rect.y, rect.width, rect.height, PowerTelemetry::WindowSite::Chrome)) {
+  if (!queueWindow(rect.x, rect.y, rect.width, rect.height, PowerTelemetry::WindowSite::Chrome)) {
     LOG_ERR(kLogTag, "pin notice clear window rejected: %d,%d %dx%d", rect.x, rect.y, rect.width, rect.height);
   }
 }
@@ -6842,12 +6882,36 @@ void MapActivity::servicePendingPaints() {
   // cache and owns vectors handleInput() can replace, and the notice's patch is a
   // unique_ptr this task also resets (render()'s comment has the reason).
   if (frameInFlight()) return;
+  if (pendingBackdropRestore_) {
+    pendingBackdropRestore_ = false;
+    // A menu opened again in the meantime owns the panel, and its own close
+    // will put the map back. Painting the old backdrop now would land under
+    // it, or over it.
+    if (!optionPopup_.isActive()) {
+      if (!restoreMenuBackdrop()) {
+        redrawDueMs_ = 0;
+        showBusy();
+        renderCurrent();
+      }
+      // One paint per tick: the restore queued a push, and the next paint
+      // waits for it.
+      return;
+    }
+  }
   char notice[sizeof(pendingNotice_)];
   taskENTER_CRITICAL(&mapFrameRequestSpinlock);
   memcpy(notice, pendingNotice_, sizeof(notice));
   pendingNotice_[0] = '\0';
   taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
-  if (notice[0] != '\0') drawPinNotice(notice);
+  if (notice[0] != '\0') {
+    drawPinNotice(notice);
+    // One paint per tick, as for the restore above: the notice queued a push,
+    // and a popup painted after it in this same tick could be half drawn when
+    // that push starts -- on an X4 Pro the push then records the half popup as
+    // already on the glass (displayFinish() re-syncs the OLD plane from the
+    // whole framebuffer). The popup repaint waits for the next idle tick.
+    return;
+  }
 
   if (popupRepaintDueMs_ == 0) return;
   // Only if it is still open: a row callback may have closed it, and painting a
@@ -6858,7 +6922,9 @@ void MapActivity::servicePendingPaints() {
   }
   if (static_cast<int32_t>(millis() - popupRepaintDueMs_) < 0) return;
   popupRepaintDueMs_ = 0;
-  optionPopup_.processRender(renderer, mappedInput);
+  // Drawn here, pushed by the render task: the whole-panel refresh is a
+  // 0.62 s wait on an X4 Pro (2026-12-14) that the main task used to sit out.
+  if (optionPopup_.processRender(renderer, mappedInput, false)) queueFullRefresh();
 }
 
 void MapActivity::serviceDeferredInput() {
@@ -6874,7 +6940,7 @@ void MapActivity::serviceDeferredInput() {
 
   // A fix beats a ladder press: it is the answer to "where am I", and it is the
   // one thing here that goes stale on its own.
-  if (hasPendingFix_) {
+  if (hasPendingFix_ && !fixTurnYielded_) {
     hasPendingFix_ = false;
     applyFix(pendingFixLatE7_, pendingFixLonE7_, pendingFixHeading_, pendingFixSeq_);
     return;
@@ -7089,17 +7155,34 @@ bool MapActivity::LockedPins::pinDelete(std::string_view key) {
   return pins_.pinDelete(key);
 }
 
-void MapActivity::requestFrame(FrameRequest kind, int32_t latE7, int32_t lonE7, uint8_t headingStep, uint8_t seq) {
+void MapActivity::checkOnLoopTask(const char* what) const {
   // The invariant, made observable. Every frameInFlight() gate on this screen is
-  // a check-then-paint, and it is race-free only because a compose cannot start
-  // between the check and the paint -- which holds only while every request comes
-  // from the task that runs loop(). LOG_ERR rather than assert() alone: a release
-  // build compiles the assert out, and a rule whose violation is invisible is a
-  // wish (CLAUDE.md, "Code comments answer WHY").
+  // a check-then-paint, and it is race-free only because a compose or a panel
+  // push cannot start between the check and the paint -- which holds only while
+  // every request comes from the task that runs loop(). LOG_ERR rather than
+  // assert() alone: a release build compiles the assert out, and a rule whose
+  // violation is invisible is a wish (CLAUDE.md, "Code comments answer WHY").
   if (loopTaskHandle_ != nullptr && xTaskGetCurrentTaskHandle() != loopTaskHandle_) {
-    LOG_ERR(kLogTag, "frame requested off the loop task -- every frameInFlight() gate is now a race");
-    assert(false && "MapActivity frame requested off the main task");
+    LOG_ERR(kLogTag, "%s requested off the loop task -- every frameInFlight() gate is now a race", what);
+    assert(false && "MapActivity panel work requested off the main task");
   }
+}
+
+void MapActivity::requestFrame(FrameRequest kind, int32_t latE7, int32_t lonE7, uint8_t headingStep, uint8_t seq) {
+  checkOnLoopTask("frame");
+  // A menu close still waiting to put its backdrop back (restoreMenuBackdrop())
+  // is answered by this frame: it repaints the whole panel, popup pixels
+  // included. Restoring afterwards would paste the old picture into the new
+  // one, which is exactly the stale rectangle the backdrop rules exist to
+  // prevent (T-266 step 2 review). Main task only, like the backdrop itself.
+  //
+  // Unconditionally, not only when a restore is pending: a backdrop still held
+  // by an open menu describes the frame this request is about to replace, and
+  // a later close would paste it over the new one. No path is known to request
+  // a frame under an open menu (loop() returns early while the popup is
+  // active); this keeps it so if one appears (branch review, 2026-12-14).
+  pendingBackdropRestore_ = false;
+  dropMenuBackdrop();
   taskENTER_CRITICAL(&mapFrameRequestSpinlock);
   // Last request wins. Three quick zoom presses used to paint three frames back
   // to back because each call site drew its own; they now coalesce into the one
@@ -7177,26 +7260,112 @@ void MapActivity::renderViewport(int32_t latE7, int32_t lonE7, uint8_t headingSt
 }
 
 void MapActivity::paintPopup() {
-  // Never immediately. The paint costs a whole-panel refresh that blocks the main
-  // task, and a press arriving inside it is lost -- see the comment on
-  // popupRepaintDueMs_. servicePendingPaints() draws the settled result, and it
-  // also waits out a compose: the popup draws over the map, so a frame in flight
-  // would paint straight over it.
+  // Never immediately. Each paint costs a whole-panel refresh, and a burst of
+  // presses should cost one -- see the comment on popupRepaintDueMs_. servicePendingPaints() draws the settled result,
+  // and it also waits out a compose: the popup draws over the map, so a frame in flight would paint straight over it.
   popupRepaintDueMs_ = millis() + kPopupRepaintSettleMs;
 }
 
 bool MapActivity::frameInFlight() const {
   // Two different states, and a partial paint from the main task has to stand
-  // aside for both: a frame requested and not yet started, and a frame the render
-  // task is composing right now. pendingFrame_ is cleared at the top of render(),
-  // so it cannot answer the second one -- RenderLock::peek() does, the same
-  // non-blocking test EpubReaderActivity uses to decide whether its background
-  // build may touch the panel this tick (EpubReaderActivity.cpp:334).
+  // aside for both: work requested and not yet started -- a frame, or a panel
+  // push from queueWindow() -- and work the render task is doing right now.
+  // The queues are emptied at the top of render(), so they cannot answer the
+  // second one -- RenderLock::peek() does, the same non-blocking test
+  // EpubReaderActivity uses to decide whether its background build may touch
+  // the panel this tick (EpubReaderActivity.cpp:334).
+  bool pending;
+  taskENTER_CRITICAL(&mapFrameRequestSpinlock);
+  pending = pendingFrame_ != FrameRequest::None || panelWindowCount_ != 0 || panelFullPending_;
+  taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
+  return pending || RenderLock::peek();
+}
+
+bool MapActivity::composeInFlight() const {
   bool pending;
   taskENTER_CRITICAL(&mapFrameRequestSpinlock);
   pending = pendingFrame_ != FrameRequest::None;
   taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
-  return pending || RenderLock::peek();
+  return pending || composing_.load();
+}
+
+bool MapActivity::queueWindow(int x, int y, int w, int h, PowerTelemetry::WindowSite site) {
+  if (!renderer.canDisplayWindow(x, y, w, h)) return false;
+  checkOnLoopTask("panel window");
+  taskENTER_CRITICAL(&mapFrameRequestSpinlock);
+  if (!panelFullPending_) {
+    if (panelWindowCount_ < kMaxPanelWindows) {
+      panelWindows_[panelWindowCount_++] = PanelWindow{static_cast<int16_t>(x), static_cast<int16_t>(y),
+                                                       static_cast<int16_t>(w), static_cast<int16_t>(h), site};
+    } else {
+      // The framebuffer is right everywhere, so one whole-panel refresh shows
+      // all of it. Losing a window instead would leave part of a paint off the
+      // glass until the next full frame.
+      panelFullPending_ = true;
+      panelWindowCount_ = 0;
+    }
+  }
+  taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
+  // Deferred, like requestFrame(): delivered at the tail of this loop
+  // iteration, which is what keeps every frameInFlight() gate race-free.
+  requestUpdate();
+  return true;
+}
+
+void MapActivity::queueFullRefresh() {
+  checkOnLoopTask("full refresh");
+  taskENTER_CRITICAL(&mapFrameRequestSpinlock);
+  panelFullPending_ = true;
+  panelWindowCount_ = 0;
+  taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
+  requestUpdate();
+}
+
+void MapActivity::pushQueuedPanel() {
+  PanelWindow windows[kMaxPanelWindows];
+  uint8_t count;
+  bool full;
+  taskENTER_CRITICAL(&mapFrameRequestSpinlock);
+  count = panelWindowCount_;
+  full = panelFullPending_;
+  for (uint8_t i = 0; i < count; ++i) windows[i] = panelWindows_[i];
+  panelWindowCount_ = 0;
+  panelFullPending_ = false;
+  taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
+
+  // More than one window from one paint goes out as one full refresh. On an
+  // X4 Pro the first window's displayFinish() re-syncs the controller's OLD
+  // plane from the WHOLE framebuffer, so every later window in the batch diffs
+  // the new picture against itself and drives nothing. Seen on glass
+  // 2026-12-14: closing the map menu queued the dialog and the hint band, the
+  // framebuffer held the map's hints and the panel kept the menu's
+  // (docs/activity-manager.md, "One painter, one push"). A painter stands aside
+  // while anything is queued, so a batch is always one paint, and one FAST
+  // refresh (489 ms there) is cheaper than the two windows (457 + 445 ms).
+  if (full || count > 1) {
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+  for (uint8_t i = 0; i < count; ++i) {
+    const PanelWindow& win = windows[i];
+    // The heap again, here and now. Ssd1677Driver allocates the window's buffer
+    // inside displayBufferWindow(), and a refused allocation there aborts the
+    // device (2026-08-17, bad_alloc -> terminate). The caller checked
+    // windowRefreshAffordable() on the main task, but the push runs later, on
+    // this task, and a BLE map transfer can take the margin in between. A full
+    // refresh allocates nothing per window.
+    if (!windowRefreshAffordable(win.w, win.h)) {
+      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      return;
+    }
+    // canDisplayWindow() said yes on the main task and the geometry has not
+    // changed since, so a refusal here is a bug, not a state.
+    if (!renderer.displayBufferWindow(win.x, win.y, win.w, win.h, win.site)) {
+      LOG_ERR(kLogTag, "queued window refused: %d,%d %dx%d -- full refresh", win.x, win.y, win.w, win.h);
+      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      return;
+    }
+  }
 }
 
 void MapActivity::render(RenderLock&&) {
@@ -7212,7 +7381,14 @@ void MapActivity::render(RenderLock&&) {
   headingStep = pendingFrameHeading_;
   seq = pendingFrameSeq_;
   pendingFrame_ = FrameRequest::None;
+  if (kind != FrameRequest::None) composing_.store(true);
   taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
+
+  // Pushes before the compose, never after it. Everything queued was painted
+  // before any frame was asked for (a gated painter stands aside once one is),
+  // and the busy badge in particular is the rider's sign that the frame now
+  // being composed has started -- pushed after, it would arrive with the frame.
+  pushQueuedPanel();
 
   switch (kind) {
     case FrameRequest::Current:
@@ -7244,6 +7420,7 @@ void MapActivity::render(RenderLock&&) {
   // this task is a cross-task write to a container, which is a heap bug rather
   // than a torn pixel. servicePendingPaints() paints them on the next main-task
   // tick instead, which is still after this frame and still on top of it.
+  composing_.store(false);
   if (kind != FrameRequest::None) {
     // The map moved onto this task with the stack that task already had (8,192
     // bytes, ActivityManager::begin()). The label pass's ~3.8 KB working set is
@@ -7553,17 +7730,18 @@ void MapActivity::moveMarker(int16_t sx, int16_t sy, uint8_t headingStep) {
   // purpose. Unbounded, that is a 48,000-byte allocation inside the driver and
   // an abort() on this build (see windowRefreshAffordable()).
   const bool shown = windowRefreshAffordable(unionW, unionH) &&
-                     renderer.displayBufferWindow(unionX, unionY, unionW, unionH, PowerTelemetry::WindowSite::Marker);
+                     queueWindow(unionX, unionY, unionW, unionH, PowerTelemetry::WindowSite::Marker);
   if (!shown) {
     // The framebuffer is already correct, so a full refresh shows the right
     // picture; only the cheap path was unavailable.
     LOG_ERR(kLogTag, "marker window rejected (%d,%d -> %d,%d) -- full refresh", (int)markerDrawnX_, (int)markerDrawnY_,
             (int)sx, (int)sy);
-    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    queueFullRefresh();
     partialMoves_ = 0;
   } else {
     ++partialMoves_;
   }
+  fixYieldPending_ = true;
 
   markerDrawnX_ = sx;
   markerDrawnY_ = sy;
