@@ -2,26 +2,26 @@
 PlatformIO pre-build script: make Panel_EPD's scan cost scale with what changed
 (T5 S3 Pro partial refresh). docs/t5s3-partial-refresh.md, section 9.
 
-Why: every pass clocks all 540 rows, and each row is one esp_lcd transaction,
-an end-of-transfer ISR and a yield -- about 80 us a row against 15 us of data
-at 16 MHz. A marker window cost 43 ms a pass even with nothing to read
-(measured on board B, 2026-12-14). Two edits:
+Why: every pass clocks all 540 rows through one esp_lcd transaction each.
+Three edits, all judged on board B's glass (2026-12-14, section 9 of
+docs/t5s3-partial-refresh.md):
 
 1. Panel_EPD::task_update tracks the rows it armed since the panel last went
    idle and runs blit_dmabuf only inside that range. Outside it a row is all
    no-op, which is what blit_dmabuf would have produced.
-2. Bus_EPD::skipScanLine advances the gate with a bare LE/CKV pulse. Used only
-   when the previous row sent zeros, so the source shift register already
-   holds the no-op line it would have been sent again. epdiy's I2S path does
-   the same (render_i2s.c).
+2. Bus_EPD::skipScanLine advances the gate with a bare CKV pulse, epdiy's I2S
+   shape exactly, after two real zero rows. Every gate row still gets its
+   pulse; only the transfer is skipped.
+3. epd_min_pass_us puts a floor under the pass. The pass period is the dose a
+   waveform step delivers, so a short scoped pass under-doses: changed text
+   went grey with no floor and black at 34 ms. The driver sets the floor.
 
-Every gate row still gets its CKV pulse; only the data transfer is skipped.
-A third edit puts a floor under the pass length (epd_min_pass_us), because a
-shorter pass is a smaller dose per waveform step.
-It also exports the last finished frame's passes, rows blitted and scan time,
-so the saving is measured on the board rather than argued, and a runtime
-switch, lgfx::epd_scan_scope, turns both edits off for an A/B on one binary
-(CMD:EPDWIN in a devel build).
+Net effect on speed is nil by design -- the floor gives back what the skip
+saves. What it buys is a deterministic pass length and no scanning of still
+rows (OpenTrailPaper skips for that reason). The window's speed comes from
+the driver writing only the band. lgfx::epd_scan_scope turns edits 1 and 2
+off for an A/B on one binary (CMD:EPDWIN in a devel build); it defaults to
+off so a patched libdep behaves as stock for a branch that does not know it.
 
 Idempotent by a versioned marker; aborts the build if an anchor is missing,
 because a half-patched Panel_EPD.cpp is worse than an unpatched one.

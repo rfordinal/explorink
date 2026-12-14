@@ -142,7 +142,7 @@ void HalDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, b
   // false of LgfxEpdDriver, which dropped the rectangle and pushed a whole Fast
   // frame, so on the T5 S3 Pro this bucket and ref_fast were the same
   // operation. Since then LgfxEpdDriver drives the band too, and a window there
-  // costs about 150 ms against about 1,000 ms (docs/t5s3-partial-refresh.md,
+  // costs about 435 ms against about 1,000 ms (docs/t5s3-partial-refresh.md,
   // section 9). A power.csv from before that date still mixes the two.
   POWER_TELEMETRY.onRefreshUs(PowerTelemetry::Refresh::Window, micros() - startedUs, site);
 }
