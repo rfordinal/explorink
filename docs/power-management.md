@@ -605,6 +605,12 @@ T5 S3 Pro the battery connector's NTC pin goes to the BQ25896 charger's divider
 (parent `docs/t5s3-power-path.md`, "The NTC divider"), not to the gauge --
 read off the schematic, not tested.
 
+**Reading a gauge directly:** `CMD:BATT` is compiled in where
+`ENABLE_BATT_CMD` is set, `env:t5s3pro` and `env:default` (`platformio.ini`),
+so a T5 S3 Pro, X3 or X4 answers it. `env:x4pro` leaves it out: read the X4
+Pro off its card, File Transfer, Join a Network,
+`curl 'http://<ip>/download?path=/explorink/power.csv'`.
+
 The register is unsigned 0.1 K. Subtracting 2731 leaves a +0.05 C bias, half
 the register's resolution (`src/TempReading.h`, `bq27220DeciKToDeciC()`).
 
