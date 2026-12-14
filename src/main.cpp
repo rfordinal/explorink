@@ -212,6 +212,26 @@ void cycleFrontlight(const char* source) {
 // SETTINGS.frontlightBrightness rather than FrontlightManager's own remembered
 // level, so the Settings row and the user button's rungs are the only things
 // that decide how bright "on" is -- one number, three ways to set it.
+// The loop task's priority, raised from Arduino's 1 in setup(). It is the task
+// that reads input, so a long map compose on the render task must never hold it
+// off. Equal priorities would time-slice, but the render task does not keep its
+// base priority: it holds RenderLock for a whole compose, takes the SD card's
+// SPI bus inside it, and on the T5 S3 Pro the SX1262 shares that bus. When
+// LoraService (priority 3) waits for the bus, the render task inherits 3, and
+// FreeRTOS gives it back only once the holder holds no mutex at all
+// (tasks.c, xTaskPriorityDisinherit) -- that is, at the end of the compose.
+// Measured 2026-12-14: a 765 ms loop gap with the render task at 3 on base 1
+// (docs/input-gestures.md, "On the boards, 2026-12-14").
+//
+// So the loop sits at the highest priority that can be inherited that way:
+// it then preempts an ordinary compose and time-slices with an inheriting one.
+// The render task still runs whenever the loop sleeps in its end-of-loop
+// delay, which is every iteration -- see the skipLoopDelay() branch in loop().
+constexpr unsigned kLoopTaskPriority = 3;
+constexpr unsigned kLoraServiceTaskPriority = 3;
+static_assert(kLoopTaskPriority >= kLoraServiceTaskPriority,
+              "the loop must not sit below a task the render task can inherit from");
+
 void toggleFrontlight(const char* source) {
   if (!frontlight.present()) return;
   if (frontlight.brightness() > 0) {
@@ -2342,8 +2362,8 @@ static void loraServiceBegin() {
   // 1) and far below the BLE host, which must not wait behind a radio read.
   // 4096 bytes of stack: this path is RadioLib plus a 64-byte buffer, with no
   // printing and no filesystem in it.
-  const BaseType_t created =
-      xTaskCreatePinnedToCore(&loraServiceTaskFn, "LoraService", 4096, nullptr, 3, &gLoraServiceTask, 0);
+  const BaseType_t created = xTaskCreatePinnedToCore(&loraServiceTaskFn, "LoraService", 4096, nullptr,
+                                                     kLoraServiceTaskPriority, &gLoraServiceTask, 0);
   if (created != pdPASS) {
     gLoraServiceTask = nullptr;
     LOG_ERR("LORA", "service task not created -- radio console disabled");
@@ -3920,6 +3940,11 @@ void setupDisplayAndFonts(bool seamless = false) {
 
 void setup() {
   BoardConfig::holdPowerRails();
+#ifndef SIMULATOR
+  // setup() runs in loopTask, so this is the loop's own priority from here on
+  // (kLoopTaskPriority has why).
+  vTaskPrioritySet(nullptr, kLoopTaskPriority);
+#endif
 
   t1 = millis();
 
@@ -7671,7 +7696,10 @@ void loop() {
   // Otherwise, use longer delay to save power
   if (activityManager.skipLoopDelay()) {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
-    yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
+    // A one-tick sleep, not yield(): this task sits above the render task
+    // (kLoopTaskPriority), and yield() only hands the core to equal or higher
+    // priorities, so a web-server screen would never repaint.
+    delay(1);
   } else {
     // Reads lastFullClockTime, not lastActivityTime: an activity that only
     // asked not to be slept (the map) must still be allowed to throttle.
