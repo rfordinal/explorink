@@ -159,3 +159,16 @@ Endpoint details are documented in [webserver-endpoints.md](./webserver-endpoint
 - [Webserver Endpoints](./webserver-endpoints.md)
 - [SD Card Fonts](./sd-card-fonts.md)
 - [Troubleshooting](./troubleshooting.md)
+
+## A large GET takes a C3 to about 1 kB of free heap
+
+Measured 2026-12-06 on an X3 (ESP32-C3, 245 kB heap), joined to a network,
+one request at a time with `[MEM]`'s since-boot minimum read after each. A
+160 kB GET of a tile took the minimum from 16-19 kB to **1,300 B on `develop`
+`d3663c11`** and 1,036 B on `wallet-flag` -- the same shape on both, so it is
+older than the wallet. Free heap between requests stays 34-36 kB: it is a
+transient inside the send, not a leak. The board survived; one more
+allocation in that window is a panic. Which allocation is open (parent repo
+`docs/TODO.md`, T-2141), and the recipe that measures it is the parent repo's
+`docs/device-test-protocol.md`, "Read the heap floor across a Wi-Fi burst".
+

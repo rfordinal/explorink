@@ -30,47 +30,49 @@ Three parts:
    subclass. Loads an identity, sends adverts, receives them.
 2. **`LoraPeerTable`** (`src/lora/LoraPeerTable.{h,cpp}`) -- sixteen heard
    nodes, newest first. Plain C++, proved by `test/lora_peers/`.
-3. **`LoraPeersActivity`** (`src/activities/lora/`) -- Home > LoRa nodes, one
-   row per node. A bench screen, gated like the grayscale bench.
+3. **`GroupActivity`** (`src/activities/group/`) -- Home > **Group**, one row
+   per node plus the roster and the radio's own settings. Renamed from
+   `LoraPeersActivity` on 2026-10-30, with the layer
+   (`docs/settings-menu.md`, "The Group tab").
 
 ## It is not the group roster, and that is deliberate
 
-`MapTeam` is an allowlist: a position from an id that is not in it is refused,
-counted and never drawn (`team-markers.md`, "A stranger is not a member"). This
+`MapGroup` is an allowlist: a position from an id that is not in it is refused,
+counted and never drawn (`group-markers.md`, "A stranger is not a member"). This
 table is the opposite question -- everyone the antenna heard, approved or not --
 because a board that is not in the roster yet is exactly the board a range test
 is trying to hear.
 
 Nothing on the node list reaches the map. Making a heard node a group member is
-`team add <acr> <key>` with its key, typed on purpose.
+`group add <acr> <key>` with its key, typed on purpose.
 
 ### A heard position reaches the map, since 2026-10-22
 
-`MapTeam::teamPosition()` is the transport-independent ingest that a LoRa frame
-was always going to arrive through (`team-markers.md`, "The layer does not know
+`MapGroup::groupPosition()` is the transport-independent ingest that a LoRa frame
+was always going to arrive through (`group-markers.md`, "The layer does not know
 which radio spoke"), and it is wired now: an advert that carries a coordinate
 and belongs to a roster member moves that member's marker.
 
 **It is wired through a queue, and which task does what is the reason.**
-`onAdvertRecv()` runs on the radio task; `teamPosition()` writes a black box
+`onAdvertRecv()` runs on the radio task; `groupPosition()` writes a black box
 row to the SD card and reads a roster the UI task edits. A card write inside
 the radio service loop costs packets -- an SX126x holds exactly one -- and
 touching the roster from two tasks is a race. So the radio task copies four
 numbers into a queue and returns, and `loop()` does the roster lookup, builds
-the `TeamFix` and calls the ingest. Same split the console's receive path
+the `GroupFix` and calls the ingest. Same split the console's receive path
 already uses.
 
 **Membership is checked on the loop task, before the ingest is called.** Not
 only to keep roster reads on one task: on a public channel most adverts are
-strangers, and letting `teamPosition()` refuse each one would bury
+strangers, and letting `groupPosition()` refuse each one would bury
 `strangersRefused()` -- the number that is supposed to say somebody is talking
 *at* this group -- under every passing node from Graz.
 
-The advert carries 1e6 degrees and `TeamFix` stores 1e7, so the last digit is
+The advert carries 1e6 degrees and `GroupFix` stores 1e7, so the last digit is
 always zero. That is a unit conversion, not precision.
 
 **The layer stays transport-neutral and this must not erode it.** A position
-reaches `MapTeam` from this radio, from a phone relay over BLE, or from the
+reaches `MapGroup` from this radio, from a phone relay over BLE, or from the
 console, and a member holds one id per transport that has ever named them --
 which is why the id written here is `lora-`-prefixed rather than bare. The one
 place that slipped and was corrected the same day: the node list's third
@@ -141,9 +143,16 @@ three, plus an airtime budget the console never had.
 with nobody reading it, costing 5.4 mA continuously (`lora-bringup.md`) with
 nothing on screen to say why.
 
+**So a `PING` sent while the mesh is running is not a test of the radios.** The
+console path is dead for the duration, the far end answers nothing, and the
+listening board reports `rx=0` -- which reads exactly like an RF fault. That is
+what happened on 2026-11-02 and it cost twelve days; see "`Keepalive` covered,
+and the two-board false alarm" below. **`MESH OFF` on both boards before any
+`PING`.**
+
 ## The identity lives on the card
 
-`/trailink/lora/identity.bin`, 96 bytes: 64 of private key then 32 of public,
+`/explorink/lora/identity.bin`, 96 bytes: 64 of private key then 32 of public,
 exactly what `LocalIdentity::writeTo()` lays down.
 
 **A node that draws a fresh key at every boot is useless for a list.** It
@@ -246,6 +255,126 @@ Two consequences a reader should expect rather than report as bugs:
   same window. On a ride that is the normal state; sitting at a table with the
   device on Home, both are silent, by design.
 
+### Reading `LORA_STATE` off those two screens
+
+`CMD:LORA` reports the radio's live state, never the rider's switch. `mesh=` is
+`gMeshRunning` and `hold=` is the holder bitmask (`src/main.cpp:4514`, the
+`LORA_STATE:` printf and its argument list).
+
+So **`mesh=0 hold=0x0 listening=0` is the correct resting answer** on Home, in
+settings, in the browser, anywhere but the map and the LoRa list. It says the
+radio is parked, which is the rule above working. It says nothing at all about
+`loraMeshOn`.
+
+**And the console cannot read `loraMeshOn`.** `CMD:SETTING` knows six keys and
+that is not one of them: `mapAutoSyncTiles`, `mapTileFreshnessMode`,
+`mapDebugInfo`, `mapPinsOffscreen`, plus `mapGnssPosition` and `mapGnssLog`
+under `ENABLE_GNSS_CMD` (`src/main.cpp:4145-4159`). Every other name answers
+`SETTING_ERR:unknown` -- `uiTheme` and `fadingFix` included, and both are
+certainly in the build. **An `unknown` is therefore not evidence that a feature
+was compiled out.** The switch is read on the device: Settings, Group tab, or
+the Group screen's Radio row.
+
+**Measured 2026-12-04**, `t5s3pro-b` on
+`explorink-t5s3pro-v0.2.3-418-g69431ba1`. A session read `mesh=0 hold=0x0
+want=0` after a reset, with no radio-holding screen open (`hold=0x0` is the
+only evidence of that -- the panel was never looked at), read
+`SETTING_ERR:unknown`
+for `loraMeshOn`, and told the maintainer the group radio was off and had to be
+switched on. It had been on all along. With the map open the same command
+answered `mesh=1 hold=0x1 listening=1 sent_ago=566s why=first`, and
+`CMD:LORA PEERS` answered `count=0 rejected=0 mesh=1`.
+
+**Read `hold=` before concluding anything about the switch.** A snapshot of a
+deliberately gated radio looks exactly like a disabled feature, and the rule
+that explains it is in the section above -- which is the point: the instrument
+answered correctly and the reader still got the product wrong
+(`../../docs/research-rules.md`, "An instrument that answers
+correctly can still answer the wrong question").
+
+## No clock, no position -- but still a pairing advert
+
+**The rule, since 2026-10-30.** An advert that carries a position needs a real
+wall clock, because a receiver dates the position by the advert's timestamp and
+hides what it cannot date -- that is the 2026-10-23 finding, where MeshCore's
+arbitrary epoch put a marker in May 2024 and the panel drew nothing.
+
+An advert that carries **no** position has nothing to date. `onAdvertRecv()`
+only reaches the position layer when `parser.hasLatLon()`, and the heard-node
+table ages its rows from the local `millis()` that stamped them, not from
+anything in the frame. So a clockless advert is harmless and is exactly what
+pairing needs: a key and a name.
+
+So `meshSendAdvert()` takes `allowNoClock`, and when it is set and there is no
+clock it sends **identity only**, position forced off.
+
+| caller | clockless advert |
+|---|---|
+| the Group screen's `Announce me now` | yes -- a press is a person pairing |
+| `CMD:LORA ADVERT` | yes -- same thing from a cable |
+| the beacon | **no** |
+
+### Upstream already has this helper and does not call it
+
+`meshNextAdvertStamp()` forces each advert's timestamp strictly past the last
+one, because MeshCore hashes the whole payload and a receiver silently drops a
+hash it has seen (`SimpleMeshTables::wasSeen()`). Without a clock the stamp is
+a function of uptime and the signature is deterministic, so two presses in one
+second build a byte-identical frame that the peer we are pairing with throws
+away.
+
+**MeshCore solved this and `createAdvert()` does not use the solution.**
+`mesh::RTCClock::getCurrentTimeUnique()` (`meshcore/src/MeshCore.h`) returns
+`++last_unique` whenever the clock has not moved past it -- the same rule,
+arrived at here independently after a board refused to pair twice in a row.
+`Mesh::createAdvert()` stamps from `getCurrentTime()` instead.
+
+Two things follow. Agreement from an independent build is evidence the rule is
+right, and it is `read`, not measured. And the clean fix is one line upstream,
+not ours: worth an issue on MeshCore rather than carrying our own guard
+forever.
+
+**The beacon never gets it**, and that is the whole safety of the thing.
+Without a clock our timestamp is seconds since boot, so a device that reboots
+appears to a receiver to jump backwards. One such frame when a rider asks for
+it is a fair price for pairing indoors; a stream of them every 70 s on a shared
+public channel is not.
+
+**Verified on two T5 S3 Pro boards, 2026-10-30**, both freshly booted, both on
+the Group screen, neither ever having had a clock: each announced and each then
+held the other at **-26 dBm, SNR 12 and 11**, with `loc=-` on both rows.
+
+### The clock does not evaporate when its source stops
+
+`meshWallClockUtc()` reads the phone over BLE, or GNSS -- and both are live
+reads: the phone must be connected, and `gnss.running()` is only true while the
+map is open. Until 2026-10-30 that meant a device forgot the time the moment
+the rider left the map, seconds after learning it.
+
+It now latches: every live read sets `gMeshRtc`, a flag records that the time
+was ever known, and the fallback reads that clock back. It drifts like any
+millis clock, which an advert timestamp tolerates and a missing one does not.
+It is **volatile on purpose** -- after a reboot the device genuinely does not
+know the time, and saying otherwise is the bogus-timestamp problem again.
+
+### One cause per refusal
+
+`advert not sent (mesh off, or packet pool empty)` used to be printed for
+every refusal including the two it names and the two it does not. On a board
+whose mesh was running and whose pool was full it sent an afternoon after a
+defect that did not exist and put a wrong finding in the task list.
+
+`LoraAdvertResult` now carries one value per cause -- `MeshOff`, `NoClock`,
+`PoolEmpty`, `TooLong` -- to the console and to the screen's error line.
+`PresenceMesh::sendSelfAdvert()` separates `TooLong` from `PoolEmpty` itself,
+because `createAdvert()` returns the same null for both.
+
+`LORA_STATE` also reports `pool_free` and `pool_out`, which is what ended the
+guessing. **`rx` and `tx` in that same line are blind to the mesh**: both are
+incremented in `loraServiceStep()`'s console half, which returns as soon as
+the mesh is running. `rx=0` was printed next to a six-node peer table and read
+as evidence of silence.
+
 ## Three places switch the radio, and they are one field
 
 Added 2026-10-22 on the maintainer's ask: the LoRa node list was the only way
@@ -253,9 +382,14 @@ to turn the radio on, and it is a bench screen nobody opens mid-ride.
 
 | where | what it is for |
 |---|---|
-| Settings > Map > **LoRa radio** | the setting, set once and forgotten |
+| Settings > **Group** > **LoRa radio** | the setting, set once and forgotten |
 | the map menu > **LoRa radio** | flipped from the ride, without leaving the map |
-| the LoRa node list > **Radio** | the bench, next to the things it affects |
+| the Group screen > **Radio** | next to the things it affects, while setting the group up |
+
+(The Settings row moved out of the Map tab into a Group tab of its own on
+2026-10-30, and the two labels were made the same word. They used to read
+`LoRa radio` and `Radio` -- one switch under two names, which is how somebody
+ends up believing the radio is off because the other screen said so.)
 
 All three write `CrossPointSettings::loraMeshOn` and nothing else, which is
 the pattern the rotation, heading and zoom rows already follow -- three
@@ -380,14 +514,21 @@ row is a floor, not a period** -- no faster than this, not exactly this often.
 | moving, fix | the position | every 100 m, never faster than the floor |
 | stopped after moving, fix | where the rider stopped | once per stop |
 | crawling, fix | the position | at most every 10 min |
-| parked, fix | the same position again | once an hour |
-| no fix | the name, no coordinate | once an hour |
+| parked, fix | the same position again | at most every 10 min |
+| no fix | the name, no coordinate | at most every 10 min |
 
-The parked case is the one that is easy to get wrong: **an hour in a pub on a
-hike still has to tell the group where the pub is**, so silence is capped
-rather than left to the movement test. And a fix appearing or disappearing
-sends immediately, because "I can see the sky again" is news that should not
-wait out the cap.
+The parked case is the one that is easy to get wrong: **a stop on a hike still
+has to tell the group where it is**, so silence is capped rather than left to
+the movement test. And a fix appearing or disappearing sends immediately,
+because "I can see the sky again" is news that should not wait out the cap.
+
+**The parked cap was an hour until 2026-11-02**, shortened to 10 minutes by the
+maintainer after an hour-old marker read as a broken group screen on a hike.
+It now matches the crawling cap exactly (`BeaconPolicy.h`,
+`kMaxSilenceSec` = `kMovingCapSec`), so `Moving` and `Keepalive` are a log
+distinction, not a timing one, until something separates them again. Not yet
+backed by the airtime-budget enforcement `docs/TODO.md` T-2044 describes --
+shortening this further needs that budget built first.
 
 A node with no fix sends its nameplate and never 0,0 -- the same distinction
 the peer table keeps and the panel prints as `loc=-`.
@@ -401,16 +542,20 @@ spends a packet that carries more than the one it replaces.
 
 **Stopping is news, and it was the gap.** Everything else here is driven by
 movement, so a rider who walked 60 m and halted tripped nothing: the group's
-marker stood where they were a minute ago and stayed there until the hourly
+marker stood where they were a minute ago and stayed there until the parked
 heartbeat. One packet, sent once per stop and latched until the rider moves
 again, answers the question a walking group actually asks. The band it covers
 is 25 m up to the move threshold -- below 25 m the marker is already in the
 right place, above the threshold `Moved` has already spoken.
 
-**Slow is not parked.** 60 m of scrambling in fifteen minutes trips no
-movement test, and the hourly cap then holds an hour-old position of somebody
-who is walking. A node that has moved at least 25 m gets a ten-minute cap
-instead of the hour -- OpenTrailPaper's number for the same case.
+**Slow is not parked**, even though the cap reads the same number today. 60 m
+of scrambling in fifteen minutes trips no movement test, and before 2026-11-02
+the parked cap held an hour-old position of somebody who was walking. A node
+that has moved at least 25 m gets `kMovingCapSec` (ten minutes, OpenTrailPaper's
+number for this case); a node that has not gets `kMaxSilenceSec`, now the same
+ten minutes rather than the hour it used to be. The two constants stayed
+separate in the code because the day the parked cap moves again (back up, for
+airtime, or down, if the budget allows it) they do not have to move together.
 
 **And the move threshold now reads the fix's own accuracy.** Under tree cover
 a phone reports 25 to 50 m, and the distance is measured against a fixed
@@ -531,6 +676,86 @@ before.
 `Keepalive` (an hour), and anything two boards answer -- that the advert
 lands and moves a marker. Board A only.
 
+### `Keepalive` covered, and the two-board false alarm -- 2026-11-02
+
+**`Keepalive` now fires at the shortened cap, confirmed on board A
+(`t5s3pro`) alone.** `BeaconPolicy::kMaxSilenceSec` moved from 3600 s to 600 s
+the same day (`BeaconPolicy.h:82`). Fed a fixed `--pos` over real BLE
+(`tools/blefakephone.py`, not a console injection), parked the whole run
+(`movedM` ~0, below `kSettleRadiusM` -- `Settled` never fired, so this run
+isolated `Keepalive` cleanly):
+
+```
+still=563s why=fix    sent_ago=563s
+still=608s why=keepalive sent_ago=8s     <- new advert between 563s and 608s
+```
+
+Matches the new cap, not the old hourly one. `LORA_STATE`'s `pool_free`/
+`pool_out` stayed 16/0 throughout -- the send queue was never the bottleneck.
+
+**Board B heard none of it on the day, and the reason was never the radios.**
+Three independent sends from board A during this same session -- the
+`FixChanged` send, the `Keepalive` send above, and one manual
+`CMD:LORA ADVERT` -- and board B (`t5s3pro-b`) logged no `[LORAMESH] new node`
+for board A's key at any point, only ambient third-party MeshCore adverts
+(Austrian ham stations, `rssi -98` to `-105`). Both boards reported identical
+`freq=869.618 bw=62.5 sf=8 cr=5 power=14` over `CMD:LORA` at the time. Board
+A's own bookkeeping said every send succeeded (no `LORA_ERR` line, `sent_ago`
+reset each time) -- MeshCore's `sendSelfAdvert()` reports queued-to-the-radio,
+not received-by-a-peer, so "board A thinks it sent" and "board B heard nothing"
+were two different questions, not a contradiction.
+
+**The raw bench round trip failed too, and that is what sent the diagnosis the
+wrong way.** `CMD:LORA PONG ON` on B, `CMD:LORA PING` on A --
+
+```
+A: LORA_OK:ping=1 air=170ms  ... 10s later ...  LORA_PING_TIMEOUT:seq=1 after=10000ms
+B: LORA_STATE: ... rx=0 ...   (never saw the packet at all)
+```
+
+-- symmetric, both directions, and `rx=0` on the listening side. `CMD:LORA
+PING` talks straight to the SX1262 driver (`lib/LoraRadio`): no advert, no
+roster, no signature. The conclusion drawn that day was "RF, antenna, or a
+hardware fault on these two boards, not firmware".
+
+**That conclusion is wrong, and the group screen is what settles it.** Two
+T5 S3 Pro boards show each other's position on the Group screen -- maintainer,
+2026-11-14. That is the whole path working end to end: advert, roster, position
+payload, panel. The first sign was already in the data on the day, from the
+T-2042 hardware pass: board A's `CMD:LORA PEERS` logged board B's own advert
+repeatedly and at strong signal, `key=c6c28a10 name=EI-c6c2 rssi=-21 ... adv=2`
+on first sight and `rssi=-28 ... adv=5` roughly an hour later, while every
+distant public station that session sat between -91 and -105 dBm. An antenna or
+RF fault does not sort packets by type.
+
+**And `CMD:LORA PING` / `PONG` is not broken either.** It has worked between two
+T5 S3 Pro boards -- four exchanges, four replies, nothing lost
+(`lora-bringup.md`, "Two T5 S3 Pro boards on one desk"). Calling it the one
+path that never worked was this file's own error, made 2026-11-14 without
+reading that pass.
+
+**The leading explanation is two sections above, in this file.**
+`CMD:LORA MESH ON` hands the SX126x to the Dispatcher and `loraServiceStep()`
+returns early, so the console's PING/PONG path, its re-arm watchdog and its
+transmit timeout do not run ("Mesh mode and the bring-up console are
+exclusive"). A listening board with the mesh running cannot answer a `PING`,
+and `rx=0` on it is exactly what that produces.
+
+**Not confirmed**: nobody recorded whether the mesh was running on board B that
+day. **What settles it:** `CMD:LORA MESH OFF` on both boards, then `PONG ON` on
+one and `PING` on the other. If it answers, T-2056 is not a bug and closes.
+
+**The lesson is the one this repo keeps paying for.** An instrument's answer is
+not the product's behaviour (`docs/research-rules.md`, "An instrument that
+answers correctly"), and when an instrument disagrees with a harder signal, the
+instrument is the suspect -- including when the instrument is sound and was
+simply pointed at a radio it does not own. Here the instrument was
+`CMD:LORA PING`, the harder signal was a position on a panel, and the wrong
+reading held for twelve days -- long enough to keep LoRa out of a public repo
+description and to be listed to LilyGo as an open hardware problem on their
+board. **Do not diagnose a radio from a debug command when the feature itself
+can be looked at.**
+
 ### Two traps the bench pass paid for
 
 **BLE advertising stops and `BLE:running=1` keeps saying otherwise.** The map
@@ -601,13 +826,15 @@ with `_rtc->getCurrentTime()` (`Mesh.cpp`, `createAdvert`), and an unseeded
 `VolatileRTCClock` counts from its own arbitrary epoch. The receiver dates
 the marker by that stamp. So an advert sent without a clock arrives as a
 position **two and a half years old and is hidden on arrival** --
-`teamFixAge()` trusts the sender's `utc` above our own receive time
-(`TeamFix.cpp`), and `teamFixVisibility()` then hides anything past
-`mapTeamHideMin`.
+`groupFixAge()` trusts the sender's `utc` above our own receive time
+(`GroupFix.cpp`), and `groupFixVisibility()` then hides anything past
+`mapGroupHideMin`.
 
 Measured exactly that way, 2026-10-23, and it is worth keeping because every
 instrument said the opposite. Two boards, fed synthetic positions over BLE,
-GNSS off. `team list` on A: `team_RFB=...,on,48.3770620,17.5900000,`
+GNSS off. The verb was `team` then and is `group` now, renamed 2026-10-30;
+the reply tokens moved with it. `team list` on A:
+`team_RFB=...,on,48.3770620,17.5900000,`
 **`1715770612`**`,lora` -- May 2024. `CMD:LORA PEERS` on both: a peer, a
 plausible RSSI, `rejected=0`. The LoRa debug row: `lora on bcn70s peers=1
 last -18/11 54s bad=0`. **And the panel drew no bubble at all**, with the
@@ -627,7 +854,7 @@ having.
 So:
 
 - `meshWallClockUtc()` is the single accessor -- BLE first, then GNSS, the
-  same order and the same two sources as `MapTeam::utcNowOrZero()`.
+  same order and the same two sources as `MapGroup::utcNowOrZero()`.
 - `meshSendAdvert()` refuses when it answers 0, which covers the cadence, the
   console and the screen's "announce me now" alike: a bench advert with a
   bogus stamp poisons a receiver exactly as thoroughly as an automatic one.
@@ -851,7 +1078,7 @@ analysis.
 
 ### Where it lives, and who else can be you
 
-`/trailink/lora/identity.bin`, 96 bytes: 64 of private key then 32 of public,
+`/explorink/lora/identity.bin`, 96 bytes: 64 of private key then 32 of public,
 in that order, raw. **Plaintext, on a removable SD card.** No passphrase, no
 secure element, no flash encryption.
 
@@ -948,7 +1175,7 @@ the pattern the map menu and the Settings screen already follow for the fields
 they share. `loraMeshOn`, `loraBeaconSec` and `loraNodeName` are not in
 `SettingsList`: this is a bench feature gated out of every release build, and
 its controls belong on its own screen rather than in a rider's Settings list
-(same call `team-markers.md` made for its three numbers).
+(same call `group-markers.md` made for its three numbers).
 
 **The radio choice is honoured at boot**, immediately after the settings are
 read. Not a default -- `loraMeshOn` is 0 out of the box, because a listening
@@ -964,20 +1191,48 @@ exactly like a radio nobody has pressed. Two messages, and the second is not an
 error -- a key that did not reach the card still works today, and the rider has
 to know that every reboot will make this a new node to everyone who heard it.
 
-## The list
+## The Group screen
 
-Home > **LoRa nodes**, one row per heard node: name (or four bytes of the key
-when the advert carried none), and under it RSSI, SNR, age and how many adverts
-have arrived. The value column is the coordinate when there is one.
+Home > **Group**. Three sections under named headings, since 2026-10-30:
+
+1. **Settings** -- `Radio`, `Broadcast my position`, `This device's name`, then
+   `Announce me now`. The same three fields as the Settings **Group** tab,
+   through the same setters, because somebody setting the group up should not
+   have to walk between two screens to finish (`docs/settings-menu.md`).
+2. **Heard on LoRa** -- one row per heard node: name, or four bytes of the key
+   when the advert carried none, and under it RSSI, SNR, age and how many
+   adverts have arrived. The value column is the coordinate when there is one.
+   A node already in the roster carries its acronym.
+3. **Not on LoRa** -- roster members this radio is not hearing. The section
+   exists so somebody who left the group can still be removed, which is
+   impossible from a list of only what the antenna can reach. It is hidden
+   entirely when it is empty, header and all: a heading over nothing reads as
+   a list that failed to load.
+
+**The heard section does the opposite, and the asymmetry is deliberate.** It
+keeps its heading with nothing under it and shows `Nothing heard yet`, because
+"the radio is listening and hears nobody" is an answer this screen exists to
+give. A roster section with nothing in it answers nothing.
+
+The headings are ordinary list rows drawn dimmed, with the cursor stepping over
+them (`GroupActivity::stepIndex()`). `BaseTheme::drawList()` has no section
+support and giving it one means touching all four themes, so the sections live
+in the one screen that needs them.
+
+Select does the one thing that fits the row: a control acts, a heard stranger
+is added (the acronym is guessed, then offered for editing), a member is
+removed after a confirmation, and a heading does nothing.
 
 The header subtitle is this node's own state, because every row below it is
 meaningless without it: an empty list means "nobody is out there" only if the
-radio was listening, and "the mesh is off" otherwise.
+radio was listening, and "the mesh is off" otherwise. An error from the last
+action wins that line, because a control that did nothing has to say so.
 
-**Select is a reload, not an open.** There is nothing behind a row, and there
-is no auto-refresh timer either: on e-ink a screen that repaints itself every
-few seconds is a screen that is unreadable while it does, and a range test is
-walked between deliberate readings.
+**The list re-reads itself every 20 s and repaints only when the drawn text
+would differ.** The first version had no timer at all, which made the one
+screen whose job is "who is out there" unable to show somebody arriving while
+the rider watched it. The objection that an e-ink screen must not repaint every
+few seconds was right about the cost and wrong about the answer.
 
 The screen never touches the live table. `PresenceMesh::onAdvertRecv()` runs on
 the radio task; the screen takes a snapshot under the chip mutex once per
@@ -1084,27 +1339,27 @@ log itself was clean of `lora`/`meshcore`/`radiolib`, which was false (the
 compile lines are right there) and arrived at the true conclusion by the wrong
 route.
 
-**Same pass, the Map screen too.** This branch also carries the team-markers
-layer (`MapTeam`, `TeamFiles`, `TeamRecord`, `TeamRoster`, `TeamStore`, the
-`team` console verb in `MapCommandConsole.cpp`) merged in from
-`lora/state-funnel`. `ENABLE_TEAM_MARKERS` and `ENABLE_TEAM_CMD` are set only
+**Same pass, the Map screen too.** This branch also carries the group-markers
+layer (`MapGroup`, `GroupFiles`, `GroupRecord`, `GroupRoster`, `GroupStore`, the
+`group` console verb in `MapCommandConsole.cpp`) merged in from
+`lora/state-funnel`. `ENABLE_GROUP_MARKERS` and `ENABLE_GROUP_CMD` are set only
 for `env:x4pro`/`env:t5s3pro`/`env:simulator` -- `env:default` (X3/X4) carries
-neither, so every `#if defined(ENABLE_TEAM_MARKERS)` block compiles out and
-`executeTeam()` is unreachable dead code behind the gated dispatch in
+neither, so every `#if defined(ENABLE_GROUP_MARKERS)` block compiles out and
+`executeGroup()` is unreachable dead code behind the gated dispatch in
 `MapCommandConsole.cpp`. Confirmed by sending `CMD:GOTO_MAP` to the flashed X3
 from Home: entered `Map`, rendered a 4-tile z11 viewport with 1 persisted pin,
 heap bottomed out at 32,812 bytes (`MapTileSource` alloc, `BlePositionServer`
-init, tile render) and climbed back, no crash, no Team/LoRa log line anywhere
-in the sequence. `mapTeamHideMin`'s settings field and its migration in
+init, tile render) and climbed back, no crash, no Group/LoRa log line anywhere
+in the sequence. `mapGroupHideMin`'s settings field and its migration in
 `CrossPointSettings.cpp` are the only pieces of this branch that are NOT
 gated -- they compile for every board, cost one `uint16_t` and a one-line
-migration check, and do nothing without `ENABLE_TEAM_MARKERS` to read them.
+migration check, and do nothing without `ENABLE_GROUP_MARKERS` to read them.
 
 ## The event log: what was heard, what went out, and what did not
 
 **Built 2026-10-23, on a maintainer's ask.** The panel says what the radio is
 doing right now; this says what it did. One CSV per day at
-`/trailink/lora/ev-YYYYMMDD.csv`, or `ev-noclock.csv` on a device whose clock
+`/explorink/lora/ev-YYYYMMDD.csv`, or `ev-noclock.csv` on a device whose clock
 nobody has set.
 
 ```
@@ -1130,7 +1385,7 @@ Seven kinds, and the three that answer "why is my screen empty" are the point:
 | `txskip` | the cadence was due and we chose not to; `detail` says `no_news` or `pool_empty` |
 
 **It is not the black box, and the difference is the reason it exists.**
-`TeamBlackBox` records positions that were *accepted* (`team-markers.md`).
+`GroupBlackBox` records positions that were *accepted* (`group-markers.md`).
 Every row above except `rx`-with-a-position produces no position at all, so
 none of them reach that file -- and each one is a different diagnosis.
 
@@ -1160,7 +1415,7 @@ drives the panel. A full queue drops the row and says so on serial
 read as the radio having been quiet.
 
 `encodeLoraLogEvent()` is pure and lives in `LoraEventLine.{h,cpp}`, split
-from the writer exactly the way `TeamRecord` is split from `TeamFiles`:
+from the writer exactly the way `GroupRecord` is split from `GroupFiles`:
 `test/lora_log/` proves every column with no card attached, including that a
 hostile node name full of commas and newlines cannot break a row.
 
@@ -1222,6 +1477,92 @@ with, that is backwards.
 longer theoretical: a stranger from Graz can now evict a group member whose
 marker is on the map. A roster member must outrank a stranger for a slot,
 whatever the ages say. T-2042.
+
+**Fixed 2026-11-02, branch `t2042-peer-priority`.** `LoraPeerTable::heard()`
+takes an optional list of priority ids (`src/lora/LoraPeerTable.h:69-84`,
+spelled the way `loraGroupId()` spells one, LoraGroupId.h) and `oldestSlot()`
+(`src/lora/LoraPeerTable.cpp`) skips any slot on that list unless the whole
+table is priority ids -- which the real roster can never make happen,
+`kGroupMaxMembers` (12) being less than `kMaxPeers` (16), but the table is
+generic and tested standalone so the fallback still has to exist and is
+covered by its own test.
+
+The list itself never touches the radio task. `PresenceMesh::setPriorityIds()`
+(`src/lora/PresenceMesh.h`) just holds what it is given; `main.cpp`'s
+`loraDrain()` rebuilds it from `MapGroup::getInstance().roster()` every tick
+and pushes it in under `LoraLock`, the same lock `onAdvertRecv()` already runs
+under and the UI-side snapshot functions already take -- no new
+synchronisation, the existing one used the other way. This keeps the rule a
+few paragraphs below intact: "Membership is checked here, on this task, and
+never on the radio task" (`main.cpp`, the position-queue drain). Twelve ids at
+22 bytes is 264 bytes on the stack per tick, nothing next to `gMesh.loop()`
+itself.
+
+Proved by four host tests in `test/lora_peers/LoraPeerTableTest.cpp`: a full
+table reaches past a priority id to the oldest stranger instead, a priority id
+heard again still updates in place with no eviction at all, and the
+all-priority fallback actually evicts rather than deadlocking.
+
+**Same shape as Meshtastic's `NodeDB`**, read for comparison rather than
+code (GPL, rejected as our protocol 2026-09-08): `getOrCreateMeshNode()`
+skips favourite/ignored/verified nodes in its own oldest-node eviction scan,
+independent agreement that "skip the protected ones in the scan" is the
+right shape for a bounded radio-filled table. They cap how many can be
+protected and keep a demote-to-warm-tier path this table has no need for;
+`docs/prior-art-meshtastic.md` has the full comparison and why the
+differences are structural, not disagreement.
+
+**Hardware pass, 2026-11-02, T5 S3 Pro (`7c:2c:67:8a:4c:b4`).** Built on T15,
+flashed from this laptop (`docs/firmware-builds/2026-11-02-t5s3pro-
+t2042-peer-priority-32b2e00b-good/`). `CMD:LORA MESH ON` loads the identity
+and starts clean, `CMD:LORA PEERS` answers `count=0 rejected=0 mesh=1`, and
+free heap held flat at 169,400 B across several ticks over about 150 seconds
+with mesh running -- so the new per-tick resync loop in `loraDrain()` (264
+stack bytes, no heap) costs nothing measurable and does not crash the board.
+**What this did not confirm**: the actual busy-channel scenario, because the
+2026-10-21 measurement took about an hour of real public traffic to fill the
+table, which a short bench pass cannot force. Left running with an empty
+roster; the field question -- does a real member survive what Graz, Vienna
+and Plavecky Stvrtok did to this table -- is still open until somebody
+watches it with a member actually in the roster.
+
+**The field question answered, 2026-11-02, same day, test branch
+`t2042-small-table-test`.** `LoraPeerTable::kMaxPeers` cut to 6 (never
+merged -- the branch exists only to force the table full in minutes instead
+of an hour) so a real public channel would need to evict, repeatedly, inside
+one sitting. A second T5 S3 Pro on the desk (`t5s3pro-b`, already a roster
+member on A from earlier bring-up) sent one advert, then had its own mesh
+switched off -- silenced, so its entry in A's table could only age, never
+refresh.
+
+**First attempt was invalid and is recorded as such, not quietly redone.**
+`MapGroup::begin()` only runs on the Map activity's `onEnter()`
+(`MapActivity.cpp`), and after flashing this branch the console never sent
+`CMD:GOTO_MAP` -- only `CMD:LORA MESH ON` from Home. So for over two hours
+the roster singleton stayed at its default-constructed empty state, `loraDrain()`'s
+priority-id rebuild had nothing to copy, and every eviction ran exactly as it
+would have before T-2042. Board B's entry did get evicted during that window
+-- a true result, but not a test of the fix, because the fix was never
+armed. Caught by checking the boot log for `[GROUPFILE] roster: N member(s)`
+after the fact and finding `N` had never printed at all. The run was
+restarted properly: board B re-heard with the map screen open (`roster: 1
+member(s)` confirmed in the log this time), silenced again, and the clock
+restarted from that point.
+
+**Second attempt, roster confirmed active throughout: decisive and
+positive.** Board B's entry aged to **2192 s (about 36.5 minutes)**, by far
+the oldest of the six slots -- every other slot held a stranger heard inside
+the last 280 s. Multiple strangers arrived and were admitted across that
+stretch, each replacing a different, younger non-priority entry, and board
+B's slot was never touched despite being the obvious oldest candidate every
+single time. `LoraPeerTable::oldestSlot()`'s priority skip is doing on a
+real radio exactly what the host tests say it does.
+
+**The mistake is worth keeping in this doc, not editing out**: a roster-
+dependent behaviour needs the roster actually loaded before any hardware
+observation is trusted, and `CMD:LORA MESH ON` alone does not load it --
+only entering the Map screen does. Check the boot log line, not just that
+the mesh command answered `LORA_OK`.
 
 A second, smaller thing the same screenshot showed: ages run to `4009s ago`,
 which nobody reads as an hour. Seconds are right for a bench and wrong for a
@@ -1314,15 +1655,15 @@ The chain, each step observed:
    its node list -- the position reached the panel.
 3. Adding the sender there wrote the roster entry
    `lora-3e8f8e75a6b20bd0`, the eight-byte prefix form.
-4. The next advert went through `teamPosition()`, and the far board's map
+4. The next advert went through `groupPosition()`, and the far board's map
    console answered:
 
    ```
-   INFO team_total=1
-   INFO team_RFA=lora-3e8f8e75a6b20bd0,on,<lat>,<lon>,<utc>,lora
+   INFO group_total=1
+   INFO group_RFA=lora-3e8f8e75a6b20bd0,on,<lat>,<lon>,<utc>,lora
    ```
 
-   Stored at 1e7, dated, and tagged `lora` -- `TeamFixSource::Lora`, the value
+   Stored at 1e7, dated, and tagged `lora` -- `GroupFixSource::Lora`, the value
    the group layer reserved for this transport before the radio existed.
 
 **What this does not cover** is the trigger logic around it. The advert above
@@ -1352,6 +1693,12 @@ verified" and they are not, as a set:
 - **Range.** Step 6 below, and nothing on a desk substitutes for it.
 
 ## The hardware pass
+
+**Names below are the ones the panel carried on the day.** The screen was
+`LoRa nodes` until 2026-10-30 and is `Group` now, and the console verb moved
+from `team` to `group` in the same pass. What each run observed is unchanged;
+only what it would be called today is.
+
 
 In this order. Each step can kill the next. Builds `638e7b27`, `3b656d2a` and
 `fac82f05`, each archived in the parent repo per board -- the boards run
@@ -1498,6 +1845,135 @@ board's slot holds the other board's image.
 6. **Then, and only then, range.** Two boards, a walk, `PEERS` on each at
    intervals. This is bring-up step 4 in parent `docs/lora.md` and the thing
    every protocol decision above it is waiting on. **Not done.**
+
+### Re-run after the SDK pin bump, 2026-11-26
+
+**Why re-run at all.** The `freeink-sdk` pin moved 503 commits (T-2087,
+`99c07e2c`) and the gauge now writes its design capacity at boot (T-2076,
+`e3b5966b`). Both touch the board the radio sits on -- the SDK owns the SPI and
+power rails, the gauge write runs on the shared I2C bus at boot -- so the link
+had to be proven again rather than assumed from 2026-10-20.
+
+**The build.** `gauge-autoload` / `explorink-t5s3pro-v0.2.3-106-g0`, linked
+Nov 26 2026 15:18:40, `elf_sha256=26252366dd936e10...`, confirmed with
+`tools/flash.py --check` to be what `app0` boots on **both** boards. The two
+boards hold the same bytes here because both were flashed from one build
+directory without a relink between them; archived as
+`docs/firmware-builds/2026-11-26-t5s3pro{,-b}-gauge-autoload-0-good/`.
+
+**Step 3, both directions `[measured]`.** `MESH ON` on board B, `ADVERT` on A,
+`PEERS` on B, then the reverse:
+
+```
+B hears A:  LORA_PEERS:count=1 rejected=0 mesh=1
+            LORA_PEER:0 key=3e8f8e75 name=EI-3e8f rssi=-27 snr=11 age=15s adv=1 loc=-
+A hears B:  LORA_PEER:0 key=c6c28a10 name=EI-c6c2 rssi=-27 snr=11 age=7s adv=2 loc=-
+```
+
+Same two keys as 2026-10-20, so **the identity file survived the SDK bump**:
+board B logged `identity loaded from /explorink/lora/identity.bin` and answered
+`stored=1`. Note the path -- the card root is `/explorink` since the 2026-10-31
+migration, and the older entries above still say `/trailink`.
+
+Desk distance again, so -27 dBm says nothing about range.
+
+**Two foreign MeshCore nodes were in A's table as well**, heard without anybody
+asking for them:
+
+```
+LORA_PEER:1 key=613e445d name=AT-W-RAX-REPEATER    rssi=-96 snr=10 age=782s adv=1 loc=48.165055,16.366605
+LORA_PEER:2 key=3fe2cd68 name=AT-W-1050-WieGue-rep rssi=-97 snr=3  age=846s adv=1 loc=48.181179,16.348913
+```
+
+Both coordinates are Vienna. `rejected=0` over the whole table, so a signed
+advert written by somebody else's node verified and parsed on our build -- the
+first evidence in this file that the channel is shared with a real network and
+not only with our own two boards.
+
+**It does not measure range.** `[open]` A MeshCore advert is flooded, so the
+RSSI belongs to the last hop and the row says nothing about how far the
+originating repeater is. The desk is about 55 km from those coordinates; what
+reached us may have come through a relay closer by. Settling it needs the path
+information an advert does not carry, so it waits on the range walk in step 6.
+
+#### The product path, with no console command in it
+
+**The run above proved the radio and not the product.** Every step of it went
+through `CMD:LORA MESH ON`, which is the bench override: it forces the radio up
+on any screen and ignores `loraMeshOn` (see "Two holders" above). So it says
+nothing about what a rider's own thumb gets. Re-run the same day on board A
+with the console used **only to read**:
+
+1. `Settings > Group` showed `LoRa radio: ON` and `Broadcast my position: At
+   most every 2 min`, both already set on this board.
+2. **On Home, the radio was down** -- `LORA_STATE:ready=0 rail=0 mesh=0
+   hold=0x0`. That is the screen gate: the switch says the radio *may* run.
+3. Opening `Group` from Home brought it up: `ready=1 listening=1 rail=1 mesh=1
+   **hold=0x1**`. `0x1` is the screen holder, not the console's `0x2` -- the
+   panel's own `Radio` row read `Listening` beside it.
+4. `Announce me now`, pressed as a button, put a signed advert on the air.
+   Board B heard it three seconds later: `key=3e8f8e75 name=EI-3e8f rssi=-31
+   snr=12 age=3s adv=1 loc=-`, `rejected=0`. `loc=-` is the clockless pairing
+   advert of the section above, and the screen header said so in advance --
+   `No time yet -- announcing name only, no position`.
+5. Leaving the screen parked it again: `rail=0 mesh=0 hold=0x0`.
+
+So the rider-facing path works end to end on this build, and the two gates
+behave as documented in both directions.
+
+#### The panel follows the radio on a timer, and the two timers are far apart
+
+**This section said the Group screen does not repaint at all. That was wrong
+and is corrected here rather than footnoted.** With board A on the Group screen
+and board B announcing, board A's table took the row -- `LORA_PEER:0
+key=c6c28a10 name=EI-c6c2 rssi=-30 snr=11 age=24s`, `rejected=0` -- while the
+panel still read `Nothing heard yet`. A button press drew it, and the press was
+read as the only thing that could have.
+
+It was not. `GroupActivity::loop()` re-reads the radio every
+`kCheckIntervalMs` = **20 s** (`src/activities/group/GroupActivity.h:129`) and
+repaints whenever `listSignature()` differs, which a new peer makes it do. The
+frame was grabbed inside that window and the press merely beat the timer.
+**A screen looked at once, seconds after an event, cannot tell "never" from
+"not yet"** -- and the cadence was a constant in the code the whole time.
+`[read]`: nobody has yet watched that screen repaint with no thumb on it.
+
+**The map is the real gap, and it is five minutes wide.** Its only
+group-driven redraw is `MapActivity::serviceGroupAges()`
+(`src/activities/map/MapActivity.cpp:8596`), gated by `kGroupAgeRefreshMs`,
+which is `kGroupAgeStepMinutes` minutes -- and that constant is **5**
+(`src/activities/map/GroupFix.h:125`). Nothing on the path that stores an
+arriving fix asks for a frame. So a marker can sit five minutes behind a
+position the device has already received and verified `[read]`. Measured the
+same day: about three minutes with the fix in the roster and no bubble on the
+panel, which is consistent with that tick and does not prove it, because nobody
+waited the tick out. `T-2093` carries the work.
+
+**The instrument rule still applies, just not where it was first pointed.** The
+console was right and the panel was behind it. What the first write-up got
+wrong was the cause: it blamed an absent mechanism instead of reading the one
+that exists.
+
+#### `CMD:LORA` can go silent while the board is healthy
+
+Board A answered `CMD:LORA` one minute, then returned **nothing at all** to
+`MESH OFF` and to three `CMD:LORA` state queries over the next three minutes.
+It read exactly like the handler deadlocking on its own lock, which is a real
+shape here: the handler takes `LoraLock` for its whole body
+(`src/main.cpp:4398`) and `meshStop()` takes it again, which is why that mutex
+is recursive (`src/main.cpp:1026`).
+
+It was neither. `CMD:LOOPGAP` answered in the same window, from the same
+`loop()`, so the parser and the main loop were both alive -- and `CMD:LORA`
+started answering again a few minutes later with no reset, reporting the
+`MESH OFF` that had looked lost (`hold` had gone `0x3` to `0x1`). Every reply
+in this run arrived after a `Restoring normal CPU frequency` line: the board
+idles at 80 MHz and the USB CDC reply can be dropped on the way out.
+
+**So prove the parser with a cheap non-LoRa verb before calling the radio
+console dead.** `CMD:LOOPGAP` costs nothing and answers from the same loop. A
+missing `LORA_` reply alone is not evidence about the radio, and on this bench
+it was not even evidence about the console.
 
 ### Flashing these two boards needs `/dev/serial/by-id/`, not `/dev/ttyACM*`
 

@@ -141,8 +141,9 @@ activity's `wasPressed(Button::Confirm)` all work on a box tap unmodified.
 `BTN_BACK`, `BTN_CONFIRM`, `BTN_LEFT`, `BTN_RIGHT` — the same order
 `mapFrontLabels()` hands the labels to `drawButtonHints()`, so the box under a
 label really is the key that label names. A `static_assert` in `hintBoxAt()`
-holds that. Side boxes are `BTN_UP` (top) and `BTN_DOWN` (bottom), which the
-reader's page pair maps onto.
+holds that. Side boxes are `BTN_UP` (index 0: top when stacked, left edge
+when split) and `BTN_DOWN` (index 1: bottom, or right edge), which the reader's
+page pair maps onto.
 
 ### A box with no label is not a button
 
@@ -183,9 +184,31 @@ Boards and what they get:
 
 | Board | Portrait screen | Layout |
 |---|---|---|
-| X4, X4 Pro | 480x800 | the X4 arrays, unscaled |
-| X3 | 528x792 | the X3 arrays, unscaled |
-| T5 S3 Pro | 540x960 | X4 arrays scaled x1.125 / x1.2 |
+| X4 | 480x800 | the X4 arrays, unscaled; side boxes stacked on the right |
+| X4 Pro | 480x800 | the X4 front arrays; side boxes **split**, one per edge, centred on y 240 |
+| X3 | 528x792 | the X3 arrays, unscaled; side boxes split, one per edge, at y 155 |
+| T5 S3 Pro | 540x960 | X4 arrays scaled x1.125 / x1.2; side boxes stacked on the right |
+
+**The side boxes follow the side keys, and the X4 Pro's are on opposite edges.**
+Its Left key (GPIO0) is wired as `Up` and its Right key (GPIO7) as `Down`
+(`freeink-sdk/libs/hardware/BoardConfig/include/BoardConfig.h`, `XTEINK_X4_PRO`,
+the button row `{..., up=0, down=7, ...}`). Until 2026-12-05 the split layout was gated
+on `deviceIsX3()` alone, so the X4 Pro stacked `+` and `-` on the right like an
+X4, and `+` named a key on the other side of the device. Now
+`HintGeometry::sideBoxesSplit()` covers both boards and
+`HintGeometry::splitSideBoxTopY()` places the box. The X4 Pro's 240 is
+**measured on the glass**, 2026-12-05: a 40 px ruler pushed with
+`CMD:SHOWIMAGE`, both keys centred on y 240 and spanning y 180 to 300.
+
+The number pickers follow the same split (`IntervalSelectionActivity`, which
+sets frontlight brightness and colour temperature, and
+`EpubReaderPercentSelectionActivity`): on the X3 and the X4 Pro the left side
+key takes the large step down and the right one up, matching the `-` left /
+`+` right front hints. The X4 Pro went the other way until T-2139, maintainer's
+call 2026-12-06. The map is the exception on purpose: there the left key is
+`+`, zoom in, because the map's side boxes say so. Verified on the X4 Pro
+2026-12-06: frontlight picker 10 % -> right key 30 % -> left key 10 %, by
+`press.py` and by thumb.
 
 `BoardConfig::ACTIVE.displayHeight` is the portrait width (the profile stores the
 panel's native landscape size), which is how `HintGeometry` answers without a
@@ -416,8 +439,8 @@ it later, the way the option popup already saves the map under an open dialog:
   snapshot** -- its bits are still a clean picture of the map under that
   rectangle, so the next swap needs no new capture.
 - `swapChrome()` restores the map, calls `drawMapButtonHints()` (which draws the
-  boxes, the padlock, or nothing, per mode) and refreshes **one window over both
-  rects**. A windowed refresh costs the same panel time as a full one whatever
+  boxes, the padlock, or nothing, per mode) and refreshes **one window** over
+  the front band, plus the side columns when the boxes appear or disappear. A windowed refresh costs the same panel time as a full one whatever
   its area -- ~1,081 ms on this panel, measured over a 4h36m walk 2026-09-05
   ([`map-follow.md`](map-follow.md), "A windowed refresh blocks the loop") -- so
   area is free and the *count* is what costs. Two windows would be 2.2 s against
@@ -440,9 +463,6 @@ it later, the way the option popup already saves the map under an open dialog:
   everything, so one union wins. Once a window costs in proportion to its area,
   two small far-apart rects beat one union that spans mostly untouched panel --
   revisit `swapChrome()` then rather than assuming it still holds.
-- **Two rectangles, never their union.** The bottom band and the side boxes are
-  far apart; one rect covering both would be 540 x 546 on a T5 S3 Pro, about
-  37 kB, against roughly 4 kB for the pair.
 - **The band is snapshotted at `UITheme::chromeBandHeight()`**, the tallest
   chrome any mode draws, not at the current mode's height. The boxes are taller
   than the padlock strip, so a snapshot sized for the padlock would leave a
@@ -450,6 +470,104 @@ it later, the way the option popup already saves the map under an open dialog:
 - The snapshot obeys the same heap reserve the menu backdrop does. If there is no
   room, or no full frame has been drawn yet, `swapChrome()` returns false and the
   caller falls back to the full render.
+
+### The side snapshot is taken in every mode, locked or not
+
+**Bug, found 2026-12-05 (X4 Pro report, reproduced in the simulator).** The side
+snapshot used to be taken over `sideButtonHintsRect()`, which is empty while the
+panel is locked (`BaseTheme.cpp`, `if (!TouchPolicy::hintsVisible()) return
+Rect{0, 0, 0, 0}`). So:
+
+1. lock (home-key double tap): the boxes go, the padlock comes;
+2. any full frame while locked -- a zoom, a menu close that re-renders, a new
+   fix -- stores **no** side snapshot;
+3. unlock: `swapChrome()` restored the front band only, `drawMapButtonHints()`
+   drew `+`/`-` into the framebuffer, and the window refreshed was the front band
+   alone.
+
+`+`/`-` were then in `CMD:SCREENSHOT` and **missing on the glass** until the next
+full frame. A framebuffer screenshot cannot show this bug; only the glass can.
+Locking and unlocking with no full frame in between did not trigger it, because
+the snapshot from the unlocked frame was still held.
+
+The fix, in three parts:
+
+- **Snapshot per box column, in every mode.**
+  `BaseTheme::sideButtonHintsFootprints()` gives one column per edge that
+  carries boxes -- one on the right when stacked, one per edge on the X3 and the
+  X4 Pro -- whether or not the boxes are drawn now. Each gets its own snapshot
+  (`chromeSide_[]`). **Columns, not the band between them**: a first version
+  snapshotted the X4 Pro's full-width 480 x 80 band, and putting that back on a
+  toggle erased whatever the frame drew there after the capture -- the position
+  marker and the Observe fix glyph are drawn last. Caught in review before it
+  reached a board.
+- **Restore the side columns only when the boxes appear or disappear.** That is
+  BUTTONS mode locking or unlocking. In ANYWHERE and OFF the boxes are hidden on
+  both sides of the toggle; restoring them anyway erased the marker and widened
+  the window from the 480 x 40 front band to most of the panel. When they do
+  change, every side snapshot is required, or `swapChrome()` returns false and
+  the caller renders a full frame -- a heap refusal cannot bring the bug back.
+- **The columns run to the screen edge and one margin taller.**
+  `sideButtonHintsRect()` used to be cut to Base's numbers (4 px margin, 160 px
+  stack), while Lyra -- the default theme, and what the X4 Pro draws -- puts the
+  boxes flush against the edge and 161 px tall. The rect missed Lyra's outer
+  4 px and bottom row in every refresh and snapshot.
+
+- **Only a map frame keeps snapshots.** `composeViewport()` is the one place
+  that takes them; the waiting, loading-tiles and route-overview frames drop
+  them (`dropChromeSnapshots()`), so a lock toggle there redraws that same
+  screen in full -- the route overview stays the route overview -- instead of
+  pasting strips of the last street map into a different picture.
+  The front band could already do that before 2026-12-05.
+
+**Known limit, cosmetic:** anything drawn after the capture and inside a column
+is still erased by a BUTTONS-mode toggle until the next full frame. The Follow
+marker cannot get there: its centre must stay `ring + kKeepInSlackPx` from every
+edge (`MapFollow.cpp`, `insideKeepIn()`; `MapActivity` fills the margin from the
+rung's ring), so the ring stays at least `ring/2 + 26` px off the edge, 43 px at
+the smallest 34 px ring, clear of a 34 px column. The Observe fix glyph can get
+there, near the left or right edge at the boxes' height.
+
+The same columns now also keep the pin edge markers (`pinEdgeArea()`), the
+debug window (`layoutDebugOverlay()`) and the no-data notice clear of the boxes
+on both edges.
+
+Not the chrome register (`map-chrome-register.md`): it lists the boxes drawn
+this frame, and `sideHintBox()` answers false while they are hidden -- right for
+a label avoiding a box. The notice and the debug window must not move when the
+panel locks, so they ask for the columns, which do not depend on visibility.
+
+**Verified in the simulator** (built with
+`PLATFORMIO_BUILD_FLAGS="-DSIMULATOR_DEVICE_X4_PRO" pio run -e simulator`, run with
+`CROSSPOINT_SIM_PANEL_WINDOWS=1` so a window refresh shows only its rectangle --
+see [`simulator.md`](simulator.md)). Input script
+`3000:ENTER;5000:HOME:80;5200:HOME:80;7000:UP;10000:HOME:80;10200:HOME:80`,
+touch mode BUTTONS seeded in `settings.json`, capture at 13.5 s, once with the
+variable and once without, then diff the two BMPs. Before the fix the side strip
+differed (boxes in the framebuffer, not on the panel); after it 0 pixels differ,
+for lock-zoom-unlock and for lock-menu-unlock.
+
+**Verified on hardware, X4 Pro, 2026-12-05**, the maintainer reading the glass:
+lock, a zoom under the lock (a full frame, confirmed in the serial log), unlock
+-- the side boxes come back. Builds
+`docs/firmware-builds/2026-12-05-x4pro-zoom-hints-vanish-{7,b}-*` in the parent
+repo. The final version (per-column snapshots, visibility-gated swap, build
+`...-zoom-hints-vanish-9-good`) passed the same day: in BUTTONS, lock, zoom
+under the lock, unlock brings both boxes back whole; in ANYWHERE a lock changes
+the bottom band only and leaves the sides and the marker alone. The swap itself
+ran, not its full-render fallback: no `renderViewport start` follows either
+toggle in the serial capture. The `unaffordable` log line alone would not show
+it -- the other ways `swapChrome()` refuses (a frame in flight, a missing
+snapshot) log nothing. **X3, same day** (`env:default`, build `...-x3-zoom-hints-vanish-3-good`):
+its side boxes are pixel-identical to the previous build's in
+`CMD:SCREENSHOT` (no touch, so no window swap to differ in), and the debug
+window now starts right of the left column. **T5 S3 Pro board B, 2026-12-06**
+(build `...-t5s3pro-b-zoom-hints-vanish-6-good`), the maintainer reading the
+glass: in ANYWHERE a lock and an unlock change the bottom band only; in BUTTONS,
+lock, two full frames under the lock, unlock brings both stacked boxes back
+whole, with no `renderViewport start` after the unlock in the capture, so the
+swap ran. Every environment the change
+reaches has now been on its board.
 
 One consequence, on purpose: the map keeps the layout it was rendered with. The
 reserved band differs between modes, so after a swap the map's own content still

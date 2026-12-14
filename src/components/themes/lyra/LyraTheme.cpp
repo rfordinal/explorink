@@ -29,6 +29,7 @@
 #include "components/icons/settings2.h"
 #include "components/icons/text24.h"
 #include "components/icons/transfer.h"
+#include "components/icons/wallet.h"
 #include "components/icons/wifi.h"
 #include "components/themes/HintGeometry.h"
 #include "fontIds.h"
@@ -97,6 +98,8 @@ const uint8_t* iconForName(UIIcon icon, int size) {
         return HotspotIcon;
       case UIIcon::Bookmark:
         return BookmarkIcon;
+      case UIIcon::Wallet:
+        return WalletIcon;
       default:
         return nullptr;
     }
@@ -105,9 +108,7 @@ const uint8_t* iconForName(UIIcon icon, int size) {
 }
 }  // namespace
 
-void LyraTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const {
-  const bool charging = gpio.isUsbConnected();
-
+void LyraTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage, bool charging) const {
   if (charging) {
     // Solid fill when charging so lightning bolt is visible
     renderer.fillRect(rect.x + 2, rect.y + 2, rect.width - 5, rect.height - 4);
@@ -123,6 +124,21 @@ void LyraTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t
       renderer.fillRect(rect.x + 10, rect.y + 2, 3, rect.height - 4);
     }
   }
+}
+
+int LyraTheme::batteryIconStep(uint16_t percentage, int /*iconWidth*/, bool charging) const {
+  // Three bars at fixed offsets, so the glyph has four states and the width it
+  // is drawn into does not enter into it -- the thresholds in fillBatteryIcon()
+  // above are the whole story.
+  //
+  // Except while charging, where fillBatteryIcon() paints one solid bar and
+  // ignores the percentage entirely. One state, so one step, and a charge from
+  // empty to full moves the glyph exactly once: when the bolt appears.
+  if (charging) return 4;
+  if (percentage > 70) return 3;
+  if (percentage > 40) return 2;
+  if (percentage > 10) return 1;
+  return 0;
 }
 
 void LyraTheme::drawHeader(const GfxRenderer& renderer, Rect rect, const char* title, const char* subtitle) const {
@@ -438,9 +454,10 @@ bool LyraTheme::sideHintBox(const int index, const int portraitWidth, const int 
   const int screenWidth = portraitWidth;
   const int width = UITheme::getInstance().getMetrics().sideButtonHintsWidth;
   const int height = HintGeometry::scaleMetricY(kSideBoxHeight);
-  if (gpio.deviceIsX3()) {
-    // X3 puts one box per side rather than stacking them: top = left edge.
-    out = Rect{(index == 0) ? 0 : screenWidth - width, kSideBoxX3Y, width, height};
+  if (HintGeometry::sideBoxesSplit()) {
+    // One box per side rather than stacked: top = left edge.
+    out = Rect{(index == 0) ? 0 : screenWidth - width, HintGeometry::splitSideBoxTopY(kSideBoxX3Y, height), width,
+               height};
     return true;
   }
   out = Rect{screenWidth - width, HintGeometry::scaleMetricY(topHintButtonY) + index * (height + kSideBoxGap), width,
@@ -466,9 +483,9 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   const bool hasTop = topBtn != nullptr && topBtn[0] != '\0';
   const bool hasBottom = bottomBtn != nullptr && bottomBtn[0] != '\0';
 
-  if (gpio.deviceIsX3()) {
-    // X3 layout: Up on left side, Down on right side, positioned higher
-    constexpr int x3ButtonY = kSideBoxX3Y;
+  if (HintGeometry::sideBoxesSplit()) {
+    // X3 / X4 Pro layout: Up on left side, Down on right side, beside the keys
+    const int x3ButtonY = HintGeometry::splitSideBoxTopY(kSideBoxX3Y, buttonHeight);
 
     // White backing first, same reason as the X4 branch below: drawRoundedRect
     // strokes only the outline, so without this the live map shows through.

@@ -137,6 +137,7 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Bluetooth,
+  Wallet,
 };
 
 // Default theme implementation (Classic Theme)
@@ -223,7 +224,70 @@ class BaseTheme {
                        bool showPercentage = true) const;  // Left aligned (reader mode)
   void drawBatteryRight(const GfxRenderer& renderer, Rect rect,
                         bool showPercentage = true) const;  // Right aligned (UI headers)
-  virtual void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const;
+  // `charging` is read once by drawBatteryLeft/Right and handed down rather
+  // than asked for again here. Two reasons: on a board with no usbDetect pin
+  // the question is an I2C transaction on the bus the touch controller shares,
+  // and a second read can answer a different moment than the percentage next
+  // to it -- which is the whole point of lastBatteryDrawn() below.
+  virtual void fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage, bool charging) const;
+  // What the battery glyph actually distinguishes, as a number that changes
+  // exactly when fillBatteryIcon() would draw something different. Virtual
+  // because the themes disagree: this one draws a proportional fill measured
+  // in pixels, Lyra draws three fixed bars.
+  //
+  // A caller that repaints on a battery change needs this and not the raw
+  // percentage. With the percentage text hidden
+  // (SETTINGS.hideBatteryPercentage == HIDE_ALWAYS) one repaint per percent
+  // would be about a hundred waveform passes per discharge for a glyph with
+  // ten states, and e-ink pays for every one of them
+  // (HomeActivity::updateBatteryStatus()).
+  //
+  // `iconWidth` is the rect width the icon is drawn into (metrics.batteryWidth
+  // at every call site today), passed rather than read from a metrics
+  // singleton so this file keeps knowing nothing about the active theme.
+  //
+  // `charging` is not decoration: fillBatteryIcon() draws a *fixed* shape while
+  // charging in both themes (this one clamps the fill to a minimum, Lyra paints
+  // a solid bar), so a step that ignored it would report movement the glyph
+  // does not have. Left out of the first version, which cost three repaints of
+  // bit-identical pixels over one Lyra charge cycle and seven over a Classic
+  // one.
+  virtual int batteryIconStep(uint16_t percentage, int iconWidth, bool charging) const;
+
+  // Whether drawHeader() puts anything on the panel when `title` is nullptr --
+  // which is how the Home screen calls it, to get the battery and no heading.
+  // False in RoundedRaff, whose drawHeader() returns immediately in that case
+  // -- which on this firmware's Home screen means no battery is drawn there at
+  // all.
+  //
+  // Exists so a caller that repaints the band on its own
+  // (HomeActivity::updateBatteryStatus()) can tell a band with a battery in it
+  // from an empty one, rather than spending a waveform pass on nothing.
+  virtual bool drawsHeaderWithoutTitle() const { return true; }
+
+  // What the last battery glyph this theme drew was drawn from. Recorded by
+  // drawBatteryLeft/Right at the moment they read it.
+  //
+  // Exists because the reads are *inside* the draw: drawBatteryRight() calls
+  // getBatteryPercentage() itself, and on a board with no fuel gauge that
+  // function is uncached and steps an EMA on every call, so a caller that read
+  // the battery before calling drawHeader() and then stored its own number
+  // would be storing something the panel never showed. A caller that repaints
+  // on change (HomeActivity::updateBatteryStatus()) compares against this
+  // value, so it has to be the drawn one or the panel can sit on a number
+  // nothing ever corrects.
+  struct BatteryReading {
+    uint16_t percentage = 0;
+    bool charging = false;
+  };
+  //
+  // **Not synchronised.** HomeActivity's two writers both hold a RenderLock,
+  // which is what makes its own reads sound. MapActivity::updateHeaderStatus()
+  // reaches drawBatteryRight() from the main task with no RenderLock at all,
+  // so a second reader on another screen would be reading a two-field struct
+  // written without one. Take a lock, or give this an atomic, before relying
+  // on it anywhere else.
+  const BatteryReading& lastBatteryDrawn() const { return lastBatteryDrawn_; }
   // fontId 0 means "this theme's own default" -- NOT a default argument
   // (BaseTheme, LyraTheme and RoundedRaffTheme each want a *different*
   // fallback font, but GUI is `const BaseTheme&` (UITheme.h), a fixed
@@ -292,6 +356,17 @@ class BaseTheme {
   // aborted the device (measured 2026-08-17, crash_report.txt:
   // Ssd1677Driver::displayWindow -> operator new -> bad_alloc -> terminate).
   Rect sideButtonHintsRect(const GfxRenderer& renderer) const;
+  // Where those boxes sit whenever they are drawn, whether or not they are drawn
+  // right now: one column per edge that carries boxes, returned in out[0..n-1]
+  // (1 when stacked on the right, 2 when split one per edge). sideButtonHintsRect()
+  // answers "what is on the glass"; this answers "what a mode change can put
+  // there", which is the question for a snapshot that has to outlive a touch
+  // lock -- see MapActivity::swapChrome(). Also what anything placed near an
+  // edge has to stay clear of.
+  int sideButtonHintsFootprints(const GfxRenderer& renderer, Rect out[2]) const;
+  // The bounding rect of those columns. On a split layout that is a full-width
+  // band, mostly map: right for a refresh window, wrong for a snapshot.
+  Rect sideButtonHintsFootprint(const GfxRenderer& renderer) const;
   // Where a tap counts as pressing a hardware button, in portrait logical
   // coordinates (the hint boxes are always painted in portrait, whatever the
   // reader is rotated to). `index` is HalGPIO's front-button order, 0 = BTN_BACK
@@ -318,6 +393,15 @@ class BaseTheme {
   virtual bool frontHintBox(int index, int portraitWidth, int portraitHeight, Rect& out) const;
   virtual bool sideHintBox(int index, int portraitWidth, int portraitHeight, Rect& out) const;
 
+  // A screen that takes its boxes off the glass without painting new ones (the
+  // wallet viewer hiding its strip over a page) must also take them off the
+  // input: otherwise a tap where "Right" used to be still pans, and the rider is
+  // pressing buttons nobody can see. Found in the wallet UX review, 2026-11-30.
+  void forgetHintTargets() const {
+    rememberFrontLabels("", "", "", "");
+    rememberSideLabels("", "");
+  }
+
  protected:
   // The hint boxes are drawn per screen paint with the labels that screen wants,
   // and a box with an empty label is not a button on that screen. The input
@@ -332,6 +416,9 @@ class BaseTheme {
  private:
   mutable bool frontLabelDrawn[4] = {false, false, false, false};
   mutable bool sideLabelDrawn[2] = {false, false};
+  // Mutable because GUI is a `const BaseTheme&` (UITheme.h) and every draw
+  // method is const; this is a record of what was drawn, not configuration.
+  mutable BatteryReading lastBatteryDrawn_;
 
  public:
   virtual int getListRowStep(bool hasSubtitle) const;
@@ -364,6 +451,18 @@ class BaseTheme {
   struct HomeRow {
     const char* label;
     const freeink::Icon* icon;
+    // An optional badge after the label, drawn as `(<text> <glyph>)` in the
+    // smaller face. It says what a row *runs on* without putting that in the
+    // row's name -- Home's Group row is named for the feature, because the
+    // group layer takes positions from LoRa, from a phone over BLE and from
+    // the console alike, but the screen behind it really is the radio's
+    // (../../docs/home-screen.md, "The rows").
+    //
+    // Both halves are optional and the badge is skipped entirely when there
+    // is no room left before the chevron, so a translation that doubles the
+    // label's width loses the badge rather than drawing over the arrow.
+    const char* badgeLabel = nullptr;
+    const freeink::Icon* badgeIcon = nullptr;
   };
   virtual void drawHomeMenu(const GfxRenderer& renderer, Rect rect, const HomeRow* rows, int rowCount,
                             int selectedIndex, int rowHeight) const;

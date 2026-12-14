@@ -105,6 +105,14 @@ inline constexpr size_t kPositionPacketBytes = 21;
 // vendor's device.
 inline constexpr const char* kBleDeviceNameFallback = "ExplorInkMap";
 
+// Bytes kept of the connected client's version string, terminator included.
+//
+// The companion app writes this once per connection (see onClientInfoIngest).
+// 32 is generous for what it holds -- an app version plus a platform word,
+// "android 1.4.2" -- and anything longer is truncated rather than refused: the
+// string is diagnostic, so half of it in a crash report beats none.
+inline constexpr size_t kClientVersionBytes = 32;
+
 // Payload bytes one chunk frame can carry at this ATT MTU.
 //
 // **Not `mtu - 8`.** That formula is right only below MTU 515 and it is the
@@ -140,6 +148,14 @@ class BlePositionServer {
   // per-board name; a caller passes one explicitly only for a test that wants
   // a fixed name regardless of the board it runs on.
   bool begin(const char* deviceName = nullptr);
+
+  // Bench only (CMD:BLEMTU, ENABLE_SETTING_CMD): the ATT MTU the next begin()
+  // offers, 0 = the build's own CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU. Exists so
+  // one build can be measured at two MTUs -- BlueZ offers 517 and has no
+  // per-connection knob, only a global main.conf setting that needs a daemon
+  // restart under every other session's link (T-2116). Not persisted.
+  static void setBenchPreferredMtu(uint16_t mtu) { benchPreferredMtu_ = mtu; }
+  static uint16_t benchPreferredMtu() { return benchPreferredMtu_; }
 
   // Fully tears down the BLE stack so its RAM is returned to the heap --
   // call this in MapActivity::onExit(), not just disconnect(), same reason
@@ -299,7 +315,9 @@ class BlePositionServer {
   };
 
   // Registered by MapActivity while the map screen is up. Passing a default
-  // TransferHooks{} unregisters, and end() does that too. Plain function
+  // TransferHooks{} unregisters, and end() does that too -- so a begin() after
+  // an end() starts with no hooks, and the owner registers again (T-2111).
+  // end() logs an error if it finds hooks still set. Plain function
   // pointers, not std::function -- firmware CLAUDE.md, "Template and
   // std::function Bloat".
   void setTransferHooks(const TransferHooks& hooks);
@@ -324,6 +342,14 @@ class BlePositionServer {
   // loses. So a busy slot parks the line in a tiny pending buffer instead of
   // being retried or dropped, and the activity task sends it later --
   // flushTransferStatus() below.
+  //
+  // **A line never overtakes a parked one**: with anything parked it parks
+  // too, and the flush sends the queue in order. A sealed sync-channel line
+  // carries the next Noise nonce, and one that arrives before an older line
+  // does not open on the phone. The cost: once one line parks, the ones after
+  // it wait for flushTransferStatus(), one per activity tick, and the two-slot
+  // ring drops the oldest on a burst. So every screen that can receive
+  // transfers must call flushTransferStatus() whenever the stack is up.
   //
   // Returns true when the line went out immediately, false when it was parked
   // or could not be composed. A parked line is not a failure: `false` here
@@ -430,10 +456,38 @@ class BlePositionServer {
   // relies on, made explicit because here it decides whether to begin.
   bool isTransferSubscribed() const { return transferSubscribed_; }
 
+  // What the connected companion app says it is, e.g. "android 1.4.2".
+  //
+  // False when no client has written one on this connection -- which is not
+  // the same as "no client". An older app, a `bleak` script or anything else
+  // that just connects and writes positions never sends it, so an empty answer
+  // means "did not say", never "nothing connected". Cleared on disconnect: the
+  // string belongs to one link, and the next phone may be a different build.
+  //
+  // Copied out under the same critical section that guards the write, rather
+  // than handing back a pointer: the writer is the NimBLE host task and every
+  // reader is the activity task, so a borrowed pointer could be rewritten
+  // mid-read.
+  //
+  // **Diagnostic only.** This is an unauthenticated string from whoever is in
+  // radio range (no pairing, no bonding -- CLAUDE.md, "Security"), so it may
+  // name any app and any version. It must never gate a capability, pick a wire
+  // format, or decide anything a caller would be sorry to have decided on a
+  // stranger's say-so.
+  //
+  // **Nothing calls this today**, and that is worth saying rather than leaving
+  // to be discovered: what records the string is the LOG_INF in
+  // onClientInfoIngest, which reaches the SD crash report through
+  // getLastLogs() (lib/hal/HalSystem.cpp) without going through here. This
+  // accessor exists so a screen or a report can ask, and the rule above is a
+  // rule for the first caller rather than a description of the current state.
+  bool clientVersion(char* out, size_t max) const;
+
   // Internal: called by the NimBLE backend (not for app use). Keeps the
   // public header free of NimBLE types.
   void onWriteIngest(const uint8_t* data, size_t len);
   void onCommandIngest(const uint8_t* data, size_t len);
+  void onClientInfoIngest(const uint8_t* data, size_t len);
   void onTransferIngest(const uint8_t* data, size_t len);
   void onTransferSubscribe(bool subscribed);
   void onCommandSubscribe(bool subscribed);
@@ -454,10 +508,16 @@ class BlePositionServer {
   // this holds a couple of commands even if loop() is busy in a redraw. A
   // write that would overflow it is dropped whole, not truncated: half a
   // command can still parse, which is worse than none.
+  static inline uint16_t benchPreferredMtu_ = 0;
   static constexpr size_t kCommandRingBytes = 256;
   char commandRing_[kCommandRingBytes] = {};
   volatile size_t commandHead_ = 0;  // write index, BLE task
   volatile size_t commandTail_ = 0;  // read index, activity task
+
+  // What the client wrote to the client-info characteristic, sanitised to
+  // printable ASCII and null-terminated. Written on the NimBLE host task,
+  // read on the activity task, both under g_mux -- see clientVersion().
+  char clientVersion_[kClientVersionBytes] = {};
 
   // Status lines that found the indication slot busy, waiting for the activity
   // task to put them on the link (flushTransferStatus). Fixed size, no heap --
@@ -489,11 +549,18 @@ class BlePositionServer {
   // does not exist. Contrast advertisingDown_ below, which is atomic precisely
   // because it *is* read outside any lock, by serviceAdvertising().
   static constexpr size_t kPendingStatusSlots = 2;
-  static constexpr size_t kPendingStatusBytes = 64;
+  // 128, not 64, for the sync channel (T-2098): a sealed status line is
+  // `NXS ` plus base64 of up to 63 + 16 bytes, 112 characters, and a newline
+  // (src/activities/wallet/SyncChannel.h, kMaxOutLineLen = 127). Two slots, so
+  // 128 bytes of DRAM more than before.
+  static constexpr size_t kPendingStatusBytes = 128;
   char pendingStatus_[kPendingStatusSlots][kPendingStatusBytes] = {};
   uint8_t pendingStatusLen_[kPendingStatusSlots] = {};
   uint32_t pendingStatusHead_ = 0;  // next write, host task
   uint32_t pendingStatusTail_ = 0;  // next send, activity task
+  // Bumped by every reset of the ring (disconnect, begin, end), so a flush
+  // that was mid-indicate across a reset does not advance the new ring's tail.
+  uint32_t pendingStatusGen_ = 0;
 
   BlePositionServer() = default;
   BlePositionServer(const BlePositionServer&) = delete;
@@ -665,6 +732,13 @@ class BlePositionServer {
   // Cost if a peer cannot do exactly 15 ms: it rejects the update and the link
   // keeps whatever it had, which is what it would have had anyway. Nothing here
   // depends on the request succeeding.
+  //
+  // **iOS:** Apple's QA1931 wants Interval Max >= Interval Min + 15 ms, so a
+  // single-value request is outside what an iPhone accepts. A CoreBluetooth
+  // client therefore needs its own equivalent of the Android app's priority
+  // request, or this constant needs a second value for that case. Written down
+  // rather than discovered later (parent repo CLAUDE.md, "The phone app must
+  // stay portable to iOS").
   static constexpr uint16_t kConnParamsFastMinUnits = 12;  // 12 * 1.25 ms = 15 ms
   static constexpr uint16_t kConnParamsFastMaxUnits = 12;  // 12 * 1.25 ms = 15 ms
   static constexpr uint16_t kConnParamsFastLatency = 0;
@@ -675,8 +749,9 @@ class BlePositionServer {
   // a transfer happens to be in flight when it hits. Same margins: 2x the
   // assumed 10 s render+refresh, 2.7x the slowest bench render (7463 ms), 12 s
   // inside the BLE range's 32 s ceiling, 10 s below Android's 30 s ATT
-  // timeout. (1+0)*30 ms*2 = 60 ms against it -- clears by over 300x, wider
-  // than the idle set's margin since latency is 0 here. Cost: a phone that
+  // timeout. (1+0)*15 ms*2 = 30 ms against it -- clears by over 600x (it read
+  // 60 ms and 300x while the fast set's max was 24 units), wider than the idle
+  // set's margin since latency is 0 here. Cost: a phone that
   // drops mid-transfer and is actually gone now reads as connected for up to
   // 20 s instead of 4 s -- 16 s later into kFastAdvertisingMs's 30 s
   // fast-advertising window than before this change.

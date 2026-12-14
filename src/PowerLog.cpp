@@ -7,7 +7,10 @@
 #include <Logging.h>
 #include <PowerTelemetry.h>
 
+#include "BoardTemps.h"
 #include "GnssAccess.h"
+#include "LowVoltageLadder.h"
+#include "TempReading.h"
 
 namespace {
 
@@ -64,6 +67,20 @@ constexpr const char* kHeader =
     // non-zero C/N0, used in the solution (main.cpp's CMD:GNSS handler).
     ",gnss_run,gnss_inview,gnss_tracked,gnss_bestsnr,gnss_q"
 #endif
+    // Last, after the conditional GNSS block, so no earlier column moves on any
+    // build. The low-voltage ladder's rung (T-2142, LowVoltageLadder.h): 0 ok,
+    // 1 warned, 2 LoRa shed, 3 cut or boot refused. The cut and the refusal each
+    // force one row just before sleeping (PowerLog::tick(true)), so a card read
+    // after a dead ride says whether the floor fired or the hardware ended it --
+    // the question run10 could only answer by the absence of any floor at all.
+    ",lv_rung"
+    // After lv_rung, for the same reason lv_rung went last. Tenths of a degree
+    // C, empty when the board has no such source or the read failed -- never
+    // 0.0, which is a real winter reading. Two columns because neither is the
+    // air and they sit in different places (BoardTemps.h): the gauge's
+    // reading, and the ESP32 die, which runs warm under load. T-2147: every
+    // cold-weather claim before this rested on a rider's word (BUG-040).
+    ",gauge_temp_c,die_temp_c"
     "\n";
 
 // 0 = BLE stack down, 1 = advertising with nobody connected, 2 = a central is
@@ -83,7 +100,7 @@ uint8_t bleState() {
 
 }  // namespace
 
-void PowerLog::tick() {
+void PowerLog::tick(bool force) {
   static uint32_t nextDueMs = 0;  // 0 = write the first row on the first call
   static bool disabled = false;
   static bool headerWrittenThisBoot = false;
@@ -91,13 +108,21 @@ void PowerLog::tick() {
   if (disabled) return;
 
   const uint32_t now = millis();
-  if (nextDueMs != 0 && static_cast<int32_t>(now - nextDueMs) < 0) return;
+  if (!force && nextDueMs != 0 && static_cast<int32_t>(now - nextDueMs) < 0) return;
   if (!Storage.ready()) return;  // no card yet; try again next loop, do not disable
 
   nextDueMs = now + kIntervalMs;
 
+  // Read before the file is opened, so the card is not held open across two
+  // sensor reads. The widest value formatDeciC() lets through is "-50.0"
+  // (TempReading.h).
+  char gaugeText[8];
+  char dieText[8];
+  tempreading::formatDeciC(boardtemps::gaugeDeciC(), gaugeText, sizeof(gaugeText));
+  tempreading::formatDeciC(boardtemps::dieDeciC(), dieText, sizeof(dieText));
+
   const bool fresh = !Storage.exists(kPath);
-  // A card that has never had tiles pushed to it has no /trailink yet, and
+  // A card that has never had tiles pushed to it has no /explorink yet, and
   // O_CREAT does not create the parent.
   if (fresh) Storage.ensureDirectoryExists(kDir);
   HalFile file = Storage.open(kPath, O_WRITE | O_CREAT | O_APPEND);
@@ -158,6 +183,8 @@ void PowerLog::tick() {
               static_cast<unsigned>(gnss.satsWithSignal()), static_cast<unsigned>(gnss.bestSnr()),
               static_cast<unsigned>(gfix.quality));
 #endif
+  file.printf(",%u", static_cast<unsigned>(lowvolt::currentRungForLog()));
+  file.printf(",%s,%s", gaugeText, dieText);
   file.print('\n');
 
   // Explicit: the row must be on the card before the next one is due, and this

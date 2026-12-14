@@ -9,6 +9,7 @@
 #include <helpers/StaticPoolPacketManager.h>
 
 #include "LoraEventLine.h"
+#include "LoraGroupId.h"
 #include "LoraMeshRadio.h"
 #include "LoraPeerTable.h"
 
@@ -74,12 +75,24 @@ class PresenceMesh : public mesh::Mesh {
   //
   // `name` may be null or empty, and the coordinate is omitted unless hasLoc.
   // Returns false when the packet pool is empty.
-  bool sendSelfAdvert(const char* name, bool hasLoc, int32_t latE6, int32_t lonE6);
+  // Why an advert did not go out, or that it did. **One value per cause, on
+  // purpose**: until 2026-10-30 this returned a bool and every caller printed
+  // "mesh off, or packet pool empty" for all of them. On a board whose pool
+  // was full and whose mesh was running that string sent an afternoon after a
+  // defect that did not exist, and put a wrong finding in the task list
+  // (../../docs/lora-mesh.md, "One cause per refusal").
+  enum class AdvertResult : uint8_t {
+    Sent,
+    PoolEmpty,  // no free packet in the 16-slot static pool
+    TooLong,    // the encoded advert exceeds MAX_ADVERT_DATA_SIZE
+  };
+
+  AdvertResult sendSelfAdvert(const char* name, bool hasLoc, int32_t latE6, int32_t lonE6);
 
   // Where a heard position goes next, when somebody wants one.
   //
   // **A plain function pointer, and the hook is the whole point.** This class
-  // must not know the group layer exists: `MapTeam` lives in the map's own
+  // must not know the group layer exists: `MapGroup` lives in the map's own
   // directory, writes the black box to the SD card and is edited by the UI
   // task, and none of that belongs inside a radio receive path. main.cpp owns
   // both and joins them.
@@ -109,16 +122,28 @@ class PresenceMesh : public mesh::Mesh {
   const LoraPeerTable& peers() const { return peers_; }
   LoraPeerTable& peers() { return peers_; }
 
+  // Ids a full table must evict last, in `loraGroupId()`'s own spelling.
+  // Pushed in from outside rather than looked up live: this class must not
+  // know the group layer exists (see the position hook above), and membership
+  // is checked on the task that owns the roster, never on the radio task
+  // (main.cpp, "Membership is checked here, on this task, and never on the
+  // radio task"). Call this from that same task, under the lock that already
+  // guards `peers()` from both sides -- main.cpp's `loraDrain()` rebuilds the
+  // list from the roster every tick and calls this under `LoraLock`, which is
+  // also what `onAdvertRecv()` runs under, so there is no new synchronisation
+  // here, only the existing one used the other way. T-2042.
+  void setPriorityIds(const char (*ids)[kLoraGroupIdBytes], size_t count);
+
   // Adverts heard whose signature or payload did not parse, since boot. Shown
   // rather than swallowed: on a shared band this is the number that says
   // somebody is transmitting something we are not meant to read.
   uint32_t advertsRejected() const { return advertsRejected_; }
 
-  // Where the keypair lives. Under the same `/trailink` root as the rest of the
+  // Where the keypair lives. Under the same `/explorink` root as the rest of the
   // device's state -- the path is the SD card's legacy spelling and renaming it
   // is a card-compatibility change, not a text change (CLAUDE.md, "Naming").
-  static constexpr const char* kIdentityDir = "/trailink/lora";
-  static constexpr const char* kIdentityPath = "/trailink/lora/identity.bin";
+  static constexpr const char* kIdentityDir = "/explorink/lora";
+  static constexpr const char* kIdentityPath = "/explorink/lora/identity.bin";
 
  protected:
   void onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp, const uint8_t* appData,
@@ -141,6 +166,11 @@ class PresenceMesh : public mesh::Mesh {
   int16_t lastRxRssiDbm_ = 0;
   PositionHook positionHook_ = nullptr;
   EventHook eventHook_ = nullptr;
+  // Bounded by the peer table's own size: a priority list longer than the
+  // table itself could ever hold is never meaningful.
+  static constexpr size_t kMaxPriorityIds = LoraPeerTable::kMaxPeers;
+  char priorityIds_[kMaxPriorityIds][kLoraGroupIdBytes] = {};
+  size_t priorityCount_ = 0;
   // Kept for its noise, which seeds the keypair. See beginIdentity().
   LoraMeshRadio* radio_ = nullptr;
 };

@@ -70,6 +70,34 @@ The semantics do not have to match the device's, and sometimes must not.
 the simulator, because there the firmware calls `update()` several times inside
 one frame. The fork's `EXPLORINK.md` is where that reasoning lives.
 
+### The debt accumulates in silence, and it is not only the HAL
+
+Nobody builds the simulator on a schedule, so the gap is only ever found by
+whoever next needs it -- and by then it is several changes deep. On 2026-11-14
+`develop` needed **three** fixes before it linked, each a different kind:
+
+1. **A HAL signature that grew a parameter.** `displayWindow()` took
+   `PowerTelemetry::WindowSite` on the device and five arguments in the fork.
+   The error names `lib/GfxRenderer/GfxRenderer.cpp`, which is correct firmware
+   code.
+2. **A shim that was missing API the firmware started using.** `NimBLEUUID` and
+   `NimBLECharacteristic::setValue()`, both pulled in when `BlePositionServer`
+   added the standard device information service. Reads as
+   `'NimBLEUUID' was not declared in this scope` inside a library that compiles
+   fine for every real board.
+3. **A link-time hole from an excluded source file.** `network/FirmwareFlasher.cpp`
+   is deliberately out of the native build, but `SdFirmwareUpdateActivity` calls
+   into it, so the link failed on two `firmware_flash::` symbols. The fix is a
+   stub in `src/firmware_link_stubs.cpp` that **refuses** -- a host binary has no
+   OTA partition, and a stub answering OK would be worse than no stub.
+
+So the rule above widens: it is not only `lib/hal/` members. **Anything the
+firmware newly calls that the simulator fakes** -- the NimBLE shim, the Arduino
+shims, the deliberately excluded `.cpp` files -- is the fork's problem in the
+same pass. A cheap guard is to build `-e simulator` once alongside whatever
+board env a change is already built for; it is a native build and takes under a
+minute once warm, against the 8 to 9 minutes an ESP32 env costs.
+
 ## A brand-new file under `lib/hal/` does not exist in the simulator at all
 
 Different failure from the member-mismatch above, hit 2026-09-15 building
@@ -92,14 +120,14 @@ even if it feels HAL-adjacent.
 ## The simulated SD card
 
 Everything the firmware reads from the card lives under `./fs_/` next to the
-binary. `/trailink/base/13/4482/2789.tib` on the device is
-`./fs_/trailink/base/13/4482/2789.tib` here. Symlink the local CDN mirror in
+binary. `/explorink/base/13/4482/2789.tib` on the device is
+`./fs_/explorink/base/13/4482/2789.tib` here. Symlink the local CDN mirror in
 rather than copying tens of MB:
 
 ```bash
-mkdir -p fs_/trailink
-ln -sfn <repo>/mapbuilder/cdn/base   fs_/trailink/base
-ln -sfn <repo>/mapbuilder/cdn/points fs_/trailink/points
+mkdir -p fs_/explorink
+ln -sfn <repo>/mapbuilder/cdn/base   fs_/explorink/base
+ln -sfn <repo>/mapbuilder/cdn/points fs_/explorink/points
 ```
 
 **The simulator writes state back, so two runs are not the same run.**
@@ -184,14 +212,17 @@ presses moved the Home selector not at all: the run went straight into whatever
 row was already selected, and nothing in the log said a key had been dropped.
 600 ms apart works. Measured 2026-09-07.
 
-**Home skips its disabled rows.** Pins and Wallet are drawn but not selectable
-(`HomeActivity::nextSelectable()`), so from a fresh boot the Settings row is
-**four** `DOWN` presses away, not six. A full Settings-tab sweep, one run per
-tab:
+**Count the rows before scripting `DOWN` presses.** This paragraph used to say
+Home skips its disabled Pins and Wallet rows -- that mechanism is gone
+(`../docs/home-screen.md`, "Dimmed rows, removed 2026-10-25"), every row is
+selectable now, and the list itself has changed size twice since: five rows on
+2026-10-25, six on 2026-11-23 when Wallet came back with a destination, seven
+with `ENABLE_LORA_MESH`. From a fresh boot on a six-row build, Settings is
+**five** `DOWN` presses away. A full Settings-tab sweep, one run per tab:
 
 ```bash
 SDL_VIDEODRIVER=dummy SDL_RENDER_DRIVER=software \
-CROSSPOINT_SIM_INPUT_SCRIPT='4000:DOWN;4600:DOWN;5200:DOWN;5800:DOWN;6600:ENTER;7600:ENTER;13000:QUIT' \
+CROSSPOINT_SIM_INPUT_SCRIPT='4000:DOWN;4600:DOWN;5200:DOWN;5800:DOWN;6400:DOWN;7000:ENTER;8000:ENTER;13000:QUIT' \
 CROSSPOINT_SIM_SCREENSHOTS='11000:./qa-artifacts/tab1.bmp' \
   ./.pio/build/simulator/program
 ```
@@ -211,7 +242,7 @@ run and a windowed run write the same map frame -- 0 of 384,000 pixels differ, w
 persisted fix reseeded before each run.
 
 **The map redraws on events, so a timed screenshot shows the state at the last
-event and not at the capture.** Measured 2026-09-16 while watching team markers
+event and not at the capture.** Measured 2026-09-16 while watching group markers
 age: positions were fed at 14 s, the capture fired at 115 s, and the frame was
 the one drawn at 14 s -- the markers still read as current because nothing had
 asked the map to draw them again. Two readings were thrown away before the cause
@@ -292,7 +323,7 @@ rather than argued to.
 
 `tools/sim_e2e.py` in the parent repo drives it. It builds tiles from the cached
 Overpass extract and the cached SRTM cells (no network), symlinks them in as
-`fs_/trailink/base`, seeds a fix and a mode in `fs_/.crosspoint/settings.json`, and
+`fs_/explorink/base`, seeds a fix and a mode in `fs_/.crosspoint/settings.json`, and
 runs the binary once per case with a scripted keypress and a timed screenshot:
 
 ```bash
@@ -379,7 +410,9 @@ exactly as at 1:1.
 One env per device and panel controller, extending `[env:simulator]`: the base
 env is X4 (800x480 SSD1677 framebuffer, drawn portrait). Upstream's samples add X3, X4 Pro,
 Sticky, PaperMono and the UC8179/UC8279 controller revisions. Only the X4 env is
-wired here so far.
+wired here as an env; any other profile is one build flag away, see
+"Building a non-default device profile needs no new `platformio.ini` env"
+above (`PLATFORMIO_BUILD_FLAGS="-DSIMULATOR_DEVICE_X4_PRO"`).
 
 ## What it is and is not
 
@@ -392,6 +425,17 @@ grayscale second pass, no memory pressure — heap reads a flat 1 MiB. So it
 answers layout, geometry, labels and logic questions, and cannot answer a
 dither, tone, or "does this fit in 380 KB" question. Those still need the
 device (`docs/eink-grayscale.md`).
+
+**A window refresh repaints the whole picture by default.** `displayWindow()`
+converts the entire framebuffer, so the simulator shows what is in memory, not
+what a windowed refresh actually pushed to the glass. A "drawn, never refreshed"
+bug is invisible that way. Set `CROSSPOINT_SIM_PANEL_WINDOWS=1` and only the
+window's rectangle reaches the picture, as on the device. A screenshot is then
+the emulated panel; run once without it for the framebuffer, and diff the two.
+That is how the touch-lock side-hint bug was reproduced, 2026-12-05
+([`touch-modes.md`](touch-modes.md), "The side snapshot is taken in every mode,
+locked or not"). Needs the simulator's `panel-windows` branch until it is merged
+into `explorink` there.
 
 Also missing: serial input, and wolfSSL (`SecureNet` is in `lib_ignore`). BLE
 used to be on that list and is not any more -- see "BLE" below for what the

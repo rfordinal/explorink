@@ -22,8 +22,8 @@ struct PinShapeFrame;
 #include "MapMarkerMetrics.h"
 #include "MapModeMask.h"
 #include "MapPins.h"
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-#include "MapTeam.h"
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+#include "MapGroup.h"
 #endif
 #include "MapPointQuery.h"
 #include "MapPointSource.h"
@@ -201,6 +201,10 @@ class MapActivity final : public Activity,
   // don't let the device auto-sleep (and drop off USB) while the BLE
   // peripheral is running and might receive a position update any moment.
   bool preventAutoSleep() override;
+  // A full repaint of whatever this screen has up (Activity.h,
+  // repaintAfterOverlay()) -- MapActivity.cpp has why it is not renderCurrent().
+  void repaintAfterOverlay() override;
+  void onLowVoltageReleased() override;
 
   // But *do* let the CPU throttle. This screen is up for hours and spends
   // almost all of them waiting: run 2 measured 160 MHz for all but 0.02 % of a
@@ -568,6 +572,46 @@ class MapActivity final : public Activity,
   // labels rounded to a nice ground distance (1/2/5 x 10^n) for the current
   // zoom step's mpp (MapViewport::kZoomLadder).
   void drawMapScale();
+  // The whole viewport hatched means the rider is looking at a screen that says
+  // nothing except "no data", and on a fresh device that is every first frame.
+  // Hatch alone reads as a broken product rather than as a card with no tiles
+  // on it yet, so a frame with nothing under it carries a notice saying what is
+  // happening and what the rider can do. Drawn only when *every* tile in the
+  // range is missing: one hole in an otherwise drawn map is self-explanatory,
+  // and a box over it would cover the map the rider does have.
+  void drawNoDataNotice(uint32_t missingMask, const MapViewport::TileRange& range);
+  // Fits one line to a pixel width, truncating with an ellipsis on a UTF-8
+  // boundary. The notice needs it because its box is clamped away from the side
+  // hints while the text is not, and a translated string is not measured until
+  // it is on the panel.
+  const char* fitTextToWidth(int fontId, const char* text, int maxWidth, char* buf, size_t bufSize,
+                             EpdFontFamily::Style style = EpdFontFamily::REGULAR) const;
+  // What drawNoDataNotice() prints as its countdown, published by the main task
+  // in refreshNoDataRetry(). **Not read from MISSING_TILES in the frame**:
+  // msUntilNextRetryIn() walks the same lock-free vector the main task erases
+  // from, sorts (the `missing` console verb) and push_backs into (`fake`,
+  // record()), on ordinary loop ticks. A
+  // reallocation under the render task's iterator is heap corruption hours away
+  // from its cause -- the same reason hatchedThisFrame_ exists. It counts only
+  // the tiles the last frame drew, so the countdown is about what is hatched on
+  // screen rather than the soonest retry anywhere in a ride-long store.
+  uint32_t noDataRetryMs_ = 0;
+  uint32_t noDataPollMs_ = 0;
+  // Which line the no-data notice is showing. Computed from one place
+  // (noDataVariantFor()) so the frame and the main task cannot disagree about
+  // it: the frame draws it, the main task watches it, and a change is the only
+  // thing worth spending a full-panel redraw on.
+  enum class NoDataVariant : uint8_t { None, NoCard, Fetching, RetryPending, AutoSyncOn, AutoSyncOff, NoLink };
+  static NoDataVariant noDataVariantFor(bool cardReady, bool linkUp, bool autoSyncOn, uint32_t pending,
+                                        uint32_t retryMs);
+  NoDataVariant noDataVariant_ = NoDataVariant::None;
+
+  // Set by the frame that draws the no-data notice, read by the main task to
+  // decide whether any of this is worth computing. One aligned bool, one
+  // writer, one reader; a tick of staleness costs nothing because the only
+  // consequence is a walk that happens a second later.
+  bool noDataNoticeShown_ = false;
+  void refreshNoDataState();
   // The scale bar's geometry, worked out once and used twice: drawMapScale()
   // draws from it, and the chrome register reserves what it covers. Two copies
   // of this arithmetic is how the bar and the place label came to share pixels
@@ -821,8 +865,15 @@ class MapActivity final : public Activity,
   bool restoreRegion(const RegionSnapshot& snap) const;
   // Swap the chrome for whatever the current touch mode wants -- the hint boxes,
   // the padlock, or nothing -- using the snapshots rather than a re-render.
+  // `sideChanged`: whether the side boxes appear or disappear with this toggle.
   // False when it could not be done, and the caller re-renders.
-  bool swapChrome();
+  bool swapChrome(bool sideChanged);
+  // Forget the chrome snapshots, so the next swap renders a full frame instead.
+  void dropChromeSnapshots();
+  // How far from the left and the right screen edge the side hint boxes reach,
+  // whether or not they are drawn now; 0 for an edge with none. What anything
+  // placed near an edge has to stay inside.
+  void sideHintEdgeInsets(int& left, int& right) const;
   bool captureMenuBackdrop();
   // Heap that must survive taking the backdrop. Everything that runs while the
   // menu is up -- BLE tile transfers, the console, a settings write -- draws
@@ -872,49 +923,49 @@ class MapActivity final : public Activity,
   // Three screens, and the popups are opened through pendingNearbyPopup_ from
   // loop(), never from inside a popup callback -- show()ing from a callback
   // reassigns the std::function currently running (PinPopup says the same).
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
-  // ## Team markers (../../../docs/team-markers.md)
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+  // ## Group markers (../../../docs/group-markers.md)
   //
   // The other riders' dots. Same popup deferral as PinPopup and Nearby, same
   // reason: show()ing from inside a popup callback reassigns the std::function
   // that is running.
-  enum class TeamPopup : uint8_t { None, List, Show };
-  TeamPopup pendingTeamPopup_ = TeamPopup::None;
-  uint8_t pendingTeamArg_ = 0;
+  enum class GroupPopup : uint8_t { None, List, Show };
+  GroupPopup pendingGroupPopup_ = GroupPopup::None;
+  uint8_t pendingGroupArg_ = 0;
 
-  void servicePendingTeamPopup();
+  void servicePendingGroupPopup();
   // Re-reads every member's age on its own clock and redraws only when the frame
   // would differ. What the panel shows is otherwise as old as the last fix,
   // which is exactly wrong when the fixes have stopped.
-  void serviceTeamAges(uint32_t now);
-  uint32_t teamAgeSignature() const;
+  void serviceGroupAges(uint32_t now);
+  uint32_t groupAgeSignature() const;
 
   // How often the ages are revisited, and it is the step they are reported in
-  // (TeamFix.h, kTeamAgeStepMinutes): a finer period redraws for a number that
+  // (GroupFix.h, kGroupAgeStepMinutes): a finer period redraws for a number that
   // has not changed.
-  static constexpr uint32_t kTeamAgeRefreshMs = kTeamAgeStepMinutes * 60u * 1000u;
-  uint32_t teamAgeCheckedMs_ = 0;
-  uint32_t teamAgeSignature_ = 0;
-  void openTeamMenu();
-  void showTeamMemberOnMap(size_t slot);
-  void drawTeam();
+  static constexpr uint32_t kGroupAgeRefreshMs = kGroupAgeStepMinutes * 60u * 1000u;
+  uint32_t groupAgeCheckedMs_ = 0;
+  uint32_t groupAgeSignature_ = 0;
+  void openGroupMenu();
+  void showGroupMemberOnMap(size_t slot);
+  void drawGroup();
   // The member's balloon: the pin shape filled solid black with their two or
   // three letters in white, so a person and a place cannot be confused at a
   // glance -- a rider's own pins are hollow (drawPinBalloon). A stale position
   // draws the hollow balloon with black letters instead: the fill is what says
   // the position is current, and the panel must never draw "here they are" and
   // "here they were an hour ago" the same way.
-  void drawTeamBalloon(int tipX, int tipY, const char* acr, bool stale);
+  void drawGroupBalloon(int tipX, int tipY, const char* acr, bool stale);
   // The grey fill for a stale member, painted row by row inside the silhouette:
   // grey on this panel is a dither, and a rectangle of it would spill past the
   // balloon.
-  void fillTeamBodyDither(int x, int y) const;
-  // What one team pass has already put on the panel, so two labels cannot land
+  void fillGroupBodyDither(int x, int y) const;
+  // What one group pass has already put on the panel, so two labels cannot land
   // on top of each other. A flat list rather than the map's own occupancy grid:
   // twelve members plus their labels and the rider's marker is 25 boxes, and a
   // linear scan of that is cheaper than 1,250 bytes of grid.
-  struct TeamLabelBoxes {
-    static constexpr size_t kMax = kTeamMaxMembers * 2 + 1;
+  struct GroupLabelBoxes {
+    static constexpr size_t kMax = kGroupMaxMembers * 2 + 1;
     int16_t x[kMax] = {};
     int16_t y[kMax] = {};
     int16_t w[kMax] = {};
@@ -939,15 +990,15 @@ class MapActivity final : public Activity,
   };
 
   // The distance/age line under a member's marker. Four shapes, and which one is
-  // drawn is TeamFix.h's teamMarkerLabel(). False when every spot it tried was
+  // drawn is GroupFix.h's groupMarkerLabel(). False when every spot it tried was
   // taken, which is a dropped label and never an overprinted one.
-  bool drawTeamLabel(int tipX, int tipY, const char* text, TeamLabelBoxes& taken);
-  void teamRowText(size_t slot, char* buf, size_t bufLen) const;
-  TeamVisibility teamSlotVisibility(size_t slot) const;
+  bool drawGroupLabel(int tipX, int tipY, const char* text, GroupLabelBoxes& taken);
+  void groupRowText(size_t slot, char* buf, size_t bufLen) const;
+  GroupVisibility groupSlotVisibility(size_t slot) const;
 
   // A reference, not an instance: the roster is shared with the LoRa node list
-  // now (MapTeam::getInstance()). Every `team_.` call below is unchanged.
-  MapTeam& team_ = MapTeam::getInstance();
+  // now (MapGroup::getInstance()). Every `group_.` call below is unchanged.
+  MapGroup& group_ = MapGroup::getInstance();
 #endif
 
   enum class NearbyPopup : uint8_t { None, Menu, Category, Detail };
@@ -1666,11 +1717,15 @@ class MapActivity final : public Activity,
   // it without a redraw.
   uint8_t drawnTouchMode_ = 0xFF;
   // The map under the chrome, taken on every full frame before the chrome covers
-  // it. Two rectangles, never their union: the bottom band and the side boxes
-  // are far apart, and one rect spanning both would be most of the panel (540 x
-  // 546 on a T5 S3 Pro, ~37 kB) against ~4 kB for the pair.
+  // it. Separate rectangles, never their union: the bottom band and the side
+  // boxes are far apart, and one rect spanning them would be most of the panel
+  // (540 x 546 on a T5 S3 Pro, ~37 kB) -- and putting that back on a lock toggle
+  // would erase whatever the frame drew after the capture, the position marker
+  // first. One side snapshot per edge that carries boxes
+  // (BaseTheme::sideButtonHintsFootprints()); chromeSideCount_ says how many.
   RegionSnapshot chromeFront_;
-  RegionSnapshot chromeSide_;
+  RegionSnapshot chromeSide_[2];
+  uint8_t chromeSideCount_ = 0;
   // Until when Observe's clock shows the exact minute. Set by any button press:
   // a rider who pressed something is looking at the screen, and the saving only
   // exists during the hours nobody is. 0 = never set, i.e. coarse.
@@ -1793,8 +1848,8 @@ class MapActivity final : public Activity,
   };
   LockedPins lockedPins_{pins_};
 
-#if defined(ENABLE_TEAM_CMD) && ENABLE_TEAM_CMD
-  // The same thing for the group layer, and for the same reason: drawTeam()
+#if defined(ENABLE_GROUP_CMD) && ENABLE_GROUP_CMD
+  // The same thing for the group layer, and for the same reason: drawGroup()
   // walks the roster and the store on the render task, while a position
   // arriving over a radio or a cable rewrites them from the activity task.
   //
@@ -1804,24 +1859,24 @@ class MapActivity final : public Activity,
   // was not already paying. Reads are left alone on the same grounds as the
   // pins': the compose only reads, and a torn read of a POD fix costs one
   // frame.
-  class LockedTeam : public IMapTeamSource {
+  class LockedGroup : public IMapGroupSource {
    public:
-    explicit LockedTeam(MapTeam& team) : team_(team) {}
-    Ingest teamPosition(std::string_view idOrAcr, const TeamFix& fix) override;
-    Edit teamAdd(std::string_view acr, std::string_view id, std::string_view name) override;
-    Edit teamRemove(std::string_view idOrAcr) override;
-    bool teamReload(size_t& skipped) override;
-    size_t teamCount() const override { return team_.teamCount(); }
-    TeamMember teamMemberAt(size_t index) const override { return team_.teamMemberAt(index); }
-    TeamFix teamFixAt(size_t index) const override { return team_.teamFixAt(index); }
-    uint32_t teamLogPage(uint32_t offset, uint32_t maxCount, ITeamLogVisitor& visitor) override {
-      return team_.teamLogPage(offset, maxCount, visitor);
+    explicit LockedGroup(MapGroup& group) : group_(group) {}
+    Ingest groupPosition(std::string_view idOrAcr, const GroupFix& fix) override;
+    Edit groupAdd(std::string_view acr, std::string_view id, std::string_view name) override;
+    Edit groupRemove(std::string_view idOrAcr) override;
+    bool groupReload(size_t& skipped) override;
+    size_t groupCount() const override { return group_.groupCount(); }
+    GroupMember groupMemberAt(size_t index) const override { return group_.groupMemberAt(index); }
+    GroupFix groupFixAt(size_t index) const override { return group_.groupFixAt(index); }
+    uint32_t groupLogPage(uint32_t offset, uint32_t maxCount, IGroupLogVisitor& visitor) override {
+      return group_.groupLogPage(offset, maxCount, visitor);
     }
 
    private:
-    MapTeam& team_;
+    MapGroup& group_;
   };
-  LockedTeam lockedTeam_{team_};
+  LockedGroup lockedGroup_{group_};
 #endif
 
   // The rider's pins: the active set replayed off the card in onEnter(), and the

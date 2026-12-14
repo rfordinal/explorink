@@ -13,6 +13,11 @@
 #include <vector>
 
 #include "CrossPointSettings.h"
+#if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
+// For the two Group rows that drive the running node rather than a field:
+// kLoraBeaconChoices, loraPresenceSetBeacon(), loraPresenceSetName().
+#include "lora/LoraPresence.h"
+#endif
 #include "KOReaderCredentialStore.h"
 #include "ReaderFontSizes.h"
 #include "activities/settings/SettingsActivity.h"
@@ -191,16 +196,31 @@ inline SettingInfo buildDictionarySetting(const std::vector<DictionaryEntry>& di
 inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* registry = nullptr,
                                                 const std::vector<DictionaryEntry>* dictionaries = nullptr) {
   static const std::vector<SettingInfo> baseList = [] {
-    // Enum settings are persisted as numeric values. Assign these labels by enum
-    // value so a reordered menu or enum cannot silently swap their behavior.
-    std::vector<StrId> sleepScreenValues(CrossPointSettings::SLEEP_SCREEN_MODE_COUNT);
-    sleepScreenValues[CrossPointSettings::DARK] = StrId::STR_DARK;
-    sleepScreenValues[CrossPointSettings::LIGHT] = StrId::STR_LIGHT;
-    sleepScreenValues[CrossPointSettings::CUSTOM] = StrId::STR_CUSTOM;
-    sleepScreenValues[CrossPointSettings::LOCATION] = StrId::STR_LOCATION;
-    sleepScreenValues[CrossPointSettings::LOCATION_CUSTOM] = StrId::STR_LOCATION_CUSTOM;
-    sleepScreenValues[CrossPointSettings::BLANK] = StrId::STR_NONE_OPT;
-    sleepScreenValues[CrossPointSettings::QUICK_RESUME] = StrId::STR_QUICK_RESUME;
+    // The menu offers five of the seven stored modes -- Custom and
+    // LocationCustom dropped (docs/settings-menu.md, "Pruning Sleep Screen"):
+    // both relied on a BMP, and the only on-device way to set one,
+    // BmpViewerActivity::doSetSleepCover()'s "set as sleep screen" action, has
+    // no path to it from Home today (the reader-era file browser it needs is
+    // itself unreachable -- grep `goToFileBrowser` callers). QuickResume stays:
+    // it is NOT the same thing as the independent STR_QUICK_RESUME_TIMEOUT row
+    // below -- that toggle only applies to an auto-sleep-from-timeout
+    // (main.cpp:2804-2807 guards it on `fromTimeout`), so a rider who wants
+    // quick resume on a *manual* sleep (the sleep button, a deliberate press)
+    // needs this mode, not the toggle.
+    //
+    // The stored byte still carries the full SLEEP_SCREEN_MODE range -- a
+    // settings.json a power user hand-edited to Custom still renders that way
+    // (SleepActivity.cpp) -- so this is a DynamicEnum, not an Enum: the picker
+    // shows this short list and the getter/setter below translate between its
+    // index and the real enum value. fromJson() migrates LocationCustom only
+    // (CrossPointSettings.cpp, "sleepScreen mode") -- Custom is left stored
+    // as-is, because unlike LocationCustom it has that real (if currently
+    // unreachable) on-device setter, and migrating it away would silently
+    // discard a value a rider actually chose, the one thing this project's own
+    // hide-don't-delete convention exists to prevent.
+    static constexpr uint8_t kVisibleSleepScreenModes[] = {CrossPointSettings::DARK, CrossPointSettings::LIGHT,
+                                                           CrossPointSettings::LOCATION, CrossPointSettings::BLANK,
+                                                           CrossPointSettings::QUICK_RESUME};
 
     std::vector<StrId> statusBarClockValues(CrossPointSettings::STATUS_BAR_CLOCK_MODE_COUNT);
     statusBarClockValues[CrossPointSettings::STATUS_BAR_CLOCK_HIDE] = StrId::STR_HIDE;
@@ -209,13 +229,50 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
 
     std::vector<SettingInfo> v = {
         // --- Display ---
-        SettingInfo::Enum(StrId::STR_SLEEP_SCREEN, &CrossPointSettings::sleepScreen, std::move(sleepScreenValues),
-                          "sleepScreen", StrId::STR_CAT_DISPLAY),
+        // No JSON key: the full range is hand-serialised in CrossPointSettings.cpp
+        // ("sleepScreen mode"), same reason as loraBeaconSec above -- a DynamicEnum
+        // row writing through a key would store the narrowed 0-4 index instead of
+        // the real 0-6 mode.
+        SettingInfo::DynamicEnum(
+            StrId::STR_SLEEP_SCREEN,
+            {StrId::STR_DARK, StrId::STR_LIGHT, StrId::STR_LOCATION, StrId::STR_NONE_OPT, StrId::STR_QUICK_RESUME},
+            [] {
+              switch (SETTINGS.sleepScreen) {
+                case CrossPointSettings::LIGHT:
+                  return uint8_t{1};
+                case CrossPointSettings::LOCATION:
+                  return uint8_t{2};
+                case CrossPointSettings::BLANK:
+                  return uint8_t{3};
+                case CrossPointSettings::QUICK_RESUME:
+                  return uint8_t{4};
+                default:
+                  // DARK, LocationCustom until fromJson() migrates it away, and
+                  // Custom -- which fromJson() deliberately leaves alone (see
+                  // the comment above kVisibleSleepScreenModes), so a device
+                  // with a real Custom BMP set shows "Dark" here until the
+                  // rider picks something from this list, at which point it is
+                  // a real DARK rather than a mislabeled Custom. The render
+                  // path is unaffected either way: SleepActivity.cpp switches
+                  // on the raw stored value, not on this display mapping.
+                  return uint8_t{0};
+              }
+            },
+            [](const uint8_t idx) {
+              if (idx < std::size(kVisibleSleepScreenModes)) SETTINGS.sleepScreen = kVisibleSleepScreenModes[idx];
+            },
+            nullptr, StrId::STR_CAT_DISPLAY),
+        // Configures the Custom/LocationCustom BMP the menu no longer offers
+        // picking (see the Sleep Screen row above) -- hidden rather than deleted,
+        // same reason as every other row in this file: the field keeps existing
+        // and keeps working for a settings.json that still names Custom by hand.
         SettingInfo::Enum(StrId::STR_SLEEP_COVER_MODE, &CrossPointSettings::sleepScreenCoverMode,
-                          {StrId::STR_FIT, StrId::STR_CROP}, "sleepScreenCoverMode", StrId::STR_CAT_DISPLAY),
+                          {StrId::STR_FIT, StrId::STR_CROP}, "sleepScreenCoverMode", StrId::STR_CAT_DISPLAY)
+            .withHidden(),
         SettingInfo::Enum(StrId::STR_SLEEP_COVER_FILTER, &CrossPointSettings::sleepScreenCoverFilter,
                           {StrId::STR_NONE_OPT, StrId::STR_FILTER_CONTRAST, StrId::STR_INVERTED},
-                          "sleepScreenCoverFilter", StrId::STR_CAT_DISPLAY),
+                          "sleepScreenCoverFilter", StrId::STR_CAT_DISPLAY)
+            .withHidden(),
         SettingInfo::Enum(StrId::STR_QUICK_RESUME_TIMEOUT, &CrossPointSettings::quickResumeSleepScreen,
                           {StrId::STR_STATE_OFF, StrId::STR_STATE_ON}, "quickResumeSleepScreen",
                           StrId::STR_CAT_DISPLAY),
@@ -302,7 +359,7 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
                           {StrId::STR_GNSS_WAIT_NEVER, StrId::STR_GNSS_WAIT_2MIN, StrId::STR_GNSS_WAIT_5MIN,
                            StrId::STR_GNSS_WAIT_10MIN},
                           "mapGnssWaitLimit", StrId::STR_CAT_MAP),
-        // One CSV row per accepted fix to /trailink/gnss.csv (GnssLog.h). Same
+        // One CSV row per accepted fix to /explorink/gnss.csv (GnssLog.h). Same
         // build gate and the same reason as the row above.
         //
         // **The label says "track" on purpose.** This writes where the rider
@@ -336,21 +393,30 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         // the viewport are drawn either way.
         SettingInfo::Toggle(StrId::STR_MAP_PINS_OFFSCREEN, &CrossPointSettings::mapPinsOffscreen, "mapPinsOffscreen",
                             StrId::STR_CAT_MAP),
-#if defined(ENABLE_TEAM_MARKERS) && ENABLE_TEAM_MARKERS
+#if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
+        // --- Group ---
+        //
+        // **Its own tab since 2026-10-30, not the Map tab's tail.** These three
+        // and the radio rows below them were spread across the Map tab and the
+        // Group screen's own control rows, with `loraMeshOn` carrying a row in
+        // both -- two places showing one switch, which is how a rider ends up
+        // believing the radio is off because the other screen said so
+        // (docs/settings-menu.md, "The Group tab").
+        //
         // The group's dots. On by default and free with an empty roster
-        // (CrossPointSettings::mapTeamMarkers).
-        SettingInfo::Toggle(StrId::STR_MAP_TEAM_MARKERS, &CrossPointSettings::mapTeamMarkers, "mapTeamMarkers",
-                            StrId::STR_CAT_MAP),
+        // (CrossPointSettings::mapGroupMarkers).
+        SettingInfo::Toggle(StrId::STR_MAP_GROUP_MARKERS, &CrossPointSettings::mapGroupMarkers, "mapGroupMarkers",
+                            StrId::STR_CAT_GROUP),
         // Their positions to the card's black box. On: the feature's whole point
         // is that the trace outlives the ride.
-        SettingInfo::Toggle(StrId::STR_MAP_TEAM_LOG_PEERS, &CrossPointSettings::mapTeamLogPeers, "mapTeamLogPeers",
-                            StrId::STR_CAT_MAP),
+        SettingInfo::Toggle(StrId::STR_MAP_GROUP_LOG_PEERS, &CrossPointSettings::mapGroupLogPeers, "mapGroupLogPeers",
+                            StrId::STR_CAT_GROUP),
         // The rider's own trace into the same file. **Off by default**, and the
         // label says "my track" rather than "black box": switching this on
         // writes where the rider went, on a card that is lost with the device.
         // Same call, same wording rule as the GNSS track row above.
-        SettingInfo::Toggle(StrId::STR_MAP_TEAM_LOG_SELF, &CrossPointSettings::mapTeamLogSelf, "mapTeamLogSelf",
-                            StrId::STR_CAT_MAP),
+        SettingInfo::Toggle(StrId::STR_MAP_GROUP_LOG_SELF, &CrossPointSettings::mapGroupLogSelf, "mapGroupLogSelf",
+                            StrId::STR_CAT_GROUP),
 #endif
     // Off by default -- the GPS/tile/BLE readout is diagnostic text, not
     // something a rider needs. Same field the map's own menu toggles live
@@ -359,9 +425,91 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         // The LoRa radio. Off out of the box: a listening SX1262 costs 5.4 mA
         // continuously and drags the shared GNSS rail up with it
         // (CrossPointSettings::loraMeshOn). This row only says the radio *may*
-        // be used -- it runs while the map or the LoRa node list is open and
-        // at no other time.
-        SettingInfo::Toggle(StrId::STR_MAP_LORA, &CrossPointSettings::loraMeshOn, "loraMeshOn", StrId::STR_CAT_MAP),
+        // be used -- it runs while the map or the Group screen is open and at
+        // no other time.
+        //
+        // **The Group screen's Radio row is the same field, deliberately.**
+        // Maintainer's call, 2026-10-30: somebody setting the group up should
+        // not have to walk between two screens to finish, so the controls
+        // appear in both places and both write here. Not a duplicate of the
+        // kind this pass removed -- that one was two *names* for one switch
+        // (docs/settings-menu.md, "The Group tab").
+        SettingInfo::Toggle(StrId::STR_MAP_LORA, &CrossPointSettings::loraMeshOn, "loraMeshOn", StrId::STR_CAT_GROUP),
+        // How often this device tells the air where it is. Off by default:
+        // transmitting is what a stolen or lost device must not do on its own,
+        // and it is the only row here that spends the battery rather than
+        // reading it (../docs/lora-mesh.md, "When a position goes out").
+        //
+        // The same five values the Group screen's row cycles through, and the
+        // 70 s floor is enforced in LoraPresence rather than here -- a cap a
+        // settings row could clear would not be a cap.
+        //
+        // DynamicEnum and not Enum: the stored field is `loraBeaconSec`, a
+        // uint16_t holding seconds, and a plain Enum row can only point at a
+        // uint8_t. Writing the index to a second field would have given the
+        // cadence two homes -- the exact defect this pass is removing -- so
+        // the row converts instead, and the row carries no JSON key because
+        // CrossPointSettings already persists the seconds by hand.
+        //
+        // It also goes through loraPresenceSetBeacon() rather than writing the
+        // field, so the running node picks the new cadence up without a
+        // restart, the same call the Group screen's row makes.
+        SettingInfo::DynamicEnum(
+            StrId::STR_LORA_BEACON_ROW,
+            {StrId::STR_LORA_BEACON_OFF, StrId::STR_LORA_BEACON_70S, StrId::STR_LORA_BEACON_2MIN,
+             StrId::STR_LORA_BEACON_5MIN, StrId::STR_LORA_BEACON_15MIN},
+            [] {
+              // A cadence the console set to something outside the five reads
+              // as the nearest one at or below it, and never as "Never" unless
+              // it really is off -- a row that showed 0 for a running beacon
+              // would be a lie about a radio that is transmitting.
+              // Through loraPresenceStatus(), not SETTINGS directly, so this row
+              // and the Group screen's row cannot disagree -- they read one
+              // accessor. Reading the field here while the screen read the
+              // running cache is how one cadence came to be shown two ways.
+              const uint32_t current = loraPresenceStatus().beaconSec;
+              constexpr size_t n = sizeof(kLoraBeaconChoices) / sizeof(kLoraBeaconChoices[0]);
+              uint8_t best = 0;
+              for (size_t i = 0; i < n; ++i) {
+                if (current >= kLoraBeaconChoices[i]) best = static_cast<uint8_t>(i);
+              }
+              return best;
+            },
+            [](const uint8_t index) {
+              constexpr size_t n = sizeof(kLoraBeaconChoices) / sizeof(kLoraBeaconChoices[0]);
+              if (index < n) loraPresenceSetBeacon(kLoraBeaconChoices[index]);
+            },
+            nullptr, StrId::STR_CAT_GROUP),
+        // What this device calls itself on the air. Same field and the same
+        // setter as the Group screen's row.
+        //
+        // **It is broadcast, so it is not a place for a name.** The advert
+        // carries it in clear to everyone in radio range, roster or not
+        // (../docs/lora-mesh.md), which is why the label says "this device's
+        // name" and the default is empty.
+        [] {
+          // The advert carries at most sizeof(loraNodeName) - 1, so the
+          // keyboard has to stop there rather than silently truncating on
+          // save (CrossPointSettings::loraNodeName).
+          SettingInfo s = SettingInfo::DynamicString(
+              StrId::STR_LORA_NAME_ROW,
+              [] {
+                // The **running node's** name, not SETTINGS.loraNodeName.
+                // They are not the same: a device that has never been named
+                // by hand still advertises one, derived from its key, and
+                // only an explicit rename ever reaches the settings field.
+                // Reading the field here left this row blank on a board whose
+                // Group screen plainly showed `EI-3e8f` -- found on a T5 S3
+                // Pro, 2026-10-30, and the whole point of this pass is that
+                // one thing does not get shown two ways.
+                return std::string(loraPresenceStatus().nodeName);
+              },
+              [](const std::string& name) { loraPresenceSetName(name.c_str()); }, nullptr, StrId::STR_CAT_GROUP);
+          // The buffer size, matching SettingInfo::String()'s convention --
+          // the row that reads it subtracts one for the character limit.
+          s.stringMaxLen = sizeof(CrossPointSettings::loraNodeName);
+          return s;
+        }(),
 #endif
         SettingInfo::Toggle(StrId::STR_MAP_DEBUG_INFO, &CrossPointSettings::mapDebugInfo, "mapDebugInfo",
                             StrId::STR_CAT_MAP),

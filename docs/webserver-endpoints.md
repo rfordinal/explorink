@@ -84,6 +84,58 @@ their HTML blob was only 5 157 B. The remaining ~8.4 KB is C++: five handler
 bodies, each with its own ArduinoJson serialize/deserialize instantiation.
 Likely but unverified -- a map-file diff would confirm it.
 
+## The wallet is not written over Wi-Fi
+
+**Every write verb refuses the wallet** (T-2103, 2026-12-02): `POST /upload`,
+the WebSocket upload, `POST /mkdir`, `/rename`, `/move`, `/delete`, and WebDAV
+`PUT`, `DELETE`, `MKCOL`, `MOVE` and `COPY`. The answer is
+`403 wallet files are written over Bluetooth only` -- `400` with the same
+text for `POST /upload`, whose errors all come back that way; `ERROR:` plus
+the text on the WebSocket; and a per-item reason inside `/delete`'s failure
+list. Every one of those answers was read off an X3 on 2026-12-02
+(`docs/wallet-crypto.md`, "The card holds EWA2 or a refusal"). Reads are unchanged: the
+files are sealed, and `GET /api/hash` still answers for them.
+
+What counts as the wallet is `src/activities/wallet/WalletWebGate.h`,
+`webPathReachesWallet()`, asked for every path a verb acts on -- both ends of
+a rename or a move:
+
+- `/explorink/wallet` and everything under it -- `index.enc`, `index.bak`,
+  `l/*`, `m/*` and the assets;
+- its parents, `/` and `/explorink`, because moving or deleting a parent acts on
+  the wallet without naming it. **Creating** a missing `/explorink` with
+  `/mkdir` or `MKCOL` is allowed: it harms nothing, and a fresh card otherwise
+  had no way to grow the tree over Wi-Fi;
+- the legacy root `/trailink` the same way, because `CardRootMigration` renames
+  it to `/explorink` at boot when `/explorink` is absent -- and `/mkdir` or
+  `MKCOL` anywhere under it is refused too, because both create missing
+  parents: next to `/explorink` a second root makes the migration refuse, and
+  on a card whose migration once failed it strands the wallet under it;
+- every spelling FAT resolves to those: any case, leading spaces, trailing dots
+  and spaces, `.` and `..` components anywhere, an embedded NUL, and every short
+  alias `explorink` (nine characters) can carry: `EXPLOR~1`, `EXPLO~10`,
+  SdFat's own collision form `EXP~1A2B` (hex, `FatFile::makeUniqueSfn()`),
+  Windows' `EX1A2B~1`, and Linux `nonumtail`'s `EXPLORIN`.
+
+The alias rule is narrow on purpose. The first version refused any `~` in the
+first two components, which also refused `/Book~1.epub` at the root -- and a
+card written on Windows is full of such names. The second accepted only decimal
+digits after the `~`, which let SdFat's hex collision alias through. Both were
+found in review on 2026-12-02. What stays refused beyond the wallet is a handful
+of short root names such as `/EX~1`; `/explorink/tiles/...`,
+`/explorink/routes/...` and the rest are written as before
+(`WalletWebGate.EverythingElseStaysWritable`,
+`WalletWebGate.OnlyTheAliasesOfTheCardRootCountAsIt`,
+`WalletWebGate.SdFatsOwnCollisionAliasIsTheCardRootToo`).
+
+**Why refuse rather than seal.** The phone's Wi-Fi sync wrote its own `EWA1`
+assets through `/upload` past the device's sealer, and an X3 drew a whole wallet
+of noise (`docs/wallet-crypto.md`, "The card holds EWA2 or a refusal"). Sealing
+here would need the same `wallet::AssetIngest` and, first, a way to know who is
+sending: the BLE path runs inside a Noise session with a paired phone, this
+server answers anybody on the network. Until both exist, the wallet goes over
+BLE only.
+
 ## Device Status
 
 ### `GET /api/status`
