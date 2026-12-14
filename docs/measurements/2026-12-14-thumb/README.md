@@ -9,6 +9,9 @@ Build `3d5d5e22` (`t266-async-input`) on both boards, flashed and verified with
 - X4 Pro, `elf_sha256=9379098874d441b1...`
 - T5 S3 Pro board A, `elf_sha256=635c404b9d60afb9...`
 
+The `*-step5-*` files are build `29316322`, X4 Pro `elf_sha256=49f9cc7b719a6589...`,
+T5 S3 Pro board A `elf_sha256=8b137f858b2bf57b...`.
+
 The `*-step2-*` files are build `fcca7f6a`, X4 Pro `elf_sha256=f2ec2856febcbef9...`,
 T5 S3 Pro board A `elf_sha256=2379da1b38971784...`.
 
@@ -31,6 +34,13 @@ events only. Positions are removed. The first number on a line is the device's
 | `x4pro-step2-loopgap-marker.txt` | `CMD:LOOPGAP` over that run: worst 89 ms |
 | `t5s3pro-step2-doubletap-marker.txt` | step 2, `fcca7f6a`: 20 double taps during marker moves, 20 toggled |
 | `t5s3pro-step2-loopgap-marker.txt` | `CMD:LOOPGAP` over that run: the ten worst are 201 to 273 ms, nine of them end at a lock toggle |
+| `x4pro-step5-doubletap-marker.txt` | step 5, `29316322`: 21 double-tap attempts during marker moves, 19 toggled; both misses fired a Confirm (`menu backdrop`) and the Back taps after them are at `(0.97..0.99, 0.80)` |
+| `x4pro-step5-loopgap-marker.txt` | `CMD:LOOPGAP` over that run: worst 100 ms |
+| `x4pro-step5-holds.txt` | 5 holds on a settled map, each a frontlight toggle |
+| `t5s3pro-step5-doubletap-marker-and-holds.txt` | step 5: 18 double taps toggled of 20 made, then 5 holds (one, a pause, four); this run's `CMD:LOOPGAP` was read with a tool that dropped its data lines and is lost |
+| `t5s3pro-step5-trace-run.txt` | step 5, rerun: 10 double taps, 3 holds, all as made |
+| `t5s3pro-step5-loopgap-trace-run.txt` | `CMD:LOOPGAP` over the rerun: one 839 ms gap, loop task ready in `delay()` |
+| `t5s3pro-step5-839ms-gap-context.txt` | the serial log around that gap: a 924 ms compose on the render task; position and tile ids removed |
 | `t5s3pro-loopgap-settled.txt` | `CMD:LOOPGAP` over that run: three 1.1 s gaps with nothing redrawn by the thumb; the one in the trace window is `updateHeaderStatus()`, the lock toggles are `swapChrome()` |
 
 Decode a trace with the archived ELF of the board
