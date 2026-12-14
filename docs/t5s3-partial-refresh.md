@@ -1670,8 +1670,40 @@ the last clean keep the clean tag and the next clean skips them, while every
 pixel that changed since is re-driven. `[read off the code, not judged on the
 glass]`; T-274's scrub policy is where it gets settled.
 
-**Not covered.** Board A, any board's sleep to Home, and cold glass. The
-100-move soak ran on the 2 us pulse build and was judged free of streaks and
-marker trails; the grey text was found later by asking about text. The final
-build (`28b5dd92`, epdiy pulse, 34 ms floor) then ran a 60-move soak on board B
-and the glass, text included, was judged clean.
+The 100-move soak ran on the 2 us pulse build and was judged free of streaks
+and marker trails; the grey text was found later by asking about text. The
+final build (`28b5dd92`, epdiy pulse, 34 ms floor) then ran a 60-move soak on
+board B and the glass, text included, was judged clean.
+
+### 9f. Board A, `develop` at `d08f4b4b`, 2026-12-14
+
+Same procedure on **board A** (`7c:2c:67:8a:4c:b4`), the less ghosting panel,
+same Modra z13 tiles (`4 tiles ok`). `[measured]`, `CMD:EPDWIN`:
+
+| what | board A | board B (9e) |
+|---|---|---|
+| marker window, prep | 6-8 ms | 7 ms |
+| marker window, scan | 421-432 ms, once 589 ms | 426 ms |
+| whole panel, prep / scan | 163-180 / 451-459 ms | 160-440 / 540-560 ms |
+| passes | 11 | 11 |
+
+The last window after a move is often the header band (`rect=32,101,120x434`,
+prep 47-52 ms): a header-only change after the marker's own window. A window
+with nothing to drive (`rect=8,83,24x184`, `blit=0`) still takes one pass,
+75 ms; board B showed the same once. Neither is new with this board.
+
+60 marker moves, no reset, no unanswered command. Glass judged by the
+maintainer: text black, no marker trails. **Sleep to Home judged clean**: the
+sleep screen down by the BOOT hold, woken by BOOT, Home showed no imprint.
+
+**The first sleep attempt hung the board, and not in this code.** The loop
+stopped right after two `Restoring normal CPU frequency` lines in one
+millisecond: a group-age redraw had woken the render task as the BOOT press
+woke the loop task, and both changed the CPU clock at once. That is the
+`setCpuFrequencyMhz` deadlock fixed on `t266-async-input` (`fcca7f6a`), which
+that branch's notes call reproducible only with its queued window pushes.
+`develop` reaches it too, rarer. Parent repo
+`docs/crashes/2026-12-14-t5s3pro-a-cpufreq-deadlock/`. `[log signature; no
+coredump, a hang writes none]`
+
+**Not covered.** Board B's sleep to Home, and cold glass on either board.
