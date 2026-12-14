@@ -5176,6 +5176,12 @@ void loop() {
           DebugTouchLog::capture(logSerial, static_cast<uint32_t>(durationMs), static_cast<uint32_t>(intervalUs),
                                  clearAfterRead, static_cast<uint32_t>(clearDelayMs < 0 ? 0 : clearDelayMs));
         }
+      } else if (cmd.startsWith("LOOPGAP_ARM ")) {
+        // Devel only, like the rest of this block: a reset on demand is not a
+        // command for a shipped build.
+        const long ms = cmd.substring(12).toInt();
+        DebugTouchLog::armHangAbort(ms > 0 ? static_cast<uint32_t>(ms) : 0);
+        logSerial.printf("LOOPGAP_ARM_OK:%ld\n", ms > 0 ? ms : 0L);
       } else if (cmd == "LOOPGAP") {
         // How long the input sampler goes unread. Read it, do the thing being
         // measured, read it again -- the report resets on read, so the second

@@ -14,6 +14,7 @@
 #include <esp_debug_helpers.h>
 #include <esp_memory_utils.h>
 #include <esp_private/freertos_debug.h>
+#include <esp_rom_sys.h>
 #include <xtensa_context.h>
 #endif
 
@@ -308,8 +309,8 @@ bool capture(Print& out, uint32_t durationMs, uint32_t intervalUs, const bool cl
   uint32_t runCount = 1;
   uint32_t rows = 0;
   for (uint32_t i = 1; i <= taken; ++i) {
-    const bool same = i < taken && samples[i].status == samples[runStart].status &&
-                      samples[i].intLevel == samples[runStart].intLevel;
+    const bool same =
+        i < taken && samples[i].status == samples[runStart].status && samples[i].intLevel == samples[runStart].intLevel;
     if (same) {
       ++runCount;
       continue;
@@ -353,6 +354,7 @@ uint32_t gapTotal = 0;
 // volatile: the gap watcher reads it from the other core, and its address never
 // escapes this file, so without it the compiler may keep one read for good.
 volatile uint32_t lastUpdateUs = 0;
+volatile uint32_t hangAbortUs = 0;
 
 // 2 ms: below it the wait is the mutex hand-off itself, not a frame being
 // waited out, and keeping those would fill the table with noise.
@@ -421,6 +423,13 @@ void gapWatchTask(void*) {
     if (last == 0) continue;
     const uint32_t gapUs = micros() - last;
     if (gapUs < 300000) continue;
+    const uint32_t abortAfterUs = hangAbortUs;
+    if (abortAfterUs != 0 && gapUs > abortAfterUs) {
+      // The ROM printer, not the logger: the logger's lock may be exactly what
+      // the loop is stuck on.
+      esp_rom_printf("GAPWATCH: sampler silent %u ms -- abort() for a coredump\n", static_cast<unsigned>(gapUs / 1000));
+      abort();
+    }
     if (gapStartedAt != last) {
       gapStartedAt = last;
       samplesThisGap = 0;
@@ -502,6 +511,8 @@ void noteUpdate() {
   worstUs[at] = gap;
   worstAtMs[at] = millis();
 }
+
+void armHangAbort(uint32_t ms) { hangAbortUs = ms * 1000u; }
 
 void reportGaps(Print& out) {
   out.printf("LOOPGAP_BEGIN:samples=%u\n", static_cast<unsigned>(gapTotal));

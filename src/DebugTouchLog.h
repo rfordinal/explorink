@@ -82,8 +82,7 @@ namespace DebugTouchLog {
 //
 // Returns false when the controller could not be addressed at all; the caller
 // prints the error, this prints the data.
-bool capture(Print& out, uint32_t durationMs, uint32_t intervalUs, bool clearAfterRead,
-             uint32_t clearDelayMs = 0);
+bool capture(Print& out, uint32_t durationMs, uint32_t intervalUs, bool clearAfterRead, uint32_t clearDelayMs = 0);
 
 // How long the input sampler actually goes unread (`CMD:LOOPGAP`).
 //
@@ -108,6 +107,16 @@ void noteUpdate();
 // deliberate: a measurement is "since I last asked", so a render can be isolated
 // by reading, doing the thing, and reading again.
 void reportGaps(Print& out);
+
+// Turns a hung loop into a coredump (T-266 step 2, the T5 S3 Pro hang of
+// 2026-12-14). A loop that stops for good leaves nothing behind: no panic, so
+// no coredump, and the task watchdog does not watch loopTask here -- the board
+// sat silent for 2.5 minutes. With this armed, the gapwatch task on the other
+// core calls abort() once the sampler has been silent longer than `ms`, and the
+// panic handler writes every task's stack to the coredump partition. 0 disarms.
+// Off until asked for: other screens may legitimately hold the loop for long
+// (a sync, the web server), and an abort there is a reset for nothing.
+void armHangAbort(uint32_t ms);
 
 // How long the main task waits to take `RenderLock` (T-266 step 1, T-2032).
 //
