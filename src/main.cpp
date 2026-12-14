@@ -95,6 +95,23 @@
 // exactly when the question got harder; a landmine in the build would cost
 // more. docs/t5s3-partial-refresh.md carries the patch to re-apply.
 extern "C" int explorink_set_text_idle(int idle) __attribute__((weak));
+#ifdef ENABLE_EPDSKIP_CMD
+// The row-skip bench knobs, defined by scripts/patch_m5gfx.py in the M5GFX
+// libdep. Not weak: the patch runs before every t5s3pro build, the only env
+// with ENABLE_EPDLUT_CMD, so a link error here means the patch did not apply.
+// Behind its own flag, which platformio.ini never sets: env:t5s3pro is also
+// the published T5 S3 Pro image, and a command that reshapes the gate pulse
+// has no business on a rider's board. Bench builds pass
+// PLATFORMIO_BUILD_FLAGS=-DENABLE_EPDSKIP_CMD=1.
+namespace lgfx {
+inline namespace v1 {
+extern volatile uint32_t epd_skip_ckv_us;
+extern volatile bool epd_skip_le_raise;
+extern volatile uint32_t epd_skip_zero_rows;
+extern volatile bool epd_floor_last_pass;
+}  // namespace v1
+}  // namespace lgfx
+#endif  // ENABLE_EPDSKIP_CMD
 #endif
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
@@ -5199,6 +5216,43 @@ void loop() {
               (unsigned long)(w.prepUs / 1000), (unsigned long)(w.scanUs / 1000), w.x, w.y, w.w, w.h,
               (unsigned long)w.passes, (unsigned long)w.blitRows, (unsigned long)(w.taskScanUs / 1000));
         }
+#ifdef ENABLE_EPDSKIP_CMD
+      } else if (cmd == "EPDSKIP" || cmd.startsWith("EPDSKIP ")) {
+        // The skipped-row pulse and the last-pass floor, switchable on one
+        // binary. The first skip pulse greyed changed text on board B and
+        // differed from the shipped one three ways at once; these knobs let
+        // each be judged on the glass alone (t5s3-partial-refresh.md, 9c).
+        //
+        //   CMD:EPDSKIP                 ->  EPDSKIP_OK:ckv=4 le=0 zero=2 lastfloor=1
+        //   CMD:EPDSKIP <ckv_us 1-9> <le 0|1> <zero 1-2> <lastfloor 0|1>
+        //
+        // Defaults are what ships. Not persisted: a reboot restores them.
+        String rest = cmd.length() > 7 ? cmd.substring(8) : String("");
+        rest.trim();
+        bool ok = true;
+        if (!rest.isEmpty()) {
+          int v[4] = {-1, -1, -1, -1};
+          int n = sscanf(rest.c_str(), "%d %d %d %d", &v[0], &v[1], &v[2], &v[3]);
+          ok = n == 4 && v[0] >= 1 && v[0] <= 9 && (v[1] == 0 || v[1] == 1) && (v[2] == 1 || v[2] == 2) &&
+               (v[3] == 0 || v[3] == 1);
+          if (ok) {
+            lgfx::epd_skip_ckv_us = static_cast<uint32_t>(v[0]);
+            lgfx::epd_skip_le_raise = v[1] == 1;
+            lgfx::epd_skip_zero_rows = static_cast<uint32_t>(v[2]);
+            lgfx::epd_floor_last_pass = v[3] == 1;
+          }
+        }
+        if (!ok) {
+          logSerial.println("EPDSKIP_ERR:usage:<ckv_us 1-9> <le 0|1> <zero 1-2> <lastfloor 0|1>");
+        } else {
+          // winmode is echoed because ckv/le/zero act only in EPDWIN mode 2,
+          // where the scan is scoped; in 0 and 1 only lastfloor does anything.
+          logSerial.printf("EPDSKIP_OK:ckv=%lu le=%d zero=%lu lastfloor=%d winmode=%d\n",
+                           (unsigned long)lgfx::epd_skip_ckv_us, lgfx::epd_skip_le_raise ? 1 : 0,
+                           (unsigned long)lgfx::epd_skip_zero_rows, lgfx::epd_floor_last_pass ? 1 : 0,
+                           freeink::getLgfxWindowMode());
+        }
+#endif  // ENABLE_EPDSKIP_CMD
       } else if (cmd == "EPDIDLE" || cmd.startsWith("EPDIDLE ")) {
         // Set how many idle passes trail the clean frame's drive rows, 0-19.
         //

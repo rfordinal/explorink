@@ -1596,8 +1596,10 @@ same procedure each time (clean map via `CMD:GOTO_MAP`, then moves):
 
 So at the same 34 ms floor the first pulse greyed text and epdiy's did not, and
 without the floor even epdiy's pulse under-doses (9d). The first pulse differs
-in two ways at once -- CKV high 2 us against about 4, and LE raised after it --
-and which one lost the gate shift was not separated `[open]`. Do not change the
+in three ways at once -- CKV high 2 us against about 4, LE raised after it, and
+skipping after **one** zero row instead of two (`20256f7d`, `latched_zero`) --
+and which one lost the gate shift was not separated `[open]`. This sentence
+first named only two; the third was found reading `20256f7d` for the bisection. Do not change the
 pulse without judging text on the glass.
 
 ### 9d. A pass may not be shorter than the table was tuned for
@@ -1646,7 +1648,8 @@ the glass:
 
 ### 9e. Measured, board B, 2026-12-14
 
-`CMD:EPDWIN [0|1|2] [floor_ms]` (devel, `ENABLE_EPDLUT_CMD`) switches one
+`CMD:EPDWIN [0|1|2] [floor_ms]` (`ENABLE_EPDLUT_CMD`, set in `env:t5s3pro`, which
+is also the published image) switches one
 binary between window modes and the pass floor and reports the last full and
 window refresh. Marker moves of about 25 px on the Modra z13 tiles, 11 passes
 each, `epd_fast`:
@@ -1702,7 +1705,8 @@ millisecond: a group-age redraw had woken the render task as the BOOT press
 woke the loop task, and both changed the CPU clock at once. That is the
 `setCpuFrequencyMhz` deadlock fixed on `t266-async-input` (`fcca7f6a`), which
 that branch's notes call reproducible only with its queued window pushes.
-`develop` reaches it too, rarer. Parent repo
+`develop` reached it too, rarer, until that branch merged the same evening
+(`02f90a7a`). Parent repo
 `docs/crashes/2026-12-14-t5s3pro-a-cpufreq-deadlock/`. `[log signature; no
 coredump, a hang writes none]`
 

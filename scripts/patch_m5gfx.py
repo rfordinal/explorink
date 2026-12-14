@@ -16,6 +16,9 @@ docs/t5s3-partial-refresh.md):
 3. epd_min_pass_us puts a floor under the pass. The pass period is the dose a
    waveform step delivers, so a short scoped pass under-doses: changed text
    went grey with no floor and black at 34 ms. The driver sets the floor.
+   epd_floor_last_pass=false drops it on a frame's last pass, which drives
+   only no-ops (blit_dmabuf found no active pixel); on by default until that
+   is judged on the glass.
 
 What the skip buys: a floored pass no longer follows the CPU clock. An
 unskipped pass runs 34-43 ms with it, a floored one about 39 ms (426 ms over
@@ -42,7 +45,7 @@ PROJECT_DIR = Path(env.subst("$PROJECT_DIR"))  # noqa: F821
 # stacking new edits on old ones: delete .pio/libdeps/<env>/M5GFX and rebuild,
 # PlatformIO reinstalls it pristine.
 MARKER_PREFIX = "EXPLORINK_SCAN_SCOPE"
-MARKER = MARKER_PREFIX + "_V4"
+MARKER = MARKER_PREFIX + "_V5"
 
 HPP_EDITS = [
     (
@@ -50,6 +53,8 @@ HPP_EDITS = [
         "  // " + MARKER + ": see scripts/patch_m5gfx.py in the firmware repo.\n"
         "  extern volatile bool epd_scan_scope;\n"
         "  extern volatile uint32_t epd_min_pass_us;\n"
+        "  extern volatile uint32_t epd_skip_zero_rows;\n"
+        "  extern volatile bool epd_floor_last_pass;\n"
         "  extern volatile uint32_t epd_last_passes;\n"
         "  extern volatile uint32_t epd_last_blit_rows;\n"
         "  extern volatile uint32_t epd_last_scan_us;\n"
@@ -61,6 +66,18 @@ HPP_EDITS = [
 ]
 
 BUS_HPP_EDITS = [
+    # Bench knobs for the skip pulse, read by skipScanLine. Defaults are the
+    # shipped pulse; CMD:EPDSKIP changes them on a devel build so the first
+    # pulse's three differences can be bisected on the glass without a reflash.
+    (
+        "class Bus_EPD : public Bus_NULL\n",
+        "// " + MARKER + "\n"
+        "extern volatile uint32_t epd_skip_ckv_us;\n"
+        "extern volatile bool epd_skip_le_raise;\n"
+        "\n"
+        "class Bus_EPD : public Bus_NULL\n",
+        1,
+    ),
     (
         "  void writeScanLine(const uint8_t *data, uint32_t length);\n",
         "  void writeScanLine(const uint8_t *data, uint32_t length);\n"
@@ -79,24 +96,34 @@ BUS_HPP_EDITS = [
 # keeps the zeros the last transfer left, so the gate row it selects is driven
 # with a no-op. writeScanLine drops LE itself, and its ISR raises it again.
 #
-# The first version held CKV high 2 us and raised LE after it. On board B
-# (2026-12-14) that greyed changed text in every window, with the 34 ms pass
-# floor on, while this pulse at the same floor drew it black. Which half did
-# it -- the short high time or the LE edge -- was not separated; a missed
-# gate shift offsets every row after the run, so either could. Do not change
+# The first version (20256f7d) held CKV high 2 us, raised LE after it, and
+# skipped after one zero row instead of two. On board B (2026-12-14) that
+# greyed changed text in every window, with the 34 ms pass floor on, while
+# this pulse at the same floor drew it black. Which of the three did it was
+# not separated; a missed gate shift offsets every row after the run, so any
+# could. epd_skip_ckv_us, epd_skip_le_raise and epd_skip_zero_rows exist so
+# CMD:EPDSKIP can put each back alone on a devel build. Do not change
 # the pulse without judging text on the glass.
 BUS_CPP_EDITS = [
     (
         "bool Bus_EPD::init(void)\n{",
         "// " + MARKER + "\n"
+        "volatile uint32_t epd_skip_ckv_us = 4;\n"
+        "volatile bool epd_skip_le_raise = false;\n"
+        "\n"
         "void Bus_EPD::skipScanLine(void)\n"
         "{\n"
         "  while (_bus_busy) { taskYIELD(); }\n"
         "  lgfx::gpio_lo(_config.pin_le);\n"
         "  lgfx::gpio_hi(_config.pin_ckv);\n"
-        "  lgfx::delayMicroseconds(4);\n"
+        "  lgfx::delayMicroseconds(epd_skip_ckv_us);\n"
         "  lgfx::gpio_lo(_config.pin_ckv);\n"
-        "  lgfx::delayMicroseconds(1);\n"
+        "  if (epd_skip_le_raise) {\n"
+        "    lgfx::gpio_hi(_config.pin_le);\n"
+        "    lgfx::delayMicroseconds(3);\n"
+        "  } else {\n"
+        "    lgfx::delayMicroseconds(1);\n"
+        "  }\n"
         "}\n"
         "\n"
         "bool Bus_EPD::init(void)\n{",
@@ -113,7 +140,7 @@ CPP_EDITS = [
     # the floor; 0 leaves the pass as short as the work.
     (
         "      vTaskDelay(1);\n      bus->scanlineDone();\n      bus->endTransaction();\n",
-        "      if (epd_min_pass_us) {\n"
+        "      if (epd_min_pass_us && (remain || epd_floor_last_pass)) {\n"
         "        while ((uint32_t)(lgfx::micros() - pass_start) + 1500u < epd_min_pass_us) { vTaskDelay(1); }\n"
         "        while ((uint32_t)(lgfx::micros() - pass_start) < epd_min_pass_us) {}\n"
         "      }\n"
@@ -129,6 +156,8 @@ CPP_EDITS = [
         "  // switches it on (LgfxEpdDriver::applyScanScope).\n"
         "  volatile bool epd_scan_scope = false;\n"
         "  volatile uint32_t epd_min_pass_us = 0;\n"
+        "  volatile uint32_t epd_skip_zero_rows = 2;\n"
+        "  volatile bool epd_floor_last_pass = true;\n"
         "  volatile uint32_t epd_last_passes = 0;\n"
         "  volatile uint32_t epd_last_blit_rows = 0;\n"
         "  volatile uint32_t epd_last_scan_us = 0;\n"
@@ -188,7 +217,7 @@ CPP_EDITS = [
         "          if (blit_dmabuf(dma_buf, &me->_step_framebuf[(y * memory_w >> 1) * 2], me->_lut_2pixel, w)) {\n"
         "            remain = true;\n"
         "          }\n"
-        "        } else if (zero_rows >= 2) {\n"
+        "        } else if (zero_rows >= (int)epd_skip_zero_rows) {\n"
         "          bus->scanlineDone();\n"
         "          bus->skipScanLine();\n"
         "          continue;\n"
