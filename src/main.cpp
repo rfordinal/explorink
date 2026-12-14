@@ -74,7 +74,10 @@
 // Three environments built clean and nine exist.
 #ifndef SIMULATOR
 #include <Wire.h>
+
+#include "PowerBus.h"
 #endif
+#include "TempReading.h"
 
 #ifdef ENABLE_SDBUS_CMD
 #include <esp_rom_crc.h>
@@ -2542,64 +2545,8 @@ static void loraDrain() {
 #endif  // ENABLE_LORA_CMD
 
 #ifndef SIMULATOR
-// I2C for the two power chips on the gauge bus: the BQ27220 fuel gauge (0x55)
-// and the BQ25896 charger (0x6B) on the T5 S3 Pro. Shared by CMD:BATT and
-// CMD:CHARGE rather than written twice, because CMD:CHARGE's whole safety story
-// is that every write is a read-modify-write and the two commands must not be
-// able to drift into two different definitions of that.
-//
-// **Why this is not BatteryMonitor.** The SDK reads three of these registers
-// and throws the rest away, and its repo is upstream's -- see CMD:BATT below
-// for the full reason. Same bus, same pins, same clock, so re-begin()
-// reconfigures the bus to what it already is (Wire.cpp: an already-initialised
-// bus returns early).
-namespace powerbus {
-
-TwoWire& wire() {
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
-#if SOC_I2C_NUM > 1
-  if (g.i2cBus == 1) return Wire1;
-#endif
-  (void)g;
-  return Wire;
-}
-
-void begin() {
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
-  wire().begin(g.i2cSda, g.i2cScl, g.i2cHz);
-}
-
-bool read8(uint8_t addr, uint8_t reg, uint8_t& out) {
-  TwoWire& w = wire();
-  w.beginTransmission(addr);
-  w.write(reg);
-  if (w.endTransmission(false) != 0) return false;
-  if (w.requestFrom(addr, static_cast<uint8_t>(1), static_cast<uint8_t>(true)) < 1) return false;
-  out = w.read();
-  return true;
-}
-
-bool read16(uint8_t addr, uint8_t reg, uint16_t& out) {
-  TwoWire& w = wire();
-  w.beginTransmission(addr);
-  w.write(reg);
-  if (w.endTransmission(false) != 0) return false;
-  if (w.requestFrom(addr, static_cast<uint8_t>(2), static_cast<uint8_t>(true)) < 2) return false;
-  const uint8_t lo = w.read();
-  const uint8_t hi = w.read();
-  out = static_cast<uint16_t>(lo) | static_cast<uint16_t>(hi << 8);
-  return true;
-}
-
-bool write8(uint8_t addr, uint8_t reg, uint8_t value) {
-  TwoWire& w = wire();
-  w.beginTransmission(addr);
-  w.write(reg);
-  w.write(value);
-  return w.endTransmission(true) == 0;
-}
-
-}  // namespace powerbus
+// The gauge-bus I2C helpers (powerbus::) live in PowerBus.h, shared with
+// BoardTemps' read of the gauge temperature for power.csv.
 
 // **`CMD:BATT GAUGE` and `CMD:BATT PROVISION` sit behind their own flag, not
 // behind `ENABLE_BATT_CMD`.** That one is set for `env:default` as well, and
@@ -6650,7 +6597,7 @@ void loop() {
         // which stopped being true when it was forked; the approach did not
         // change, only the reason given for it.)
         //
-        //   CMD:BATT  ->  BATT:mv=4102 pct=100 curr_ma=-38 chg=1 gauge=0x55 charger=0x6b
+        //   CMD:BATT  ->  BATT:mv=4102 pct=100 curr_ma=-38 chg=1 gauge=0x55 charger=0x6b temp_c=24.3 int_temp_c=24.3
         //
         // A field that could not be read prints `?`. curr_ma is signed: TI's
         // sign convention is positive into the cell (charging), negative out of
@@ -6975,8 +6922,31 @@ void loop() {
           if (pctOk) snprintf(pctText, sizeof(pctText), "%u", static_cast<unsigned>(pct));
           if (currOk) snprintf(currText, sizeof(currText), "%d", static_cast<int>(static_cast<int16_t>(rawCurrent)));
           if (chgOk) snprintf(chgText, sizeof(chgText), "%u", static_cast<unsigned>((chargerStatus >> 3) & 0x03));
-          logSerial.printf("BATT:mv=%s pct=%s curr_ma=%s chg=%s gauge=0x%02X charger=0x%02X\n", mvText, pctText,
-                           currText, chgText, static_cast<unsigned>(g.gaugeAddr), static_cast<unsigned>(g.chargerAddr));
+
+          // Temperature() beside InternalTemperature(), BQ27220 only. Equal
+          // means Operation Config A [TEMPS] is clear and power.csv's
+          // gauge_temp_c is the gauge's own die; apart means a thermistor is
+          // selected (SLUUBD4A Table 2-5). Which it is depends on what each
+          // board's data memory holds -- LilyGo's factory image writes a whole
+          // table -- so it is read off the board, not assumed (T-2147).
+          char tempText[8] = "?";
+          char intTempText[8] = "?";
+          if (g.gaugeType == BoardConfig::GaugeType::Bq27220) {
+            uint16_t rawTemp = 0, rawIntTemp = 0;
+            // An implausible word stays "?", not the empty field power.csv
+            // writes: an empty token would read as a malformed reply here.
+            if (powerbus::read16(g.gaugeAddr, 0x06, rawTemp)) {
+              const int16_t t = tempreading::bq27220DeciKToDeciC(rawTemp);
+              if (t != tempreading::kNone) tempreading::formatDeciC(t, tempText, sizeof(tempText));
+            }
+            if (powerbus::read16(g.gaugeAddr, 0x28, rawIntTemp)) {
+              const int16_t t = tempreading::bq27220DeciKToDeciC(rawIntTemp);
+              if (t != tempreading::kNone) tempreading::formatDeciC(t, intTempText, sizeof(intTempText));
+            }
+          }
+          logSerial.printf("BATT:mv=%s pct=%s curr_ma=%s chg=%s gauge=0x%02X charger=0x%02X temp_c=%s int_temp_c=%s\n",
+                           mvText, pctText, currText, chgText, static_cast<unsigned>(g.gaugeAddr),
+                           static_cast<unsigned>(g.chargerAddr), tempText, intTempText);
         }
 #endif
 #ifdef ENABLE_CHARGE_CMD
