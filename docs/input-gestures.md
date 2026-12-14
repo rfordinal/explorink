@@ -544,6 +544,23 @@ So the gap needs radio traffic during a tile read, which is why it is rare and
 why no bench without a mesh around showed it. Any board where the card shares
 a bus with a radio that runs above priority 1 has the same shape.
 
+`[measured]` The fix on three boards, `5c6a25b9`, marker bench (`pos` every
+2 s), no thumb:
+
+| board | run | worst loop gap | over 300 ms |
+|---|---|---|---|
+| T5 S3 Pro board A, z13, mesh on | 30 min, 151 composes, 4 over 800 ms | 246 ms | none |
+| X4 Pro | 10 min | 86 ms | none |
+| X3 (C3, one core) | 10 min, 77 composes up to 1.17 s, 223 marker moves | not instrumented (no `CMD:LOOPGAP` on `env:default`) | -- |
+
+The X3 row answers the single-core worry: with the loop above the render task
+the frames still composed and pushed, no watchdog, no panic. The T5 S3 Pro row
+is **not proof of the fix**. The gap needs radio traffic during a tile read,
+and the run before the fix also had exactly one in 30 minutes; three mesh lines
+in this one show the radio was heard, not that it met a tile read. What the
+fix changes is read off the scheduler, not seen: at 3 the loop time-slices
+with a render task that inherited 3.
+
 **OpenTrailPaper, the same board, cannot have this gap** (`52feb4f`, read
 2026-12-14). Its SX1262 shares the card's bus too, and one recursive mutex
 covers both (`src/sd_bus.h`; `src/lora_radio.cpp` takes it per radio transfer).
