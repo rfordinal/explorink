@@ -1,15 +1,16 @@
 #include "MappedInputManager.h"
 
-#include "DebugTouchLog.h"
-
 #include <GfxRenderer.h>
 #include <Logging.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 #include "CrossPointSettings.h"
 #include "DebugInput.h"
+#include "DebugTouchLog.h"
 #include "TouchPolicy.h"
 #include "components/UITheme.h"
 
@@ -126,27 +127,14 @@ constexpr float BOTTOM_EDGE_BACK_GESTURE_FRAC_Y = 0.14f;
 constexpr float TOP_EDGE_MENU_GESTURE_FRAC_Y = 0.14f;
 constexpr unsigned long TOUCH_DOWN_SELECT_DELAY_MS = 90;
 constexpr unsigned long TOUCH_HELD_OVERRIDE_WINDOW_MS = 250;
-// How long the home key's single tap waits to find out whether a second one is
-// coming. 300 ms was too short on hardware: a deliberate double tap regularly
-// landed outside it and read as two separate selects. The GT911 reports this key
-// only on a fresh touch frame (InputManager::pollGt911, the 0x80 gate), so the
-// second tap is seen later than the finger made it.
-constexpr unsigned long HOME_KEY_DOUBLE_TAP_WINDOW_MS = 500;
-// After a gesture resolves, ignore the key for this long.
-//
-// What was MEASURED (2026-09-05): one physical double tap produced a lock, a
-// Select and a frontlight toggle. Three tap events is the INFERRED explanation,
-// not an observation -- nobody logged the events, and whether the extra ones are
-// contact bounce or stale GT911 frames is open (docs/input-gestures.md). That
-// question decides whether the real answer is a minimum press width or rejecting
-// stale frames; this window is a filter over a noisy stream either way.
-constexpr unsigned long HOME_KEY_REFRACTORY_MS = 500;
+// The home key's timing (the double-tap window, the late-press credit, a
+// Confirm's maximum age) lives in HomeKeyRecogniser, beside the rules it times.
 
 // One line per home-key event, raw and resolved, for the T-266 thumb counts.
 // Without it the log shows only a lock toggle, so a tap that became a Confirm, a
-// second tap swallowed by the refractory window and a hold that was ignored all
-// look the same: nothing. `since` is the gap to the previous raw tap, which is
-// what a missed double tap has to be judged against.
+// stale Confirm dropped and a hold that was ignored all look the same: nothing.
+// `since` is the gap to the previous raw tap (a release), which is what a missed
+// double tap has to be judged against.
 #ifdef ENABLE_TOUCHLOG_CMD
 unsigned long lastRawHomeTapMs = 0;
 void logHomeKey(const char* event, unsigned long now) {
@@ -182,85 +170,44 @@ void MappedInputManager::ensureHintTouchPumped() const {
 
 void MappedInputManager::pumpHomeKey() const {
   homeConfirmResolved = false;
-  homeDoubleTapResolved = false;
-  homeLongResolved = false;
 
   const unsigned long now = millis();
+  HomeKeyEdges edges;
+  edges.pressed = gpio.wasHomeKeyPressed();
+  edges.tapped = gpio.wasHomeKeyTapped();
+  edges.held = gpio.wasHomeKeyLongPressed();
+  const bool doubleTapEnabled = TouchPolicy::homeKeyDoubleTapLocksTouch();
+  const auto step = homeKey.step(static_cast<uint32_t>(now), edges, doubleTapEnabled);
 
-  // A press edge means a new hold has begun, so whatever was made of the last
-  // one no longer applies.
-  if (gpio.wasHomeKeyPressed()) homeTapConsumedSinceDown = false;
-
-  if (!TouchPolicy::homeKeyDoubleTapLocksTouch()) {
-    homeTapPendingSince = 0;
-    homeLongResolved = gpio.wasHomeKeyLongPressed();
-    return;
-  }
-
-  // The hold, filtered. The SDK fires it from a latched down-state read BEFORE
-  // its fresh-frame gate (InputManager::pollGt911), on purpose -- a motionless
-  // hold stops producing frames, so the timer could not run otherwise. The cost
-  // is that a MISSED release edge leaves that state latched, and the hold then
-  // fires from a press this layer already turned into a tap. Measured on
-  // hardware: one double tap locked the panel, selected, and then lit the
-  // frontlight seconds later when a map render let polling resume.
-  //
-  // So a hold is only believed while no tap has been made of the current press.
-  if (gpio.wasHomeKeyLongPressed()) {
-    homeTapPendingSince = 0;
-    if (!homeTapConsumedSinceDown) {
-      homeLongResolved = true;
-      homeRefractoryUntil = now + HOME_KEY_REFRACTORY_MS;
-      HOMEKEY_LOG("hold", now);
-    } else {
-      HOMEKEY_LOG("hold_ignored", now);
-    }
-    return;
-  }
-
-  if (gpio.wasHomeKeyTapped()) {
-    homeTapConsumedSinceDown = true;
-    HOMEKEY_LOG("raw_tap", now);
 #ifdef ENABLE_TOUCHLOG_CMD
-    lastRawHomeTapMs = now;
-#endif
-    // Inside the refractory window this is the tail of a gesture already
-    // resolved, not a new one.
-    if (homeRefractoryUntil != 0 && static_cast<long>(now - homeRefractoryUntil) < 0) {
-      homeTapPendingSince = 0;
-      HOMEKEY_LOG("tap_swallowed_refractory", now);
-      return;
+  if (doubleTapEnabled) {
+    for (const char* event : step.events) {
+      if (event == nullptr) break;
+      HOMEKEY_LOG(event, now);
+      if (std::strcmp(event, "raw_tap") == 0) lastRawHomeTapMs = now;
     }
-    if (homeTapPendingSince != 0) {
-      // Second tap inside the window: the lock is what was asked for, and the
-      // held Confirm is dropped rather than fired first.
-      homeTapPendingSince = 0;
-      homeDoubleTapResolved = true;
-      homeRefractoryUntil = now + HOME_KEY_REFRACTORY_MS;
-      HOMEKEY_LOG("double", now);
-    } else {
-      homeTapPendingSince = now;
-      // millis() can be 0 for one tick after boot, and 0 is this field's "no tap
-      // waiting". One tick later is close enough and keeps the sentinel honest.
-      if (homeTapPendingSince == 0) homeTapPendingSince = 1;
-    }
-    return;
   }
+#endif
 
-  // Nothing arrived: the window decides. Timed off whatever query the activity
-  // makes this frame, which is every loop in practice -- an activity that asked
-  // for no input at all would hold the Confirm a little longer, and would also
-  // have nothing to do with it.
-  if (homeTapPendingSince != 0 && now - homeTapPendingSince >= HOME_KEY_DOUBLE_TAP_WINDOW_MS) {
-    homeTapPendingSince = 0;
-    // A locked screen must not select. The tap still had to be held for the
-    // window -- a second one inside it is the unlock and that path is above --
-    // but once it resolves as a single tap on a locked panel it means nothing.
-    // Locking is the rider saying "ignore what I touch", and the key is the one
-    // control that is still listened to, for exactly one thing.
-    homeConfirmResolved = !TouchPolicy::locked();
-    homeRefractoryUntil = now + HOME_KEY_REFRACTORY_MS;
-    HOMEKEY_LOG(homeConfirmResolved ? "confirm" : "confirm_dropped_locked", now);
+  switch (step.gesture) {
+    case HomeKeyGesture::Tap:
+      // A locked screen must not select. The tap still had to wait out the
+      // window -- a second press inside it is the unlock -- but once it resolves
+      // as a single tap on a locked panel it means nothing. Locking is the rider
+      // saying "ignore what I touch", and the key is the one control still
+      // listened to, for exactly one thing. On a board without the double tap
+      // wasHomeKeyConfirm() reads the SDK directly and never looks here.
+      homeConfirmResolved = !TouchPolicy::locked();
+      if (doubleTapEnabled && !homeConfirmResolved) HOMEKEY_LOG("confirm_dropped_locked", now);
+      break;
+    case HomeKeyGesture::DoubleTap:
+      if (homeDoubleTapsWaiting < UINT8_MAX) ++homeDoubleTapsWaiting;
+      break;
+    case HomeKeyGesture::LongPress:
+      if (homeLongPressesWaiting < UINT8_MAX) ++homeLongPressesWaiting;
+      break;
+    case HomeKeyGesture::None:
+      break;
   }
 }
 
@@ -603,14 +550,18 @@ bool MappedInputManager::wasHomeKeyConfirm() const {
   return gpio.wasHomeKeyTapped();
 }
 
-bool MappedInputManager::wasHomeKeyDoubleTap() const {
+bool MappedInputManager::takeHomeKeyDoubleTap() const {
   ensureHintTouchPumped();
-  return homeDoubleTapResolved;
+  if (homeDoubleTapsWaiting == 0) return false;
+  --homeDoubleTapsWaiting;
+  return true;
 }
 
-bool MappedInputManager::wasHomeKeyLongPress() const {
+bool MappedInputManager::takeHomeKeyLongPress() const {
   ensureHintTouchPumped();
-  return homeLongResolved;
+  if (homeLongPressesWaiting == 0) return false;
+  --homeLongPressesWaiting;
+  return true;
 }
 
 bool MappedInputManager::wasPressed(const Button button) const {

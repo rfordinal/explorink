@@ -92,6 +92,10 @@ class HalGPIO {
   bool wasHomeKeyPressed() const;
   bool wasHomeKeyTapped() const;
   bool wasHomeKeyLongPressed() const;
+  // Drop the rest of the glass contact currently down (or releasing this frame):
+  // no tap, swipe or release from it. See InputManager::suppressTouchContact().
+  // Same name and meaning as the simulator's HalGPIO, which already has it.
+  void suppressTouchContact();
   void setSharedConfirmPowerShortPressEmitsPower(bool enabled);
 
   // Verify power button was held long enough after wakeup.

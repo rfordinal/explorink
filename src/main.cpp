@@ -4610,19 +4610,31 @@ void loop() {
   // from a press already spent as a tap. That is how one double tap on Home
   // locked the panel, opened the map, and lit the frontlight when the map
   // finished rendering (measured 2026-09-05).
-  if (mappedInputManager.wasHomeKeyLongPress()) {
+  while (mappedInputManager.takeHomeKeyLongPress()) {
     toggleFrontlight("Home key hold");
   }
   // The third gesture on the same key: a double tap locks or unlocks the panel.
-  // Resolved in MappedInputManager, which holds the first tap for the double-tap
-  // window and decides between Confirm and this -- a tap that had already
-  // selected could not be taken back once the second tap arrived.
+  // Resolved in MappedInputManager (HomeKeyRecogniser), which holds the first
+  // tap for the double-tap window and decides between Confirm and this -- a tap
+  // that had already selected could not be taken back once the second tap
+  // arrived. A while, not an if: double taps made inside a blocking sub-loop
+  // wait in a count, and each one is a toggle the rider asked for.
   //
-  // No board condition here: wasHomeKeyDoubleTap() is false on a board that has
-  // no home key or no digitizer, because pumpHomeKey() never resolves one there.
-  if (mappedInputManager.wasHomeKeyDoubleTap()) {
+  // No board condition here: takeHomeKeyDoubleTap() is false on a board that
+  // has no home key or no digitizer, because the recogniser never produces one
+  // there.
+  bool touchLockToggled = false;
+  while (mappedInputManager.takeHomeKeyDoubleTap()) {
     toggleTouchLock();
+    touchLockToggled = true;
   }
+  // A finger on the glass in the same frame as the toggle must not act through
+  // it. Locking is already covered -- every glass query asks
+  // TouchPolicy::touchAnywhere() after this point -- but an unlock would let a
+  // thumb resting on the panel edge beside the key land as a tap: the 2026-12-14
+  // thumb runs logged `touch tap at (0.99, ...)` beside the key on an X4 Pro.
+  // The rest of that contact is dropped; the next one is delivered normally.
+  if (touchLockToggled) gpio.suppressTouchContact();
   // The Settings row writes the level straight into SETTINGS, so the light has
   // to be told. Only while it is on: changing the level must not turn it on.
   static uint8_t appliedFrontlightBrightness = SETTINGS.frontlightBrightness;
