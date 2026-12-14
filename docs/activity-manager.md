@@ -577,12 +577,29 @@ compose in flight still makes the menu close drop its backdrop, because the
 frame on its way replaces the picture the backdrop was taken from
 (`composeInFlight()`).
 
+**A menu opened during a push still takes its backdrop.** The capture is
+refused only during a compose (`captureMenuBackdrop()`, `composeInFlight()`): a
+push only reads the framebuffer, and a queued window's pixels are already in
+it. Refusing on any push cost every menu opened while the marker moved a full
+card re-render on close (branch review, 2026-12-14).
+
+**One painter, one push -- and the menu close breaks it.** `[open]`, read off
+the driver, not seen on glass. `restoreMenuBackdrop()` paints once and queues
+up to three windows (the dialog, the hint band, the side strip). On an X4 Pro
+the first window's `displayFinish()` copies the whole framebuffer into the OLD
+plane, so the second and third find nothing to change, and the popup's hint
+labels could stay on the glass after a close. It predates the queue: the
+synchronous code pushed the same three windows. One union window is the
+obvious fix and costs a tall band, which `Ssd1677Driver`'s per-window buffer
+cannot always afford on an X4 or X3. To settle first: on an X4 Pro, open the
+map menu, press Back, and look at the bottom hint band.
+
 Four more rules came out of the review before the first flash, each closing a
 way the queue could go wrong:
 
-- **A frame request cancels a pending backdrop restore** (`requestFrame()`).
-  The frame repaints the whole panel; restoring afterwards would paste the old
-  picture into the new one.
+- **A frame request drops any held backdrop** (`requestFrame()`), pending
+  restore or not. The frame repaints the whole panel; restoring afterwards
+  would paste the old picture into the new one.
 - **A new menu cancels it too** (`captureMenuBackdrop()`).
 - **The chained popups wait for an idle panel** (`servicePendingPinPopup()` and
   its siblings paint the backdrop into the framebuffer first).
