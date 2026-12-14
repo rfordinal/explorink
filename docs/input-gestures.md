@@ -375,8 +375,8 @@ the redesign, not a defect of today's code.
 sits *ready* in its own `delay()` (`main.cpp`, end of `loop()`) for 0.9 to 1.1 s:
 runnable, and not run. The render task shares its core and its priority
 (`ActivityManager::begin()`: core 1, priority 1), which should time-slice.
-Named on 2026-12-14: it is a map compose on the render task ("On the boards,
-2026-12-14"); why it does not time-slice is still open.
+Named on 2026-12-14: it is a map compose on the render task holding a priority
+it inherited from the LoRa task ("On the boards, 2026-12-14").
 
 What this means for the plan: a GT911 reader task would read through all of the
 above, and moving the panel wait off the main task would remove it for every
@@ -515,10 +515,34 @@ benches did not show it because they composed at z1 to z5, in under 300 ms.
 
 Both tasks run at priority 1 on core 1, and the pinned IDF time-slices equal
 priorities (`FreeRTOSConfig.h`, `configUSE_TIME_SLICING 1`), so the loop should
-get a tick in turn. It did not. Why is `[open]`. The candidate is priority
-inheritance: the render task holding a mutex (SD, SPI) that a higher-priority
-task waits on runs above priority 1 for as long as it holds it. Sampling the
-render task's priority from `gapwatch` during such a gap settles it.
+get a tick in turn. It does not, and the reason is **priority inheritance that
+outlives the mutex it came through**.
+
+`[measured]` `afb833b1`, 30-minute marker bench at z13, no thumb: one 765 ms
+gap, and `GAPTRACE` (which since this pass names the task on the loop's core
+and its priorities) read `ActivityManager/3/1` both times: the render task at
+current priority 3 on base priority 1, loop ready at 1
+(`measurements/2026-12-14-thumb/t5s3pro-gaptrace-inheritance.txt`). The other
+151 composes, four of them over 800 ms, cost the loop nothing.
+
+`[read]` How the 3 gets there and why it stays:
+
+1. The render task holds `renderingMutex` (`RenderLock`) for a whole compose
+   (`ActivityManager.cpp`, `renderTaskLoop`).
+2. Inside it, it reads tiles from the SD card. On the T5 S3 Pro the card shares
+   one SPI bus with the SX1262 (`main.cpp`, "The SD card and the SX1262 share
+   one SPI bus"), so both sides take the same bus lock.
+3. `LoraService` runs at priority 3 (`main.cpp`, its `xTaskCreatePinnedToCore`).
+   When it waits for the bus while the render task holds it, the render task
+   inherits 3.
+4. FreeRTOS drops an inherited priority only once the holder holds **no** mutex
+   at all (`tasks.c`, `xTaskPriorityDisinherit`, "Only disinherit if no other
+   mutexes are held"). The render task still holds `renderingMutex`, so it
+   stays at 3 until the compose ends, and the loop at 1 does not run.
+
+So the gap needs radio traffic during a tile read, which is why it is rare and
+why no bench without a mesh around showed it. Any board where the card shares
+a bus with a radio that runs above priority 1 has the same shape.
 
 This gap is over step 3's 300 ms gate. The 10 double taps of that run still all
 toggled; a double tap made inside such a gap collapses to one edge.

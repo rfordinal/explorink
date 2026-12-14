@@ -40,6 +40,7 @@ events only. Positions are removed. The first number on a line is the device's
 | `t5s3pro-step5-doubletap-marker-and-holds.txt` | step 5: 18 double taps toggled of 20 made, then 5 holds (one, a pause, four); this run's `CMD:LOOPGAP` was read with a tool that dropped its data lines and is lost |
 | `t5s3pro-step5-trace-run.txt` | step 5, rerun: 10 double taps, 3 holds, all as made |
 | `t5s3pro-step5-loopgap-trace-run.txt` | `CMD:LOOPGAP` over the rerun: one 839 ms gap, loop task ready in `delay()` |
+| `t5s3pro-gaptrace-inheritance.txt` | `afb833b1` (develop merged in, `GAPTRACE` names the task on the loop's core), 30 minutes at z13, no thumb: one 765 ms gap, the render task at priority 3 on base 1 |
 | `t5s3pro-step5-839ms-gap-context.txt` | the serial log around that gap: a 924 ms compose on the render task; position and tile ids removed |
 | `t5s3pro-loopgap-settled.txt` | `CMD:LOOPGAP` over that run: three 1.1 s gaps with nothing redrawn by the thumb; the one in the trace window is `updateHeaderStatus()`, the lock toggles are `swapChrome()` |
 
