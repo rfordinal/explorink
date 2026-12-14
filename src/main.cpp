@@ -5096,6 +5096,35 @@ void loop() {
         } else {
           logSerial.println("EPDLUT_ERR:range:0,1");
         }
+      } else if (cmd == "EPDWIN" || cmd.startsWith("EPDWIN ")) {
+        // Window-refresh mode and the timing of the last two refreshes, so a
+        // partial refresh is measured on the board against the whole-panel path
+        // it replaces, on one binary.
+        //
+        //   CMD:EPDWIN      ->  EPDWIN_OK:<mode> full:<...> win:<...>
+        //   CMD:EPDWIN 0    ->  window = whole panel (the pre-2026-12-14 path)
+        //   CMD:EPDWIN 1    ->  scoped prep, whole-panel blit in the scan
+        //   CMD:EPDWIN 2    ->  scoped prep and scoped blit (default)
+        //
+        // Each record: prep and scan in ms as the driver saw them, the rect,
+        // and from the patched panel task its passes, rows blitted summed over
+        // those passes, and its own scan ms. Devel builds only, same gate as
+        // EPDLUT: a bench instrument, and mode 0 makes the map slower on purpose.
+        String rest = cmd.length() > 6 ? cmd.substring(7) : String("");
+        rest.trim();
+        if (!rest.isEmpty() && !freeink::setLgfxWindowMode(rest.toInt())) {
+          logSerial.println("EPDWIN_ERR:range:0,2");
+        } else {
+          freeink::LgfxRefreshTiming f, w;
+          freeink::getLgfxRefreshTiming(f, w);
+          logSerial.printf(
+              "EPDWIN_OK:%d full:prep=%lu scan=%lu rect=%u,%u,%ux%u passes=%lu blit=%lu task=%lu "
+              "win:prep=%lu scan=%lu rect=%u,%u,%ux%u passes=%lu blit=%lu task=%lu\n",
+              freeink::getLgfxWindowMode(), (unsigned long)(f.prepUs / 1000), (unsigned long)(f.scanUs / 1000), f.x,
+              f.y, f.w, f.h, (unsigned long)f.passes, (unsigned long)f.blitRows, (unsigned long)(f.taskScanUs / 1000),
+              (unsigned long)(w.prepUs / 1000), (unsigned long)(w.scanUs / 1000), w.x, w.y, w.w, w.h,
+              (unsigned long)w.passes, (unsigned long)w.blitRows, (unsigned long)(w.taskScanUs / 1000));
+        }
       } else if (cmd == "EPDIDLE" || cmd.startsWith("EPDIDLE ")) {
         // Set how many idle passes trail the clean frame's drive rows, 0-19.
         //

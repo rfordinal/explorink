@@ -1,5 +1,7 @@
 #include "MapActivity.h"
 
+#include <BoardConfig.h>
+
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
 #include "components/icons/map_header_icons.h"
 #include "lora/LoraPresence.h"
@@ -6095,6 +6097,14 @@ Rect MapActivity::pinEdgeArea() const {
 
 bool MapActivity::windowRefreshAffordable(int w, int h) const {
   if (w <= 0 || h <= 0) return false;
+#if FREEINK_DRIVER_LGFX_EPD
+  // The raw-parallel driver allocates nothing per window: it expands the band
+  // into a canvas allocated once at boot (LgfxEpdDriver::displayWindow). The
+  // heap test below guards Ssd1677Driver's per-window buffer, and on the T5 S3
+  // Pro it would refuse a real window for a reason this board does not have
+  // (t5s3-partial-refresh.md, section 6).
+  return true;
+#endif
   // The driver's own arithmetic: one bit per pixel, rows padded to whole bytes
   // (Ssd1677Driver::displayWindow). Rounded up rather than down -- the point is
   // to refuse early, not to be exact.
