@@ -373,6 +373,17 @@ struct GapTrace {
   uint8_t state;  // eTaskState
   uint8_t depth;
   uint32_t pc[kTraceDepth];
+  // Who holds the loop's core while the loop is ready and not run, and at what
+  // priority. Added 2026-12-14 for an 839 ms T5 S3 Pro gap that ended with a
+  // 924 ms compose on the render task, which shares the loop's core AND its
+  // priority and so should have time-sliced with it. A current priority above
+  // the base one is priority inheritance: the holder owns a mutex a
+  // higher-priority task is waiting on (docs/input-gestures.md, "On the boards,
+  // 2026-12-14").
+  char runName[configMAX_TASK_NAME_LEN];
+  uint8_t runPrio;
+  uint8_t runBasePrio;
+  uint8_t loopPrio;
 };
 GapTrace traces[kTraces] = {};
 uint8_t traceCount = 0;
@@ -386,6 +397,18 @@ void sampleLoopStack(uint32_t gapUs) {
   t.atMs = millis();
   t.gapMs = gapUs / 1000;
   t.state = static_cast<uint8_t>(eTaskGetState(watchedLoop));
+  t.loopPrio = static_cast<uint8_t>(uxTaskPriorityGet(watchedLoop));
+  const BaseType_t loopCore = xTaskGetCoreID(watchedLoop);
+  if (loopCore == 0 || loopCore == 1) {
+    TaskHandle_t running = xTaskGetCurrentTaskHandleForCore(loopCore);
+    if (running != nullptr) {
+      TaskStatus_t status = {};
+      vTaskGetInfo(running, &status, pdFALSE, eInvalid);
+      strncpy(t.runName, status.pcTaskName != nullptr ? status.pcTaskName : "?", sizeof(t.runName) - 1);
+      t.runPrio = static_cast<uint8_t>(status.uxCurrentPriority);
+      t.runBasePrio = static_cast<uint8_t>(status.uxBasePriority);
+    }
+  }
   if (t.state != eRunning) {
     TaskSnapshot_t snap = {};
     if (vTaskGetSnapshot(watchedLoop, &snap) == pdTRUE) {
@@ -550,11 +573,15 @@ void reportGaps(Print& out) {
   traceCount = 0;
   tracesDropped = 0;
   portEXIT_CRITICAL(&traceLock);
-  out.printf("GAPTRACE:count=%u,dropped=%u (at_ms,gap_ms,state,pcs; state 0 running 1 ready 2 blocked 3 suspended)\n",
-             static_cast<unsigned>(copied), static_cast<unsigned>(dropped));
+  out.printf(
+      "GAPTRACE:count=%u,dropped=%u (at_ms,gap_ms,state,on_core=name/prio/base,loop_prio,pcs; state 0 running 1 "
+      "ready 2 blocked 3 suspended)\n",
+      static_cast<unsigned>(copied), static_cast<unsigned>(dropped));
   for (uint8_t i = 0; i < copied; ++i) {
-    out.printf("%u,%u,%u,", static_cast<unsigned>(copy[i].atMs), static_cast<unsigned>(copy[i].gapMs),
-               static_cast<unsigned>(copy[i].state));
+    out.printf("%u,%u,%u,%s/%u/%u,%u,", static_cast<unsigned>(copy[i].atMs), static_cast<unsigned>(copy[i].gapMs),
+               static_cast<unsigned>(copy[i].state), copy[i].runName[0] != '\0' ? copy[i].runName : "?",
+               static_cast<unsigned>(copy[i].runPrio), static_cast<unsigned>(copy[i].runBasePrio),
+               static_cast<unsigned>(copy[i].loopPrio));
     for (uint8_t d = 0; d < copy[i].depth; ++d) out.printf(" 0x%08x", static_cast<unsigned>(copy[i].pc[d]));
     out.printf("\n");
   }
