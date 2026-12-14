@@ -1610,19 +1610,25 @@ floor, `epd_min_pass_us`, set by `setLgfxMinPassUs`; the driver defaults it to
 **34 ms**, T-269's measured whole-panel pass at full clock, the length
 `kFastLut` was tuned at. Judged black at 34 ms.
 
-OpenTrailPaper, same board, reached the same rule from the other side: its
+OpenTrailPaper (read at `52feb4f`, 2026-12-05), same board, reached the same rule from the other side: its
 row skip (`tools/epd_row_skip_patch.py` there) pads every pass back to the
 length it would have had sending every row, because "the 4-level trains are
 calibrated against a row loop that clocks every row". It skips rows for image
 quality -- scanning still pixels greyed its whites (their
 `investigations/display-ghosting.md`) -- not for speed. FastEPD's
-`bbepPartialUpdate` sends every row and keeps a pass about 32 ms.
+`bbepPartialUpdate` (at `d0abaf0`, `src/FastEPD.inl:3730`) sends every row and keeps a pass
+about 32 ms.
 
 **So a shorter scan is a table change, not a scan change.** Fewer passes
 (T-273) is the remaining lever; a shorter pass needs a table tuned for it, and
-cold glass needs more dose, not less. What skipping still buys here: a
-deterministic pass length (a whole-panel pass varies 34-43 ms with the CPU
-clock), and on the evidence of OpenTrailPaper, still pixels no longer scanned.
+cold glass needs more dose, not less. What skipping still buys here: a pass
+that no longer follows the CPU clock. An unskipped pass runs 34-43 ms with it,
+a floored one about 39 ms (426 ms over 11 passes). On board B the same window
+took 426 ms with the skip and 479-525 ms without it (9b, 9e), CPU clock not
+controlled in either run, so the saving at full clock is `[open]`. And, on the
+evidence of OpenTrailPaper, still pixels are no longer scanned. This paragraph
+first said the skip bought only a deterministic length, and the patch comment
+said "net effect nil"; the table in 9e said otherwise the whole time.
 
 Two open points from the review of this pass (2026-12-14), neither judged on
 the glass:

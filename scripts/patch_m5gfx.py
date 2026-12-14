@@ -17,10 +17,13 @@ docs/t5s3-partial-refresh.md):
    waveform step delivers, so a short scoped pass under-doses: changed text
    went grey with no floor and black at 34 ms. The driver sets the floor.
 
-Net effect on speed is nil by design -- the floor gives back what the skip
-saves. What it buys is a deterministic pass length and no scanning of still
-rows (OpenTrailPaper skips for that reason). The window's speed comes from
-the driver writing only the band. lgfx::epd_scan_scope turns edits 1 and 2
+What the skip buys: a floored pass no longer follows the CPU clock. An
+unskipped pass runs 34-43 ms with it, a floored one about 39 ms (426 ms over
+11 passes, board B, 2026-12-14). The same window took 479-525 ms without the
+skip, CPU clock not controlled in either run, so the saving at full clock is
+[open]. It cannot go below the floor. Still rows are no longer scanned
+either (OpenTrailPaper skips for that reason). This first read "net effect
+nil by design", which the measurements beside it never supported. lgfx::epd_scan_scope turns edits 1 and 2
 off for an A/B on one binary (CMD:EPDWIN in a devel build); it defaults to
 off so a patched libdep behaves as stock for a branch that does not know it.
 
