@@ -1,0 +1,73 @@
+[827954] [INF] [HKEY] raw_tap since_tap=86282
+[828454] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[828847] [INF] [HKEY] raw_tap since_tap=893
+[828847] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[832606] [INF] [HKEY] raw_tap since_tap=3759
+[833106] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[833429] [INF] [HKEY] raw_tap since_tap=823
+[833429] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[836430] [INF] [HKEY] raw_tap since_tap=3000
+[836930] [INF] [HKEY] confirm_dropped_locked since_tap=501
+[840132] [INF] [HKEY] raw_tap since_tap=3703
+[840633] [INF] [HKEY] confirm_dropped_locked since_tap=501
+[840969] [INF] [HKEY] raw_tap since_tap=837
+[840969] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[843663] [INF] [HKEY] raw_tap since_tap=2694
+[844173] [INF] [HKEY] confirm_dropped_locked since_tap=510
+[844310] [INF] [HKEY] raw_tap since_tap=647
+[844310] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[847458] [INF] [HKEY] raw_tap since_tap=3148
+[847948] [INF] [HKEY] raw_tap since_tap=490
+[847948] [INF] [HKEY] double since_tap=0
+[847987] [INF] [BTN] Home key: touch unlocked
+[848524]   Wait complete:  8279x4_DRF (476 ms)
+[851164] [INF] [HKEY] raw_tap since_tap=3216
+[851666] [INF] [HKEY] confirm since_tap=502
+[851669] [DBG] [MAP] menu backdrop 14280 bytes (340x324), free heap 161760
+[852378]   Wait complete:  8279x4_DRF (488 ms)
+[852445] [INF] [HKEY] raw_tap since_tap=1281
+[852953] [INF] [HKEY] confirm since_tap=508
+[852954] [DBG] [MAP] observation mode on, return point REDACTED
+[853453]   Wait complete:  8279x4_DRF (442 ms)
+[853508] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=0
+[855747]   Wait complete:  8279x4_DRF (488 ms)
+[855795] [INF] [HKEY] raw_tap since_tap=3350
+[855809] [DBG] [MAP] frame composed on the render task, stack free 4504 bytes
+[856297] [INF] [HKEY] confirm since_tap=502
+[856477] [INF] [HKEY] raw_tap since_tap=682
+[856477] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[859476] [INF] [HKEY] raw_tap since_tap=2999
+[859977] [INF] [HKEY] confirm since_tap=501
+[859980] [DBG] [MAP] menu backdrop 14280 bytes (340x324), free heap 221164
+[860103] [INF] [HKEY] raw_tap since_tap=627
+[860103] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[860691]   Wait complete:  8279x4_DRF (488 ms)
+[862842] [INF] [HKEY] raw_tap since_tap=2739
+[863351] [INF] [HKEY] confirm since_tap=509
+[863352] [DBG] [MAP] observation mode off, returning to REDACTED
+[863851]   Wait complete:  8279x4_DRF (442 ms)
+[863906] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=0
+[863983] [INF] [HKEY] raw_tap since_tap=1141
+[864493] [INF] [HKEY] confirm since_tap=510
+[866153]   Wait complete:  8279x4_DRF (488 ms)
+[866215] [DBG] [MAP] frame composed on the render task, stack free 4504 bytes
+[954693] [INF] [HKEY] hold since_tap=90710
+[954694] [INF] [BTN] Home key hold: frontlight 0%
+[959272] [INF] [HKEY] hold since_tap=95289
+[959272] [INF] [BTN] Home key hold: frontlight 100%
+[962446] [INF] [HKEY] hold since_tap=98463
+[962447] [INF] [BTN] Home key hold: frontlight 0%
+[965706] [INF] [HKEY] hold since_tap=101723
+[965707] [INF] [BTN] Home key hold: frontlight 100%
+[970246] [INF] [HKEY] hold since_tap=106263
+[970247] [INF] [BTN] Home key hold: frontlight 0%
+[974780] [INF] [HKEY] hold since_tap=110797
+[974780] [INF] [BTN] Home key hold: frontlight 100%
+[979617] [INF] [HKEY] hold since_tap=115634
+[979618] [INF] [BTN] Home key hold: frontlight 0%
+[983992] [INF] [HKEY] hold since_tap=120009
+[983993] [INF] [BTN] Home key hold: frontlight 100%
+[988522] [INF] [HKEY] hold since_tap=124539
+[988523] [INF] [BTN] Home key hold: frontlight 0%
+[992627] [INF] [HKEY] hold since_tap=128644
+[992628] [INF] [BTN] Home key hold: frontlight 100%

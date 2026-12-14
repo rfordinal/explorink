@@ -1,0 +1,115 @@
+[388850] [INF] [HKEY] raw_tap since_tap=170109
+[389020] [INF] [HKEY] raw_tap since_tap=170
+[389020] [INF] [HKEY] double since_tap=0
+[389066] [INF] [BTN] Home key: touch locked
+[389601]   Wait complete:  8279x4_DRF (476 ms)
+[391405] [INF] [HKEY] raw_tap since_tap=2385
+[391608] [INF] [HKEY] raw_tap since_tap=203
+[391608] [INF] [HKEY] double since_tap=0
+[391647] [INF] [BTN] Home key: touch unlocked
+[392184]   Wait complete:  8279x4_DRF (477 ms)
+[394113] [INF] [HKEY] raw_tap since_tap=2505
+[394297] [INF] [HKEY] raw_tap since_tap=184
+[394298] [INF] [HKEY] double since_tap=0
+[394335] [INF] [BTN] Home key: touch locked
+[394871]   Wait complete:  8279x4_DRF (477 ms)
+[396699] [INF] [HKEY] raw_tap since_tap=2402
+[396870] [INF] [HKEY] raw_tap since_tap=171
+[396870] [INF] [HKEY] double since_tap=0
+[396908] [INF] [BTN] Home key: touch unlocked
+[397445]   Wait complete:  8279x4_DRF (476 ms)
+[399459] [INF] [HKEY] raw_tap since_tap=2589
+[399621] [INF] [HKEY] raw_tap since_tap=162
+[399621] [INF] [HKEY] double since_tap=0
+[399659] [INF] [BTN] Home key: touch locked
+[400195]   Wait complete:  8279x4_DRF (477 ms)
+[401691] [INF] [HKEY] raw_tap since_tap=2070
+[401854] [INF] [HKEY] raw_tap since_tap=162
+[401854] [INF] [HKEY] double since_tap=0
+[401898] [INF] [BTN] Home key: touch unlocked
+[402434]   Wait complete:  8279x4_DRF (476 ms)
+[404021] [INF] [HKEY] raw_tap since_tap=2168
+[404204] [INF] [HKEY] raw_tap since_tap=183
+[404204] [INF] [HKEY] double since_tap=0
+[404243] [INF] [BTN] Home key: touch locked
+[404778]   Wait complete:  8279x4_DRF (476 ms)
+[408960] [INF] [HKEY] raw_tap since_tap=4756
+[409141] [INF] [HKEY] raw_tap since_tap=181
+[409141] [INF] [HKEY] double since_tap=0
+[409180] [INF] [BTN] Home key: touch unlocked
+[409717]   Wait complete:  8279x4_DRF (476 ms)
+[411298] [INF] [HKEY] raw_tap since_tap=2157
+[411502] [INF] [HKEY] raw_tap since_tap=204
+[411502] [INF] [HKEY] double since_tap=0
+[411540] [INF] [BTN] Home key: touch locked
+[412076]   Wait complete:  8279x4_DRF (477 ms)
+[413367] [INF] [HKEY] raw_tap since_tap=1865
+[413581] [INF] [HKEY] raw_tap since_tap=214
+[413581] [INF] [HKEY] double since_tap=0
+[413619] [INF] [BTN] Home key: touch unlocked
+[414156]   Wait complete:  8279x4_DRF (476 ms)
+[415559] [INF] [HKEY] raw_tap since_tap=1978
+[415830] [INF] [HKEY] raw_tap since_tap=271
+[415830] [INF] [HKEY] double since_tap=0
+[415868] [INF] [BTN] Home key: touch locked
+[416404]   Wait complete:  8279x4_DRF (477 ms)
+[417930] [INF] [HKEY] raw_tap since_tap=2100
+[418276] [INF] [HKEY] raw_tap since_tap=346
+[418276] [INF] [HKEY] double since_tap=0
+[418315] [INF] [BTN] Home key: touch unlocked
+[418851]   Wait complete:  8279x4_DRF (476 ms)
+[420505] [INF] [HKEY] raw_tap since_tap=2229
+[420732] [INF] [HKEY] raw_tap since_tap=227
+[420732] [INF] [HKEY] double since_tap=0
+[420777] [INF] [BTN] Home key: touch locked
+[421312]   Wait complete:  8279x4_DRF (477 ms)
+[422901] [INF] [HKEY] raw_tap since_tap=2169
+[423093] [INF] [HKEY] raw_tap since_tap=192
+[423093] [INF] [HKEY] double since_tap=0
+[423132] [INF] [BTN] Home key: touch unlocked
+[423669]   Wait complete:  8279x4_DRF (476 ms)
+[425361] [INF] [HKEY] raw_tap since_tap=2268
+[425555] [INF] [HKEY] raw_tap since_tap=194
+[425555] [INF] [HKEY] double since_tap=0
+[425594] [INF] [BTN] Home key: touch locked
+[426129]   Wait complete:  8279x4_DRF (477 ms)
+[427843] [INF] [HKEY] raw_tap since_tap=2288
+[428013] [INF] [HKEY] raw_tap since_tap=170
+[428013] [INF] [HKEY] double since_tap=0
+[428052] [INF] [BTN] Home key: touch unlocked
+[428588]   Wait complete:  8279x4_DRF (476 ms)
+[430156] [INF] [HKEY] raw_tap since_tap=2143
+[430339] [INF] [HKEY] raw_tap since_tap=183
+[430340] [INF] [HKEY] double since_tap=0
+[430377] [INF] [BTN] Home key: touch locked
+[430913]   Wait complete:  8279x4_DRF (477 ms)
+[432417] [INF] [HKEY] raw_tap since_tap=2078
+[432623] [INF] [HKEY] raw_tap since_tap=206
+[432623] [INF] [HKEY] double since_tap=0
+[432662] [INF] [BTN] Home key: touch unlocked
+[433198]   Wait complete:  8279x4_DRF (476 ms)
+[434749] [INF] [HKEY] raw_tap since_tap=2126
+[434921] [INF] [HKEY] raw_tap since_tap=172
+[434922] [INF] [HKEY] double since_tap=0
+[434966] [INF] [BTN] Home key: touch locked
+[435501]   Wait complete:  8279x4_DRF (476 ms)
+[723293] [INF] [HKEY] raw_tap since_tap=288372
+[723793] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[725172] [INF] [HKEY] raw_tap since_tap=1879
+[725682] [INF] [HKEY] confirm_dropped_locked since_tap=510
+[727792] [INF] [HKEY] raw_tap since_tap=2620
+[728292] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[730527] [INF] [HKEY] raw_tap since_tap=2735
+[731029] [INF] [HKEY] confirm_dropped_locked since_tap=502
+[732379] [INF] [HKEY] raw_tap since_tap=1852
+[732880] [INF] [HKEY] confirm_dropped_locked since_tap=501
+[734310] [INF] [HKEY] raw_tap since_tap=1931
+[734814] [INF] [HKEY] confirm_dropped_locked since_tap=504
+[736122] [INF] [HKEY] raw_tap since_tap=1812
+[736622] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[737743] [INF] [HKEY] raw_tap since_tap=1621
+[738243] [INF] [HKEY] confirm_dropped_locked since_tap=500
+[739474] [INF] [HKEY] raw_tap since_tap=1731
+[739975] [INF] [HKEY] confirm_dropped_locked since_tap=501
+[741672] [INF] [HKEY] raw_tap since_tap=2198
+[742172] [INF] [HKEY] confirm_dropped_locked since_tap=500

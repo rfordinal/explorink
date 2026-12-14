@@ -1,0 +1,154 @@
+[47620] [DBG] [LOOP] New max loop duration: 1263 ms (activity: 1257 ms)
+[125828] [INF] [HKEY] raw_tap since_tap=0
+[126121] [INF] [HKEY] raw_tap since_tap=293
+[126121] [INF] [HKEY] double since_tap=0
+[126218] [INF] [BTN] Home key: touch locked
+[128420] [INF] [HKEY] raw_tap since_tap=2299
+[128692] [INF] [HKEY] raw_tap since_tap=272
+[128692] [INF] [HKEY] double since_tap=0
+[128778] [INF] [BTN] Home key: touch unlocked
+[130668] [INF] [HKEY] raw_tap since_tap=1976
+[130963] [INF] [HKEY] raw_tap since_tap=295
+[130963] [INF] [HKEY] double since_tap=0
+[131085] [INF] [BTN] Home key: touch locked
+[132791] [INF] [HKEY] raw_tap since_tap=1828
+[132998] [INF] [HKEY] raw_tap since_tap=207
+[132998] [INF] [HKEY] double since_tap=0
+[133084] [INF] [BTN] Home key: touch unlocked
+[134969] [INF] [HKEY] raw_tap since_tap=1971
+[135134] [INF] [HKEY] raw_tap since_tap=165
+[135134] [INF] [HKEY] double since_tap=0
+[135246] [INF] [BTN] Home key: touch locked
+[136629] [INF] [HKEY] raw_tap since_tap=1495
+[136814] [INF] [HKEY] raw_tap since_tap=185
+[136814] [INF] [HKEY] double since_tap=0
+[136900] [INF] [BTN] Home key: touch unlocked
+[138748] [INF] [HKEY] raw_tap since_tap=1934
+[138923] [INF] [HKEY] raw_tap since_tap=175
+[138923] [INF] [HKEY] double since_tap=0
+[139036] [INF] [BTN] Home key: touch locked
+[140468] [INF] [HKEY] raw_tap since_tap=1545
+[140643] [INF] [HKEY] raw_tap since_tap=175
+[140643] [INF] [HKEY] double since_tap=0
+[140730] [INF] [BTN] Home key: touch unlocked
+[142428] [INF] [HKEY] raw_tap since_tap=1785
+[142590] [INF] [HKEY] raw_tap since_tap=162
+[142590] [INF] [HKEY] double since_tap=0
+[142705] [INF] [BTN] Home key: touch locked
+[144545] [INF] [HKEY] raw_tap since_tap=1955
+[144754] [INF] [HKEY] raw_tap since_tap=209
+[144754] [INF] [HKEY] double since_tap=0
+[144837] [INF] [BTN] Home key: touch unlocked
+[146506] [INF] [HKEY] raw_tap since_tap=1752
+[146702] [INF] [HKEY] raw_tap since_tap=196
+[146702] [INF] [HKEY] double since_tap=0
+[146815] [INF] [BTN] Home key: touch locked
+[148539] [INF] [HKEY] raw_tap since_tap=1837
+[148699] [INF] [HKEY] raw_tap since_tap=160
+[148699] [INF] [HKEY] double since_tap=0
+[148785] [INF] [BTN] Home key: touch unlocked
+[150698] [INF] [HKEY] raw_tap since_tap=1999
+[150885] [INF] [HKEY] raw_tap since_tap=187
+[150885] [INF] [HKEY] double since_tap=0
+[150998] [INF] [BTN] Home key: touch locked
+[152922] [INF] [HKEY] raw_tap since_tap=2037
+[153109] [INF] [HKEY] raw_tap since_tap=187
+[153109] [INF] [HKEY] double since_tap=0
+[153197] [INF] [BTN] Home key: touch unlocked
+[155766] [INF] [HKEY] raw_tap since_tap=2657
+[155974] [INF] [HKEY] raw_tap since_tap=208
+[155974] [INF] [HKEY] double since_tap=0
+[156084] [INF] [BTN] Home key: touch locked
+[158257] [INF] [HKEY] raw_tap since_tap=2283
+[158533] [INF] [HKEY] raw_tap since_tap=276
+[158533] [INF] [HKEY] double since_tap=0
+[158620] [INF] [BTN] Home key: touch unlocked
+[160282] [INF] [HKEY] raw_tap since_tap=1749
+[160618] [INF] [HKEY] raw_tap since_tap=335
+[160618] [INF] [HKEY] double since_tap=0
+[160730] [INF] [BTN] Home key: touch locked
+[162519] [INF] [HKEY] raw_tap since_tap=1902
+[162791] [INF] [HKEY] raw_tap since_tap=272
+[162791] [INF] [HKEY] double since_tap=0
+[162878] [INF] [BTN] Home key: touch unlocked
+[164556] [INF] [HKEY] raw_tap since_tap=1765
+[164764] [INF] [HKEY] raw_tap since_tap=208
+[164764] [INF] [HKEY] double since_tap=0
+[164877] [INF] [BTN] Home key: touch locked
+[166589] [INF] [HKEY] raw_tap since_tap=1825
+[166797] [INF] [HKEY] raw_tap since_tap=208
+[166797] [INF] [HKEY] double since_tap=0
+[166881] [INF] [BTN] Home key: touch unlocked
+[199332] [INF] [HKEY] raw_tap since_tap=32535
+[199461] [INF] [HKEY] raw_tap since_tap=129
+[199461] [INF] [HKEY] double since_tap=0
+[199573] [INF] [BTN] Home key: touch locked
+[204134] [INF] [HKEY] raw_tap since_tap=4673
+[204637] [INF] [HKEY] confirm_dropped_locked since_tap=503
+[204759] [INF] [HKEY] raw_tap since_tap=625
+[204759] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[207319] [INF] [HKEY] raw_tap since_tap=2560
+[207753] [INF] [HKEY] raw_tap since_tap=434
+[207753] [INF] [HKEY] double since_tap=0
+[207839] [INF] [BTN] Home key: touch unlocked
+[210748] [INF] [HKEY] raw_tap since_tap=2995
+[211255] [INF] [HKEY] confirm since_tap=507
+[211259] [DBG] [MAP] menu backdrop 19100 bytes (382x388), free heap 152880
+[211409] [INF] [HKEY] raw_tap since_tap=661
+[211409] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[214671] [INF] [HKEY] raw_tap since_tap=3262
+[215129] [INF] [HKEY] raw_tap since_tap=458
+[215129] [INF] [HKEY] double since_tap=0
+[215244] [INF] [BTN] Home key: touch locked
+[218551] [INF] [HKEY] raw_tap since_tap=3422
+[218900] [INF] [HKEY] raw_tap since_tap=349
+[218900] [INF] [HKEY] double since_tap=0
+[218986] [INF] [BTN] Home key: touch unlocked
+[221569] [INF] [HKEY] raw_tap since_tap=2668
+[222075] [INF] [HKEY] confirm since_tap=507
+[222076] [DBG] [MAP] observation mode on, return point REDACTED
+[222603] [INF] [HKEY] raw_tap since_tap=1035
+[223117] [INF] [HKEY] confirm since_tap=514
+[224628] [DBG] [MAP] frame composed on the render task, stack free 4572 bytes
+[225158] [INF] [HKEY] raw_tap since_tap=2555
+[225666] [INF] [HKEY] confirm since_tap=508
+[225670] [DBG] [MAP] menu backdrop 19100 bytes (382x388), free heap 152780
+[225720] [INF] [HKEY] raw_tap since_tap=562
+[225720] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[228116] [INF] [HKEY] raw_tap since_tap=2396
+[228625] [INF] [HKEY] confirm since_tap=509
+[228626] [DBG] [MAP] observation mode off, returning to REDACTED
+[229127] [INF] [HKEY] raw_tap since_tap=1011
+[229634] [INF] [HKEY] confirm since_tap=507
+[231176] [DBG] [MAP] frame composed on the render task, stack free 4572 bytes
+[232417] [INF] [HKEY] raw_tap since_tap=3290
+[232919] [INF] [HKEY] confirm since_tap=502
+[232923] [DBG] [MAP] menu backdrop 19100 bytes (382x388), free heap 152784
+[233614] [INF] [HKEY] raw_tap since_tap=1197
+[234118] [INF] [HKEY] confirm since_tap=504
+[234119] [DBG] [MAP] observation mode on, return point REDACTED
+[236668] [DBG] [MAP] frame composed on the render task, stack free 4572 bytes
+[237144] [INF] [HKEY] raw_tap since_tap=3530
+[237653] [INF] [HKEY] confirm since_tap=509
+[237742] [INF] [HKEY] raw_tap since_tap=598
+[237742] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[401801] [INF] [HKEY] hold since_tap=164059
+[401801] [INF] [BTN] Home key hold: frontlight 0%
+[406514] [INF] [HKEY] hold since_tap=168772
+[406514] [INF] [BTN] Home key hold: frontlight 100%
+[411800] [INF] [HKEY] hold since_tap=174058
+[411800] [INF] [BTN] Home key hold: frontlight 0%
+[416179] [INF] [HKEY] hold since_tap=178437
+[416180] [INF] [BTN] Home key hold: frontlight 100%
+[420076] [INF] [HKEY] hold since_tap=182334
+[420076] [INF] [BTN] Home key hold: frontlight 0%
+[424191] [INF] [HKEY] hold since_tap=186449
+[424191] [INF] [BTN] Home key hold: frontlight 100%
+[428268] [INF] [HKEY] hold since_tap=190526
+[428268] [INF] [BTN] Home key hold: frontlight 0%
+[432479] [INF] [HKEY] hold since_tap=194737
+[432479] [INF] [BTN] Home key hold: frontlight 100%
+[436230] [INF] [HKEY] hold since_tap=198488
+[436230] [INF] [BTN] Home key hold: frontlight 0%
+[440554] [INF] [HKEY] hold since_tap=202812
+[440554] [INF] [BTN] Home key hold: frontlight 100%

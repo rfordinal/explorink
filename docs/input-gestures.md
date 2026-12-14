@@ -296,6 +296,13 @@ before it returns.
 | T5 S3 Pro | `moveMarker()`, `MapActivity.cpp:7544` | `LgfxEpdDriver::display()` -> `Panel_EPD::waitDisplay()` | 1.1 s, every marker move |
 | T5 S3 Pro | `updateHeaderStatus()`, `MapActivity.cpp:2204` | same | 0.5 to 1.3 s, with no input at all: 17 gaps over 1 s in 10 idle minutes, and every one traced was this call |
 | T5 S3 Pro | `updateDebugOverlay()`, `MapActivity.cpp:3231` | same | about 0.5 s per frame; only with `mapDebugInfo` on |
+| X4 Pro | `swapChrome()`, `MapActivity.cpp:4645` | `Uc8279X4Driver::displayFinish()` | 0.48 to 0.64 s, once per lock toggle (the padlock in the header) |
+| X4 Pro | `showBusy()`, `MapActivity.cpp:1402` | same | 0.57 s, entering or leaving observation mode |
+| X4 Pro | `servicePendingPaints()` -> `OptionPopup::processRender()`, `OptionPopup.h:368` | `Uc8279X4Driver::display()`, a full `displayBuffer()` | 0.62 s, opening the map menu |
+
+The last three were found 2026-12-14 and only follow a user action. With no
+input the X4 Pro's settled map has no gap over 79 ms; the T5 S3 Pro has its
+header refresh (row 3).
 
 A marker move is what a ride mostly is: a fix that does not leave the window
 moves the marker, and only every twelfth re-anchors a frame. So on a T5 S3 Pro
@@ -308,9 +315,61 @@ straight after a `marker move` line -- both taps collapsed into one edge inside
 the wait; one lost its second tap to a marker move that started just after the
 first; one had its second press read 587 ms after the first tap, past the
 500 ms window, and the refractory filter swallowed it. No Confirm fired, but
-only because all six happened on a locked panel. `[open]` All six were unlock
-attempts and all seven lock attempts passed; at this count that is about a
-one-in-twenty coincidence, not a finding.
+only because all six happened on a locked panel. All six were unlock attempts;
+the X4 Pro run below lost 5 of 11 unlock attempts and 2 of 8 lock attempts.
+`[open]`, and probably nothing: a miss leaves the state as it was, so the next
+attempt is from the same state, and misses cluster on whichever state was
+current when the gaps came.
+
+### Thumb counts, 2026-12-14
+
+`[measured]` Build `3d5d5e22` on both boards, home key by the maintainer's
+thumb, every event logged by `HKEY`. Extracts with positions removed:
+`measurements/2026-12-14-thumb/`.
+
+| test | X4 Pro | T5 S3 Pro board A |
+|---|---|---|
+| double tap during marker moves (one `pos` every 2 s) | 12 of 19 | 15 of 21 (2026-12-12) |
+| double tap on a settled map | 20 of 20 | 20 of 20 |
+| hold, 1 s or more | 10 of 10, read 700 to 709 ms after the press | 10 of 10, 702 to 712 ms |
+| ten slow pairs, separate taps | no false double over 500 ms | no false double over 500 ms |
+
+**The double tap is reliable when the loop runs.** Every settled-map attempt
+passed on both boards, the second tap 160 to 346 ms after the first. The misses
+are all during marker moves.
+
+**X4 Pro, the seven misses during marker moves.** Four are the collapse: the
+only edge was read 13 to 70 ms after a panel wait ended (three marker moves, one
+re-anchor), so both taps fell inside the wait. One is the order problem: the first tap was read before a
+wait, the second inside it; after the wait the loop resolved the first tap's
+500 ms window before reading the second, so the second landed 650 ms "after"
+the first and the refractory filter took it. Two have no second edge at all:
+one with no wait anywhere near it, one whose second tap should have fallen in a
+wait and was never read after it. A third such loss came on a settled map in
+the pairs test. Three lost edges on the X4 Pro and none on the T5 S3 Pro is
+`[open]`: a light touch and a dropped GT911 frame look the same in this log.
+Two of the seven misses were on an unlocked panel, and there the single tap
+fired a Confirm; one of them opened the map menu.
+
+**The double tap window is timed at read, not at the press.** `pumpHomeKey()`
+stamps `now` when it reads the edge (`MappedInputManager.cpp`, the
+`wasHomeKeyTapped()` branch), so a wait between the two reads adds to the
+finger's own gap. That is the fifth miss above.
+
+**Separate taps: three bands, fixed by two constants.** Both boards, 20 slow
+pairs in all:
+
+| gap between the taps | what it becomes | why |
+|---|---|---|
+| under 500 ms | double tap, toggles the lock | `HOME_KEY_DOUBLE_TAP_WINDOW_MS`, `MappedInputManager.cpp:134` |
+| 500 to 1000 ms | one Confirm; the second tap is dropped (`tap_swallowed_refractory`) | the first resolves at +500 ms and arms `HOME_KEY_REFRACTORY_MS` (500 ms, `:143`) from there |
+| over 1000 ms | two Confirms | both resolve on their own |
+
+So two Confirms on the key need more than a second between them, and a slow
+double tap (430 to 460 ms was seen) sits 40 to 70 ms from becoming a Confirm.
+The maintainer's own pairs aimed at 0.7 s spread from 0.35 to 1.2 s: one
+gesture, all three bands. Whether the bands are right is a design question for
+the redesign, not a defect of today's code.
 
 **One gap is not the panel.** Once a minute or so on the T5 S3 Pro the loop task
 sits *ready* in its own `delay()` (`main.cpp`, end of `loop()`) for 0.9 to 1.1 s:

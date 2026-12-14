@@ -1,0 +1,283 @@
+[89481] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=1
+[91368]   Wait complete:  8279x4_DRF (488 ms)
+[91424] [DBG] [MAP] frame composed on the render task, stack free 4792 bytes
+[92011]   Wait complete:  8279x4_DRF (442 ms)
+[92076] [DBG] [MAP] marker move to 239,500 (h0 rel 0), 1/12 before a clean frame
+[94006]   Wait complete:  8279x4_DRF (443 ms)
+[94071] [DBG] [MAP] marker move to 239,486 (h0 rel 0), 2/12 before a clean frame
+[95995]   Wait complete:  8279x4_DRF (443 ms)
+[96060] [DBG] [MAP] marker move to 248,486 (h0 rel 0), 3/12 before a clean frame
+[97991]   Wait complete:  8279x4_DRF (443 ms)
+[98056] [DBG] [MAP] marker move to 248,472 (h0 rel 0), 4/12 before a clean frame
+[100031]   Wait complete:  8279x4_DRF (442 ms)
+[100096] [DBG] [MAP] marker move to 258,472 (h0 rel 0), 5/12 before a clean frame
+[102021]   Wait complete:  8279x4_DRF (443 ms)
+[102086] [DBG] [MAP] marker move to 258,458 (h0 rel 0), 6/12 before a clean frame
+[104016]   Wait complete:  8279x4_DRF (443 ms)
+[104081] [DBG] [MAP] marker move to 267,458 (h0 rel 0), 7/12 before a clean frame
+[106005]   Wait complete:  8279x4_DRF (443 ms)
+[106070] [DBG] [MAP] marker move to 267,444 (h0 rel 0), 8/12 before a clean frame
+[107995]   Wait complete:  8279x4_DRF (443 ms)
+[108060] [DBG] [MAP] marker move to 276,444 (h0 rel 0), 9/12 before a clean frame
+[110036]   Wait complete:  8279x4_DRF (443 ms)
+[110101] [DBG] [MAP] marker move to 276,430 (h0 rel 0), 10/12 before a clean frame
+[112026]   Wait complete:  8279x4_DRF (443 ms)
+[112091] [DBG] [MAP] marker move to 285,430 (h0 rel 0), 11/12 before a clean frame
+[114021]   Wait complete:  8279x4_DRF (443 ms)
+[114086] [DBG] [MAP] marker move to 285,416 (h0 rel 0), 12/12 before a clean frame
+[115500] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=14
+[117369]   Wait complete:  8279x4_DRF (488 ms)
+[117425] [DBG] [MAP] frame composed on the render task, stack free 4792 bytes
+[118034]   Wait complete:  8279x4_DRF (443 ms)
+[118099] [DBG] [MAP] marker move to 230,486 (h0 rel 0), 1/12 before a clean frame
+[120023]   Wait complete:  8279x4_DRF (443 ms)
+[120088] [DBG] [MAP] marker move to 239,486 (h0 rel 0), 2/12 before a clean frame
+[121995]   Wait complete:  8279x4_DRF (443 ms)
+[122050] [DBG] [MAP] marker move to 239,472 (h0 rel 0), 3/12 before a clean frame
+[123988]   Wait complete:  8279x4_DRF (443 ms)
+[124043] [DBG] [MAP] marker move to 248,472 (h0 rel 0), 4/12 before a clean frame
+[126035]   Wait complete:  8279x4_DRF (443 ms)
+[126100] [DBG] [MAP] marker move to 248,458 (h0 rel 0), 5/12 before a clean frame
+[128052]   Wait complete:  8279x4_DRF (443 ms)
+[128117] [DBG] [MAP] marker move to 258,458 (h0 rel 0), 6/12 before a clean frame
+[130015]   Wait complete:  8279x4_DRF (443 ms)
+[130080] [DBG] [MAP] marker move to 258,444 (h0 rel 0), 7/12 before a clean frame
+[132032]   Wait complete:  8279x4_DRF (443 ms)
+[132097] [DBG] [MAP] marker move to 267,444 (h0 rel 0), 8/12 before a clean frame
+[133992]   Wait complete:  8279x4_DRF (442 ms)
+[134047] [DBG] [MAP] marker move to 267,430 (h0 rel 0), 9/12 before a clean frame
+[135992]   Wait complete:  8279x4_DRF (442 ms)
+[136047] [DBG] [MAP] marker move to 276,430 (h0 rel 0), 10/12 before a clean frame
+[136115] [INF] [HKEY] raw_tap since_tap=0
+[136219] [INF] [HKEY] raw_tap since_tap=104
+[136219] [INF] [HKEY] double since_tap=0
+[136257] [INF] [BTN] Home key: touch locked
+[136792]   Wait complete:  8279x4_DRF (476 ms)
+[137991]   Wait complete:  8279x4_DRF (442 ms)
+[138046] [DBG] [MAP] marker move to 276,416 (h0 rel 0), 11/12 before a clean frame
+[140036]   Wait complete:  8279x4_DRF (443 ms)
+[140101] [DBG] [MAP] marker move to 285,416 (h0 rel 0), 12/12 before a clean frame
+[140168] [INF] [HKEY] raw_tap since_tap=3950
+[140670] [INF] [HKEY] confirm_dropped_locked since_tap=502
+[141502] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=27
+[143334]   Wait complete:  8279x4_DRF (488 ms)
+[143390] [DBG] [MAP] frame composed on the render task, stack free 4584 bytes
+[144047]   Wait complete:  8279x4_DRF (443 ms)
+[144112] [DBG] [MAP] marker move to 239,500 (h0 rel 0), 1/12 before a clean frame
+[144180] [INF] [HKEY] raw_tap since_tap=4012
+[144689] [INF] [HKEY] confirm_dropped_locked since_tap=509
+[146001]   Wait complete:  8279x4_DRF (442 ms)
+[146056] [DBG] [MAP] marker move to 239,486 (h0 rel 0), 2/12 before a clean frame
+[148009]   Wait complete:  8279x4_DRF (443 ms)
+[148074] [DBG] [MAP] marker move to 248,486 (h0 rel 0), 3/12 before a clean frame
+[148583] [INF] [HKEY] raw_tap since_tap=4403
+[148777] [INF] [HKEY] raw_tap since_tap=194
+[148777] [INF] [HKEY] double since_tap=0
+[148816] [INF] [BTN] Home key: touch unlocked
+[149352]   Wait complete:  8279x4_DRF (476 ms)
+[150000]   Wait complete:  8279x4_DRF (442 ms)
+[150055] [DBG] [MAP] marker move to 248,472 (h0 rel 0), 4/12 before a clean frame
+[152000]   Wait complete:  8279x4_DRF (442 ms)
+[152055] [DBG] [MAP] marker move to 258,472 (h0 rel 0), 5/12 before a clean frame
+[154037]   Wait complete:  8279x4_DRF (443 ms)
+[154102] [DBG] [MAP] marker move to 258,458 (h0 rel 0), 6/12 before a clean frame
+[155999]   Wait complete:  8279x4_DRF (442 ms)
+[156054] [DBG] [MAP] marker move to 267,458 (h0 rel 0), 7/12 before a clean frame
+[158053]   Wait complete:  8279x4_DRF (443 ms)
+[158118] [DBG] [MAP] marker move to 267,444 (h0 rel 0), 8/12 before a clean frame
+[159168] [INF] [HKEY] raw_tap since_tap=10391
+[160005]   Wait complete:  8279x4_DRF (442 ms)
+[160060] [DBG] [MAP] marker move to 276,444 (h0 rel 0), 9/12 before a clean frame
+[160072] [INF] [HKEY] confirm since_tap=904
+[160075] [DBG] [MAP] menu backdrop 14280 bytes (340x324), free heap 161760
+[160783]   Wait complete:  8279x4_DRF (488 ms)
+[163843]   Wait complete:  8279x4_DRF (455 ms)
+[164398]   Wait complete:  8279x4_DRF (444 ms)
+[164453] [DBG] [LOOP] New max loop duration: 1129 ms (activity: 1126 ms)
+[164967]   Wait complete:  8279x4_DRF (442 ms)
+[165022] [DBG] [MAP] marker move to 285,430 (h0 rel 0), 10/12 before a clean frame
+[165110] [INF] [HKEY] raw_tap since_tap=5942
+[165314] [INF] [HKEY] raw_tap since_tap=204
+[165314] [INF] [HKEY] double since_tap=0
+[165353] [INF] [BTN] Home key: touch locked
+[165888]   Wait complete:  8279x4_DRF (477 ms)
+[166457]   Wait complete:  8279x4_DRF (443 ms)
+[166512] [DBG] [MAP] marker move to 285,416 (h0 rel 0), 11/12 before a clean frame
+[168008]   Wait complete:  8279x4_DRF (442 ms)
+[168063] [DBG] [MAP] marker move to 295,416 (h0 rel 0), 12/12 before a clean frame
+[169514] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=41
+[170607] [INF] [HKEY] raw_tap since_tap=5293
+[170805] [INF] [HKEY] raw_tap since_tap=198
+[170805] [INF] [HKEY] double since_tap=0
+[170904] [INF] [BTN] Home key: touch unlocked
+[171377]   Wait complete:  8279x4_DRF (488 ms)
+[171439] [DBG] [MAP] frame composed on the render task, stack free 4584 bytes
+[171439] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=0
+[173434]   Wait complete:  8279x4_DRF (488 ms)
+[173496] [DBG] [MAP] frame composed on the render task, stack free 4552 bytes
+[174003]   Wait complete:  8279x4_DRF (442 ms)
+[174058] [DBG] [MAP] marker move to 239,486 (h0 rel 0), 1/12 before a clean frame
+[174560]   Wait complete:  8279x4_DRF (442 ms)
+[174615] [DBG] [MAP] marker move to 239,500 (h0 rel 0), 2/12 before a clean frame
+[174945] [INF] [HKEY] raw_tap since_tap=4140
+[175137] [INF] [HKEY] raw_tap since_tap=192
+[175137] [INF] [HKEY] double since_tap=0
+[175176] [INF] [BTN] Home key: touch locked
+[175711]   Wait complete:  8279x4_DRF (477 ms)
+[176280]   Wait complete:  8279x4_DRF (443 ms)
+[176335] [DBG] [MAP] marker move to 248,486 (h0 rel 0), 3/12 before a clean frame
+[178008]   Wait complete:  8279x4_DRF (442 ms)
+[178063] [DBG] [MAP] marker move to 248,472 (h0 rel 0), 4/12 before a clean frame
+[179496] [INF] [HKEY] raw_tap since_tap=4359
+[180010]   Wait complete:  8279x4_DRF (443 ms)
+[180065] [DBG] [MAP] marker move to 258,472 (h0 rel 0), 5/12 before a clean frame
+[180077] [INF] [HKEY] confirm_dropped_locked since_tap=581
+[182006]   Wait complete:  8279x4_DRF (442 ms)
+[182061] [DBG] [MAP] marker move to 258,458 (h0 rel 0), 6/12 before a clean frame
+[183078] [INF] [HKEY] raw_tap since_tap=3582
+[183305] [INF] [HKEY] raw_tap since_tap=227
+[183305] [INF] [HKEY] double since_tap=0
+[183344] [INF] [BTN] Home key: touch unlocked
+[183880]   Wait complete:  8279x4_DRF (476 ms)
+[184449]   Wait complete:  8279x4_DRF (443 ms)
+[184504] [DBG] [MAP] marker move to 267,458 (h0 rel 0), 7/12 before a clean frame
+[186012]   Wait complete:  8279x4_DRF (442 ms)
+[186067] [DBG] [MAP] marker move to 267,444 (h0 rel 0), 8/12 before a clean frame
+[187316] [INF] [HKEY] raw_tap since_tap=4011
+[187510] [INF] [HKEY] raw_tap since_tap=194
+[187510] [INF] [HKEY] double since_tap=0
+[187562] [INF] [BTN] Home key: touch locked
+[188097]   Wait complete:  8279x4_DRF (477 ms)
+[188666]   Wait complete:  8279x4_DRF (443 ms)
+[188721] [DBG] [MAP] marker move to 276,444 (h0 rel 0), 9/12 before a clean frame
+[190008]   Wait complete:  8279x4_DRF (442 ms)
+[190063] [DBG] [MAP] marker move to 276,430 (h0 rel 0), 10/12 before a clean frame
+[191119] [INF] [HKEY] raw_tap since_tap=3609
+[191310] [INF] [HKEY] raw_tap since_tap=191
+[191310] [INF] [HKEY] double since_tap=0
+[191349] [INF] [BTN] Home key: touch unlocked
+[191886]   Wait complete:  8279x4_DRF (477 ms)
+[192455]   Wait complete:  8279x4_DRF (443 ms)
+[192510] [DBG] [MAP] marker move to 285,430 (h0 rel 0), 11/12 before a clean frame
+[194015]   Wait complete:  8279x4_DRF (442 ms)
+[194070] [DBG] [MAP] marker move to 285,416 (h0 rel 0), 12/12 before a clean frame
+[195116] [INF] [HKEY] raw_tap since_tap=3806
+[195308] [INF] [HKEY] raw_tap since_tap=192
+[195308] [INF] [HKEY] double since_tap=0
+[195347] [INF] [BTN] Home key: touch locked
+[195882]   Wait complete:  8279x4_DRF (476 ms)
+[195951] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=54
+[197946]   Wait complete:  8279x4_DRF (488 ms)
+[198007] [DBG] [MAP] frame composed on the render task, stack free 4552 bytes
+[198513]   Wait complete:  8279x4_DRF (442 ms)
+[198568] [DBG] [MAP] marker move to 230,486 (h0 rel 0), 1/12 before a clean frame
+[199439] [INF] [HKEY] raw_tap since_tap=4131
+[200009]   Wait complete:  8279x4_DRF (442 ms)
+[200064] [DBG] [MAP] marker move to 239,486 (h0 rel 0), 2/12 before a clean frame
+[200077] [INF] [HKEY] confirm_dropped_locked since_tap=638
+[200089] [INF] [HKEY] raw_tap since_tap=650
+[200090] [INF] [HKEY] tap_swallowed_refractory since_tap=0
+[202009]   Wait complete:  8279x4_DRF (442 ms)
+[202064] [DBG] [MAP] marker move to 239,472 (h0 rel 0), 3/12 before a clean frame
+[204017]   Wait complete:  8279x4_DRF (443 ms)
+[204072] [DBG] [MAP] marker move to 248,472 (h0 rel 0), 4/12 before a clean frame
+[204085] [INF] [HKEY] raw_tap since_tap=3996
+[204595] [INF] [HKEY] confirm_dropped_locked since_tap=510
+[206014]   Wait complete:  8279x4_DRF (442 ms)
+[206069] [DBG] [MAP] marker move to 248,458 (h0 rel 0), 5/12 before a clean frame
+[207145] [INF] [HKEY] raw_tap since_tap=3060
+[207381] [INF] [HKEY] raw_tap since_tap=236
+[207381] [INF] [HKEY] double since_tap=0
+[207420] [INF] [BTN] Home key: touch unlocked
+[207956]   Wait complete:  8279x4_DRF (476 ms)
+[208525]   Wait complete:  8279x4_DRF (443 ms)
+[208580] [DBG] [MAP] marker move to 258,458 (h0 rel 0), 6/12 before a clean frame
+[210014]   Wait complete:  8279x4_DRF (442 ms)
+[210069] [DBG] [MAP] marker move to 258,444 (h0 rel 0), 7/12 before a clean frame
+[210437] [INF] [HKEY] raw_tap since_tap=3056
+[210677] [INF] [HKEY] raw_tap since_tap=240
+[210677] [INF] [HKEY] double since_tap=0
+[210715] [INF] [BTN] Home key: touch locked
+[211251]   Wait complete:  8279x4_DRF (477 ms)
+[212019]   Wait complete:  8279x4_DRF (442 ms)
+[212074] [DBG] [MAP] marker move to 267,444 (h0 rel 0), 8/12 before a clean frame
+[214018]   Wait complete:  8279x4_DRF (442 ms)
+[214073] [DBG] [MAP] marker move to 267,430 (h0 rel 0), 9/12 before a clean frame
+[214643] [INF] [HKEY] raw_tap since_tap=3966
+[214877] [INF] [HKEY] raw_tap since_tap=234
+[214877] [INF] [HKEY] double since_tap=0
+[214915] [INF] [BTN] Home key: touch unlocked
+[215452]   Wait complete:  8279x4_DRF (476 ms)
+[216021]   Wait complete:  8279x4_DRF (443 ms)
+[216076] [DBG] [MAP] marker move to 276,430 (h0 rel 0), 10/12 before a clean frame
+[218022]   Wait complete:  8279x4_DRF (442 ms)
+[218077] [DBG] [MAP] marker move to 276,416 (h0 rel 0), 11/12 before a clean frame
+[218657]   Wait complete:  8279x4_DRF (442 ms)
+[218714] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=0
+[218741] [INF] [HKEY] raw_tap since_tap=3864
+[219241] [INF] [HKEY] confirm since_tap=500
+[220718]   Wait complete:  8279x4_DRF (488 ms)
+[220778] [DBG] [MAP] frame composed on the render task, stack free 4552 bytes
+[221340]   Wait complete:  8279x4_DRF (488 ms)
+[222617]   Wait complete:  8279x4_DRF (442 ms)
+[222672] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=0
+[224683]   Wait complete:  8279x4_DRF (488 ms)
+[224744] [DBG] [MAP] frame composed on the render task, stack free 4552 bytes
+[225247]   Wait complete:  8279x4_DRF (442 ms)
+[225302] [DBG] [MAP] marker move to 248,386 (h0 rel 0), 1/12 before a clean frame
+[226014]   Wait complete:  8279x4_DRF (442 ms)
+[226069] [DBG] [MAP] marker move to 248,372 (h0 rel 0), 2/12 before a clean frame
+[228045]   Wait complete:  8279x4_DRF (443 ms)
+[228110] [DBG] [MAP] marker move to 258,372 (h0 rel 0), 3/12 before a clean frame
+[230034]   Wait complete:  8279x4_DRF (443 ms)
+[230099] [DBG] [MAP] marker move to 258,358 (h0 rel 0), 4/12 before a clean frame
+[232076]   Wait complete:  8279x4_DRF (443 ms)
+[232141] [DBG] [MAP] marker move to 267,358 (h0 rel 0), 5/12 before a clean frame
+[234020]   Wait complete:  8279x4_DRF (443 ms)
+[234075] [DBG] [MAP] marker move to 267,344 (h0 rel 0), 6/12 before a clean frame
+[236078]   Wait complete:  8279x4_DRF (443 ms)
+[236143] [DBG] [MAP] marker move to 276,344 (h0 rel 0), 7/12 before a clean frame
+[238023]   Wait complete:  8279x4_DRF (442 ms)
+[238078] [DBG] [MAP] marker move to 276,330 (h0 rel 0), 8/12 before a clean frame
+[240023]   Wait complete:  8279x4_DRF (442 ms)
+[240078] [DBG] [MAP] marker move to 285,330 (h0 rel 0), 9/12 before a clean frame
+[242037]   Wait complete:  8279x4_DRF (443 ms)
+[242102] [DBG] [MAP] marker move to 285,316 (h0 rel 0), 10/12 before a clean frame
+[244059]   Wait complete:  8279x4_DRF (443 ms)
+[244124] [DBG] [MAP] marker move to 295,316 (h0 rel 0), 11/12 before a clean frame
+[246048]   Wait complete:  8279x4_DRF (443 ms)
+[246113] [DBG] [MAP] marker move to 295,303 (h0 rel 0), 12/12 before a clean frame
+[247528] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=80
+[249562]   Wait complete:  8279x4_DRF (488 ms)
+[249618] [DBG] [MAP] frame composed on the render task, stack free 4552 bytes
+[250162]   Wait complete:  8279x4_DRF (442 ms)
+[250217] [DBG] [MAP] marker move to 230,386 (h0 rel 0), 1/12 before a clean frame
+[252037]   Wait complete:  8279x4_DRF (443 ms)
+[252102] [DBG] [MAP] marker move to 239,386 (h0 rel 0), 2/12 before a clean frame
+[254084]   Wait complete:  8279x4_DRF (443 ms)
+[254149] [DBG] [MAP] marker move to 239,372 (h0 rel 0), 3/12 before a clean frame
+[256073]   Wait complete:  8279x4_DRF (443 ms)
+[256138] [DBG] [MAP] marker move to 248,372 (h0 rel 0), 4/12 before a clean frame
+[258062]   Wait complete:  8279x4_DRF (443 ms)
+[258127] [DBG] [MAP] marker move to 248,358 (h0 rel 0), 5/12 before a clean frame
+[260051]   Wait complete:  8279x4_DRF (443 ms)
+[260116] [DBG] [MAP] marker move to 258,358 (h0 rel 0), 6/12 before a clean frame
+[262040]   Wait complete:  8279x4_DRF (442 ms)
+[262105] [DBG] [MAP] marker move to 258,344 (h0 rel 0), 7/12 before a clean frame
+[264087]   Wait complete:  8279x4_DRF (443 ms)
+[264152] [DBG] [MAP] marker move to 267,344 (h0 rel 0), 8/12 before a clean frame
+[266076]   Wait complete:  8279x4_DRF (443 ms)
+[266141] [DBG] [MAP] marker move to 267,330 (h0 rel 0), 9/12 before a clean frame
+[268065]   Wait complete:  8279x4_DRF (443 ms)
+[268130] [DBG] [MAP] marker move to 276,330 (h0 rel 0), 10/12 before a clean frame
+[270054]   Wait complete:  8279x4_DRF (443 ms)
+[270119] [DBG] [MAP] marker move to 276,316 (h0 rel 0), 11/12 before a clean frame
+[272044]   Wait complete:  8279x4_DRF (443 ms)
+[272109] [DBG] [MAP] marker move to 285,316 (h0 rel 0), 12/12 before a clean frame
+[273529] [DBG] [MAP] renderViewport start: lat=REDACTED lon=REDACTED heading=0 seq=93
+[275599]   Wait complete:  8279x4_DRF (488 ms)
+[275655] [DBG] [MAP] frame composed on the render task, stack free 4552 bytes
+[276160]   Wait complete:  8279x4_DRF (442 ms)
+[276215] [DBG] [MAP] marker move to 239,400 (h0 rel 0), 1/12 before a clean frame
+[278087]   Wait complete:  8279x4_DRF (443 ms)
+[278152] [DBG] [MAP] marker move to 239,386 (h0 rel 0), 2/12 before a clean frame
