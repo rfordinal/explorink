@@ -1603,6 +1603,11 @@ bool GfxRenderer::displayBufferWindow(int x, int y, int w, int h, PowerTelemetry
   return true;
 }
 
+bool GfxRenderer::canDisplayWindow(int x, int y, int w, int h) const {
+  if (w <= 0 || h <= 0) return false;
+  return screenRectToAlignedMemRect(orientation, x, y, w, h, panelWidth, panelHeight).valid;
+}
+
 void GfxRenderer::waitRefreshComplete() const { display.waitRefreshComplete(); }
 
 bool GfxRenderer::supportsAsyncRefresh() const { return !fadingFix && display.supportsAsyncRefresh(); }

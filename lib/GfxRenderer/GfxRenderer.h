@@ -226,6 +226,10 @@ class GfxRenderer {
   // requests could not be read (T-277).
   bool displayBufferWindow(int x, int y, int width, int height,
                            PowerTelemetry::WindowSite site = PowerTelemetry::WindowSite::Other) const;
+  // The geometry half of displayBufferWindow(): true when it would take this
+  // rectangle. Lets a caller that hands the push to another task keep the
+  // fallback it had when the push answered synchronously.
+  bool canDisplayWindow(int x, int y, int width, int height) const;
   void invertScreen() const;
   void clearScreen(uint8_t color = 0xFF) const;
   void getOrientedViewableTRBL(int* outTop, int* outRight, int* outBottom, int* outLeft) const;

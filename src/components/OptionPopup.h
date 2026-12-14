@@ -345,7 +345,9 @@ class OptionPopup {
     return true;
   }
 
-  bool processRender(GfxRenderer& renderer, const MappedInputManager& input) const {
+  // `present` false draws into the framebuffer and stops there, for a caller
+  // that pushes the panel from another task (MapActivity::queueFullRefresh()).
+  bool processRender(GfxRenderer& renderer, const MappedInputManager& input, bool present = true) const {
     if (!active) return false;
     if (hasRowActions) {
       // mapDirectionalLabels(), so each label lands on the button that performs
@@ -365,7 +367,7 @@ class OptionPopup {
     }
     if (hasSideHints()) GUI.drawSideButtonHints(renderer, sideHintTop, sideHintBottom, sideHintFontId);
     render(renderer);
-    renderer.displayBuffer();
+    if (present) renderer.displayBuffer();
     return true;
   }
 

@@ -2,6 +2,7 @@
 
 #include <I18n.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 
@@ -293,9 +294,63 @@ class MapActivity final : public Activity,
   // on the main task, never by the render task: the patch under it is a
   // unique_ptr the main task also resets.
   char pendingNotice_[64] = {0};
-  // True while a frame is requested or being composed. Every partial paint that
-  // still runs on the main task asks this first.
+  // True while a frame is requested or being composed, or a panel push queued
+  // below is waiting or running. Every partial paint that still runs on the
+  // main task asks this first.
   bool frameInFlight() const;
+  // A compose only: requested, or running on the render task. Narrower than
+  // frameInFlight(), for the one caller that has to tell "a new picture is on
+  // its way" from "the panel is busy showing the one I just drew"
+  // (restoreMenuBackdrop()).
+  bool composeInFlight() const;
+  std::atomic<bool> composing_{false};
+
+  // The panel half of a partial paint (T-266 step 2). The main task still draws
+  // into the framebuffer, which takes milliseconds. Pushing the window to the
+  // panel waits out its refresh: 0.63 s on an X4 Pro, 1.1 s on a T5 S3 Pro,
+  // measured 2026-12-12 (docs/input-gestures.md, "Where the loop waits"). On
+  // the main task that wait is a deaf input sampler -- a home-key double tap
+  // inside it collapses into one edge. So the push goes to the render task,
+  // which already owns every whole-frame refresh.
+  //
+  // Paint and push stay strictly alternated: once anything is queued,
+  // frameInFlight() is true, every gated painter stands aside, and the next
+  // paint waits for the push to finish. Needed, not tidy: the X4 Pro's window
+  // refresh re-syncs its OLD plane from the *whole* framebuffer when it ends
+  // (Uc8279X4Driver::displayFinish()), so a second paint drawn before the
+  // first push lands would be recorded as already on the glass and never
+  // refreshed.
+  //
+  // queueWindow() returns false only for a rectangle the panel cannot take,
+  // decided here from the geometry alone, so every caller keeps the fallback it
+  // had when the push was synchronous. Main task only, same as requestFrame().
+  bool queueWindow(int x, int y, int w, int h, PowerTelemetry::WindowSite site);
+  // A whole-panel FAST refresh, for the two paints that need one (the option
+  // popup, and the marker when its window is unaffordable). Supersedes any
+  // window queued before it: the framebuffer is already right everywhere.
+  void queueFullRefresh();
+  // Render task, from render(): pushes what was queued, in order.
+  void pushQueuedPanel();
+  // The one check every main-task request shares (requestFrame(), queue*()).
+  void checkOnLoopTask(const char* what) const;
+  struct PanelWindow {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+    PowerTelemetry::WindowSite site;
+  };
+  // Six covers the most one tick queues today: the menu close's three windows.
+  // An overflow becomes one full refresh rather than a lost window.
+  static constexpr uint8_t kMaxPanelWindows = 6;
+  PanelWindow panelWindows_[kMaxPanelWindows] = {};
+  uint8_t panelWindowCount_ = 0;
+  bool panelFullPending_ = false;
+  // A menu dismissed while a push was still on the panel. The backdrop cannot
+  // be painted then (see above), and a full render would throw away a picture
+  // that is still right, so servicePendingPaints() puts it back once the panel
+  // is idle.
+  bool pendingBackdropRestore_ = false;
   // The tiles the last frame hatched, handed over for the main task to record.
   //
   // MISSING_TILES is a bare std::vector with no lock of any kind
@@ -338,10 +393,12 @@ class MapActivity final : public Activity,
   void recordHatchedTiles();
   // Asks for the open OptionPopup to be drawn, on a short settle rather than now.
   //
-  // OptionPopup::processRender() ends in a whole-panel displayBuffer(), which on
-  // an X4 Pro is the better part of a second and blocks the main task -- so the
-  // input sampler does not run while it happens, and a second press lands in the
-  // dead time and is never seen. Two taps of Up moved the selection once.
+  // Every popup paint is a whole-panel refresh, the better part of a second on
+  // an X4 Pro. It used to block the main task, so a second press landed in the
+  // dead time and was never seen: two taps of Up moved the selection once. The
+  // push runs on the render task now (queueFullRefresh(), T-266 step 2), but
+  // the panel is still busy that long and the next paint waits for it, so
+  // painting per press would put the picture a refresh behind the burst.
   // Handling the input is free; only the picture is expensive, so the picture
   // waits for the burst to end. Every other screen gets this for nothing by
   // passing requestUpdate() as the popup's redraw callback (SettingsActivity and
