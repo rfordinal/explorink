@@ -4634,6 +4634,9 @@ void loop() {
   // thumb resting on the panel edge beside the key land as a tap: the 2026-12-14
   // thumb runs logged `touch tap at (0.99, ...)` beside the key on an X4 Pro.
   // The rest of that contact is dropped; the next one is delivered normally.
+  // Covers only a contact down or releasing in the toggle's own frame: whether
+  // the GT911 reports the key and the glass in one frame is open
+  // (docs/input-gestures.md, "One recogniser, 2026-12-14").
   if (touchLockToggled) gpio.suppressTouchContact();
   // The Settings row writes the level straight into SETTINGS, so the light has
   // to be told. Only while it is on: changing the level must not turn it on.

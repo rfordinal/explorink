@@ -155,9 +155,11 @@ TEST(HomeKeyRecogniser, ConfirmLateButYoungEnoughStillFires) {
   EXPECT_EQ(kinds(run({{200, 280}}, 3000, true, {{700, 1080}})), (std::vector<G>{G::Tap}));
 }
 
-TEST(HomeKeyRecogniser, HoldFromAPressAlreadySpentAsATapIsIgnored) {
-  // The SDK's latched hold after a missed release: it arrives without a fresh
-  // press edge, from a press already turned into a tap.
+TEST(HomeKeyRecogniser, HoldWithNoPressEdgeSinceATapIsIgnored) {
+  // Not a sequence the SDK produces (a tap edge clears its down state, and its
+  // hold needs it): this is the guard for a skipped pump. The missed-release
+  // phantom hold is a press edge and then silence, the same edges as a real
+  // hold, and no recogniser over edges can tell them apart.
   HomeKeyRecogniser rec;
   HomeKeyEdges press;
   press.pressed = true;

@@ -11,16 +11,16 @@ built. Every claim carries how it is known.
 `docs/touch-modes.md` is the touch-mode feature this analysis came out of. This
 file is about the input layer underneath it.
 
-**Premise changed 2026-09-17, and one branch is stranded by it.** T-2024 moved
-the map compose to the render task, so `loop()` no longer stalls for seconds and
-the frame-latch problem this file measures is largely gone. What is still broken
-is double-tap and long-press recognition. The unmerged `t266-gt911-task` branch
-contains both a sampling task (now probably unnecessary) and a recogniser (still
-needed), and
-[`input-gestures-handover-2026-09-17.md`](input-gestures-handover-2026-09-17.md)
-says which findings belong to which half, what ran on hardware, and the one
-measurement that should be taken before deleting anything. **Read it before
-touching that branch.**
+**Premise, 2026-12-14.** T-2024 moved the map compose to the render task on
+2026-09-17, and the loop was thought free of long stalls. T-2032 measured 3 s
+gaps the next day, and step 1 of T-266 found the main task still waiting out
+every panel refresh: 640 ms on an X4 Pro, 1.1 s on a T5 S3 Pro. T-266 step 2
+moved those waits to the render task ("After step 2, 2026-12-14"), and step 5
+replaced the home key's filters with one recogniser ("One recogniser,
+2026-12-14"). The September `t266-gt911-task` branch is superseded: its
+sampling task was not needed, and its recogniser is rebuilt in the app. Its
+handover note was deleted with this change and stays in git
+(`git show 29316322:docs/input-gestures-handover-2026-09-17.md`).
 
 ## What is wrong: gesture recognition is not a layer
 
@@ -34,7 +34,7 @@ so one recogniser's *output* is another recogniser's *level input*:
 | the same file, `updateConfirmBackHold` / `updateConfirmPowerHold` | board-style long presses, emitted as a **fake key level** |
 | the same file, `pollGt911` | the GT911 home key's tap and hold |
 | `src/main.cpp`, `boardButtonHook()` | the T5 S3 Pro user button and BOOT: edges, a 600 ms hold that repeats every 500 ms, taps-on-release |
-| `src/MappedInputManager.cpp`, `pumpHomeKey` / `pumpHintTouch` | a second home-key recogniser, plus synthetic key levels for the hint boxes |
+| `src/util/HomeKeyRecogniser.h`, fed by `MappedInputManager::pumpHomeKey`; `pumpHintTouch` | a second home-key recogniser over the SDK's edges, plus synthetic key levels for the hint boxes |
 | per activity, and `src/util/ButtonNavigator.cpp` | long press by polling a held time, and auto-repeat |
 
 Two terms, because the rest of this file needs them. A **level** is "is this key
@@ -430,14 +430,57 @@ clock deadlock inside the Arduino core") on its first armed run. Devel only,
 same flag as the rest of this block, and off until asked for: another screen
 may legitimately hold the loop for long.
 
-## What is in place today, and why it is a patch
+## One recogniser, 2026-12-14
 
-`src/MappedInputManager.cpp`, `pumpHomeKey()` holds the first tap for a 500 ms
-window, ignores taps for 500 ms after a resolved gesture, and believes a hold only
-while no tap has been made of the current press. It works against the symptoms
-and it is the wrong shape: it filters a noisy stream instead of making the stream
-trustworthy, and its window measures *poll latency* rather than finger timing,
-because the events it times are stamped when they are read.
+`[read]` Built in T-266 step 5 and host-tested; **not yet run on a board**.
+`src/util/HomeKeyRecogniser.h` decides tap, double tap and hold. It is fed once
+per frame by `MappedInputManager::pumpHomeKey()` with the three edges the SDK
+reports (`InputManager::pollGt911`: press, short release, the 700 ms hold).
+Host test: `test/home_key_recogniser`.
+
+It lives in the app, on the loop, because T-266 step 3 found no need for a
+reader task (worst loop gap on the map 89 ms on an X4 Pro, 273 ms on a T5 S3
+Pro, "After step 2" above), and the SDK stays a mirror
+(`docs/freeink-sdk-fork.md`).
+
+| rule | value | why |
+|---|---|---|
+| double tap | second **press** within 500 ms of the first release | decided on the down edge, as Android's `GestureDetector` calls `onDoubleTap` on the second `ACTION_DOWN`; a press inside the window wins however late its release (CrossPoint's second-contact rule) |
+| late press | forgiven up to 300 ms past the window, if the previous poll was inside it | the press is seen only at a poll; bounded so a T-2032 stall cannot make a lock toggle of two separate taps |
+| single tap | Confirm once the window runs out; dropped if older than 1.5 s from its release | a Confirm acts on what is under the cursor, and after a stall that has moved |
+| double tap, hold | counted until `main.cpp` takes them; never age | a mode toggle stays the toggle the rider asked for, and a blocking sub-loop that pumps `update()` can no longer lose one (failure inventory item 3) |
+| press that made a double tap | its hold and its release emit nothing | one press, one gesture |
+| after a lock toggle | the rest of the glass contact in that frame is dropped (`HalGPIO::suppressTouchContact()`) | a thumb on the panel edge beside the key must not tap through an unlock |
+| refractory window | **gone** | no phantom raw tap in 60 thumb pairs on 2026-12-14; it swallowed real taps |
+| board without the double tap | tap fires on release, hold passes through | unchanged from before |
+
+The three bands in "Thumb counts" are replaced. Release to next press under
+500 ms is a double tap; over it, two Confirms, each after its own window.
+
+**Behaviour that changed, on purpose.** A tap and then a hold whose press lands
+inside the window is now a lock toggle: the press resolves the double tap and
+the hold is swallowed. Before, it lit the frontlight and dropped the Confirm. A
+triple tap is a double tap and a Confirm, and the Confirm selects after an
+unlock. A double tap made inside a blocking sub-loop toggles when the sub-loop
+returns, not inside it.
+
+**Open:**
+
+1. **A lost release still becomes a hold.** When the GT911 drops the key-up
+   frame, the SDK's level stays down and its hold fires 700 ms after the press.
+   The edges are a press and then silence, the same as a real hold, so no
+   recogniser over edges can tell them apart. The `hold_ignored` guard covers
+   only a skipped pump. This is the 2026-09-05 shape, and it stays open until
+   the key level is read with its own time (the step 4 reader).
+2. **Key and glass in one frame.** The contact drop after a toggle covers a
+   contact down or releasing in that frame only. Whether the GT911 reports the
+   key bit and a glass contact in one frame is unmeasured. A thumb run that
+   unlocks with a thumb near the panel edge, looking for `touch tap at (0.99, ...)`
+   after the toggle, settles it.
+3. **No lower bound on the interval** (Android's 40 ms). Not needed so far: no
+   bounce seen. A bounce would now read as a double tap.
+4. **Timing is at the read, not at the press.** The late-press credit bounds
+   the error; it does not remove it.
 
 ## How other systems do it
 
@@ -468,8 +511,8 @@ Two things follow for this file.
   instead. Stamping the sample puts 300 ms back in play.
 - **`DOUBLE_TAP_MIN_TIME = 40` is what open question 3 is asking for**, and it is
   a lower bound on the interval rather than a refractory period after a resolved
-  gesture. A lower bound drops a bounce and keeps a fast third tap.
-  `HOME_KEY_REFRACTORY_MS` drops both.
+  gesture. A lower bound drops a bounce and keeps a fast third tap. The
+  refractory window dropped both; it went in T-266 step 5.
 
 ### The web platform
 
@@ -540,8 +583,9 @@ cancel.
 2. Gesture timing is measured from when the sample was taken.
 3. There is a way to say "do not make a gesture of this stream".
 
-`pumpHomeKey()` does none of the three. The proposed shape below is a return to
-the ordinary one, not a rewrite for elegance.
+Our home key does the third and not the first two: it runs on the loop and
+times the edges at the read ("One recogniser, 2026-12-14"). The proposed shape
+below is a return to the ordinary one, not a rewrite for elegance.
 
 ### What is ours, and not borrowed
 
@@ -556,7 +600,9 @@ read.
 
 ## The proposed shape
 
-**Not built.** Three layers, one vocabulary, a spec per key.
+**Not built as a whole.** For the home key, L2 exists in the app over the SDK's
+edges, without L0/L1's sample stamps ("One recogniser, 2026-12-14"). Three
+layers, one vocabulary, a spec per key.
 
 - **L0, level sources.** GPIO/ADC, the expander button, the GT911 key bit, touch
   contact, and app-injected virtual keys. They report a level and a sample time
@@ -602,10 +648,9 @@ unless marked otherwise.
    latched key turns the rider's *next screen touch* into a tap event seconds
    late. `[inferred]`
 3. **Blocking sub-loops eat resolved gestures.** `CrossPointWebServerActivity`
-   and `FontDownloadActivity` call `mappedInput.update()` themselves; each pump
-   resolves and clears the one-shot gesture flags, and only `Back` is read. The
-   home key's Select, the touch lock and the frontlight are lost for the whole
-   duration of those screens.
+   and `FontDownloadActivity` call `mappedInput.update()` themselves, and only
+   `Back` is read. The home key's double tap and hold are counted since
+   2026-12-14 and survive them; its Select still expires there.
 4. **The power-saving cadence drops short presses.** After three idle seconds the
    loop delay becomes 50 ms while the debounce needs the same state in two
    samples; a tap shorter than one gap is never committed. `[inferred]`

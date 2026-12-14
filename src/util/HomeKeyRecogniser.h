@@ -130,10 +130,14 @@ class HomeKeyRecogniser {
         // The press that completed a double tap, held on: it already did its job.
         note("hold_swallowed");
       } else if (tapSpentThisPress) {
-        // The SDK's latched hold after a missed up edge, from a press that was
-        // already turned into a tap. Measured 2026-09-05: one double tap locked
-        // the panel, selected, and lit the frontlight when a render let polling
-        // resume.
+        // A hold with no press edge since a tap. The SDK cannot produce it --
+        // a tap edge clears its down state (InputManager::pollGt911), and a
+        // hold needs that state -- so this is reachable only if a pump was
+        // skipped. Kept as a guard, not as the fix for the 2026-09-05 shape:
+        // there the RELEASE was lost, no tap edge came, and the latched hold
+        // that follows is indistinguishable from a real one by edges alone
+        // (both are a press edge and then silence). That stays open:
+        // docs/input-gestures.md, "One recogniser, 2026-12-14".
         note("hold_ignored");
       } else if (s.gesture == HomeKeyGesture::None) {
         s.gesture = HomeKeyGesture::LongPress;
