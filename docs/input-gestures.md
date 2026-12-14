@@ -393,7 +393,30 @@ input, buttons included. Which comes first is T-266's step 3 decision.
 | T5 S3 Pro board A | 1.1 s, every marker move | 143 ms | 22 in 21,426 samples |
 
 `RenderLock` waits stayed at zero. The 100 to 143 ms gaps are unnamed: the
-gap trace starts at 300 ms. The thumb count during marker moves is still to run.
+gap trace starts at 300 ms.
+
+`[measured]` Thumb, same build, same bench, one board at a time, 8 minutes each
+(`measurements/2026-12-14-thumb/`, the `*-step2-*` files):
+
+| | X4 Pro | T5 S3 Pro board A |
+|---|---|---|
+| double tap during marker moves | 38 of 40 (step 1: 12 of 19) | 20 of 20 (step 1: 15 of 21) |
+| second tap after the first | 144 to 352 ms | 179 to 412 ms |
+| worst loop gap over the run | 89 ms | 273 ms |
+| double tap to the `BTN` toggle line | 38 to 70 ms | 131 to 251 ms |
+
+**No miss was the loop.** Both X4 Pro misses are one tap of the pair landing on
+the panel edge (`touch tap at (0.99, 0.42)` and `(0.99, 0.49)`), not on the key;
+the key saw one tap and fired a Confirm. Nothing is lost between two reads any
+more: every key edge the GT911 raised was read.
+
+**The T5 S3 Pro's worst gaps are the toggle itself.** Nine of the ten gaps over
+200 ms end 14 to 20 ms after a `Home key: touch` line, and each starts at the
+second tap's read; the tenth, 211 ms, has no toggle near it and is unnamed. In between, `toggleTouchLock()` (`main.cpp`) runs
+`SETTINGS.saveToFile()` on the loop task: an SD write, 131 to 251 ms there
+against 38 to 70 ms on the X4 Pro. It costs nothing to the gesture, which has
+already resolved, and stays under step 3's 300 ms gate. Why the T5 S3 Pro's
+card write is three to four times slower is `[open]`.
 
 ### `CMD:LOOPGAP_ARM <ms>`: a hang leaves a coredump
 
