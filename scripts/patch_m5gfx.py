@@ -9,9 +9,10 @@ docs/t5s3-partial-refresh.md):
 1. Panel_EPD::task_update tracks the rows it armed since the panel last went
    idle and runs blit_dmabuf only inside that range. Outside it a row is all
    no-op, which is what blit_dmabuf would have produced.
-2. Bus_EPD::skipScanLine advances the gate with a bare CKV pulse, epdiy's I2S
-   shape exactly, after two real zero rows. Every gate row still gets its
-   pulse; only the transfer is skipped.
+2. Bus_EPD::skipScanLine advances the gate with a bare CKV pulse in epdiy's
+   I2S shape (CKV high about 4 us here, 4.5 us there; LE held low), after two
+   real zero rows. Every gate row still gets its pulse; only the transfer is
+   skipped.
 3. epd_min_pass_us puts a floor under the pass. The pass period is the dose a
    waveform step delivers, so a short scoped pass under-doses: changed text
    went grey with no floor and black at 34 ms. The driver sets the floor.
@@ -69,15 +70,18 @@ BUS_HPP_EDITS = [
 # A skipped row is a bare gate pulse, copied from epdiy's I2S path
 # (src/output_i2s/render_i2s.c, i2s_skip_row: pulse_ckv_ticks(45, 5), RMT at
 # 0.1 us a tick = 4.5 us high, 0.5 us low, LE held low as epdiy leaves it
-# after its latch pulse, and only after two real zero rows). The source latch
+# after its latch pulse, and only after two real zero rows). Here CKV is high
+# for delayMicroseconds(4) plus two GPIO writes, so about 4 us, not 4.5: that
+# is what was judged on the glass. The source latch
 # keeps the zeros the last transfer left, so the gate row it selects is driven
 # with a no-op. writeScanLine drops LE itself, and its ISR raises it again.
 #
-# The first version held CKV high 2 us and pulsed LE around it. On board B
-# (2026-12-14) that greyed changed text in every window while the same build
-# without the skip was clean: the gate driver evidently needs the longer high
-# time, and a missed shift offsets every row after the run. Do not shorten
-# the high time without judging text on the glass.
+# The first version held CKV high 2 us and raised LE after it. On board B
+# (2026-12-14) that greyed changed text in every window, with the 34 ms pass
+# floor on, while this pulse at the same floor drew it black. Which half did
+# it -- the short high time or the LE edge -- was not separated; a missed
+# gate shift offsets every row after the run, so either could. Do not change
+# the pulse without judging text on the glass.
 BUS_CPP_EDITS = [
     (
         "bool Bus_EPD::init(void)\n{",
