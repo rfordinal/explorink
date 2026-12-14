@@ -4687,7 +4687,14 @@ bool MapActivity::captureMenuBackdrop() {
   // A new menu owns the panel; a restore still pending from the last close
   // would paint the map under it, or over it.
   pendingBackdropRestore_ = false;
-  if (frameInFlight()) {
+  // A compose, not any work in flight: a queued or running panel push only
+  // READS the framebuffer, so copying out of it meanwhile is read against read,
+  // and a queued window's pixels are already there -- the copy is exactly what
+  // the glass is about to show. Gating on frameInFlight() here refused the
+  // backdrop for every menu opened during a marker push once those pushes moved
+  // to the render task (T-266 step 2), 0.6 s of every 2 on a moving map, and
+  // each such close paid the full card re-render (branch review, 2026-12-14).
+  if (composeInFlight()) {
     dropMenuBackdrop();
     return false;
   }
@@ -6896,7 +6903,15 @@ void MapActivity::servicePendingPaints() {
   memcpy(notice, pendingNotice_, sizeof(notice));
   pendingNotice_[0] = '\0';
   taskEXIT_CRITICAL(&mapFrameRequestSpinlock);
-  if (notice[0] != '\0') drawPinNotice(notice);
+  if (notice[0] != '\0') {
+    drawPinNotice(notice);
+    // One paint per tick, as for the restore above: the notice queued a push,
+    // and a popup painted after it in this same tick could be half drawn when
+    // that push starts -- on an X4 Pro the push then records the half popup as
+    // already on the glass (displayFinish() re-syncs the OLD plane from the
+    // whole framebuffer). The popup repaint waits for the next idle tick.
+    return;
+  }
 
   if (popupRepaintDueMs_ == 0) return;
   // Only if it is still open: a row callback may have closed it, and painting a
@@ -7160,10 +7175,14 @@ void MapActivity::requestFrame(FrameRequest kind, int32_t latE7, int32_t lonE7, 
   // included. Restoring afterwards would paste the old picture into the new
   // one, which is exactly the stale rectangle the backdrop rules exist to
   // prevent (T-266 step 2 review). Main task only, like the backdrop itself.
-  if (pendingBackdropRestore_) {
-    pendingBackdropRestore_ = false;
-    dropMenuBackdrop();
-  }
+  //
+  // Unconditionally, not only when a restore is pending: a backdrop still held
+  // by an open menu describes the frame this request is about to replace, and
+  // a later close would paste it over the new one. No path is known to request
+  // a frame under an open menu (loop() returns early while the popup is
+  // active); this keeps it so if one appears (branch review, 2026-12-14).
+  pendingBackdropRestore_ = false;
+  dropMenuBackdrop();
   taskENTER_CRITICAL(&mapFrameRequestSpinlock);
   // Last request wins. Three quick zoom presses used to paint three frames back
   // to back because each call site drew its own; they now coalesce into the one
@@ -7320,6 +7339,16 @@ void MapActivity::pushQueuedPanel() {
   }
   for (uint8_t i = 0; i < count; ++i) {
     const PanelWindow& win = windows[i];
+    // The heap again, here and now. Ssd1677Driver allocates the window's buffer
+    // inside displayBufferWindow(), and a refused allocation there aborts the
+    // device (2026-08-17, bad_alloc -> terminate). The caller checked
+    // windowRefreshAffordable() on the main task, but the push runs later, on
+    // this task, and a BLE map transfer can take the margin in between. A full
+    // refresh allocates nothing per window.
+    if (!windowRefreshAffordable(win.w, win.h)) {
+      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      return;
+    }
     // canDisplayWindow() said yes on the main task and the geometry has not
     // changed since, so a refusal here is a bug, not a state.
     if (!renderer.displayBufferWindow(win.x, win.y, win.w, win.h, win.site)) {
