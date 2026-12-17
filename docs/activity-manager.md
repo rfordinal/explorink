@@ -286,8 +286,11 @@ disinherit if no other mutexes are held"). As a mutex, this lock kept the lift
 for the rest of the compose: LoraService (3) through the SPI bus the SX1262
 shares with the card on a T5 S3 Pro held the loop task off for 765 ms
 (`input-gestures.md`, "On the boards, 2026-12-14"), and the NimBLE host
-(`configMAX_PRIORITIES - 4`) through HalStorage during a BLE map transfer would
-do the same on every board. `[read]` In the pinned IDF every inheritance hook
+(`configMAX_PRIORITIES - 4`, so 21) through HalStorage during a BLE map
+transfer held it off for 1,205 ms on a T5 S3 Pro board B, render task at 21 on
+base 1 (`input-gestures.md`, "The fix under a BLE push, 2026-12-17"); the
+transfer path is shared, so the shape is not specific to that board. After the
+change, 30 pushes showed no lifted render task. `[read]` In the pinned IDF every inheritance hook
 is gated on the queue being a mutex (`queue.c`, `queueQUEUE_IS_MUTEX` at the
 take, the inherit and the give), so a semaphore is never counted and releasing
 the card's lock drops what it lent.
