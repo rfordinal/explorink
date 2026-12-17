@@ -5223,7 +5223,7 @@ void loop() {
         // differed from the shipped one three ways at once; these knobs let
         // each be judged on the glass alone (t5s3-partial-refresh.md, 9c).
         //
-        //   CMD:EPDSKIP                 ->  EPDSKIP_OK:ckv=4 le=0 zero=2 lastfloor=1
+        //   CMD:EPDSKIP                 ->  EPDSKIP_OK:ckv=4 le=0 zero=2 lastfloor=0
         //   CMD:EPDSKIP <ckv_us 1-9> <le 0|1> <zero 1-2> <lastfloor 0|1>
         //
         // Defaults are what ships. Not persisted: a reboot restores them.

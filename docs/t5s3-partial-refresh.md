@@ -1580,34 +1580,38 @@ is epdiy's I2S `i2s_skip_row` (`src/output_i2s/render_i2s.c`, commit
 `42c1612`): `pulse_ckv_ticks(45, 5)` at 0.1 us a tick, LE left low, two zero
 rows first.
 
-**The first version is a recorded failure.** It held CKV high 2 us and pulsed
-LE around it. On board B every window greyed the text it changed: header clock
-and debug overlay letters alternated grey and black. Bisected on the glass,
-same procedure each time (clean map via `CMD:GOTO_MAP`, then moves):
+**The first pulse was blamed for grey text, and it was not the cause.** It held
+CKV high 2 us, raised LE after it, and skipped after **one** zero row instead of
+two (`20256f7d`, `latched_zero`). On board B the debug overlay letters
+alternated grey and black. Bisected on the glass:
 
-| build / mode | blit scoped | rows skipped | pass floor | text on the glass |
-|---|---|---|---|---|
-| whole panel (mode 0) | no | no | - | black |
-| band prep only (mode 1) | no | no | - | black |
-| `63596a0e`, mode 2 | yes | no | - | black |
-| `20256f7d`, mode 2, 2 us pulse | yes | yes | 34 ms | **grey** |
-| `7ea4c405`, mode 2, epdiy pulse | yes | yes | 34 ms | black |
-| `7ea4c405`, mode 2, epdiy pulse | yes | yes | none | **grey** |
+| build / mode | blit scoped | rows skipped | pass floor | clean frame first | text on the glass |
+|---|---|---|---|---|---|
+| whole panel (mode 0) | no | no | - | yes | black |
+| band prep only (mode 1) | no | no | - | yes | black |
+| `63596a0e`, mode 2 | yes | no | - | yes | black |
+| `20256f7d`, mode 2, 2 us pulse | yes | yes | 34 ms | **no** | grey |
+| `7ea4c405`, mode 2, epdiy pulse | yes | yes | 34 ms | yes | black |
+| `7ea4c405`, mode 2, epdiy pulse | yes | yes | none | yes | **grey** |
+| `cb1a476d`, 2 us pulse via `CMD:EPDSKIP 2 1 1 1` | yes | yes | 34 ms | yes | black, twice (6 and 20 moves, 2026-12-17) |
 
-So at the same 34 ms floor the first pulse greyed text and epdiy's did not, and
-without the floor even epdiy's pulse under-doses (9d). The first pulse differs
-in three ways at once -- CKV high 2 us against about 4, LE raised after it, and
-skipping after **one** zero row instead of two (`20256f7d`, `latched_zero`) --
-and which one lost the gate shift was not separated `[open]`. This sentence
-first named only two; the third was found reading `20256f7d` for the bisection. Do not change the
-pulse without judging text on the glass.
+The `20256f7d` row was read as "the pulse greys text" and the pulse was
+replaced by epdiy's shape. It was not a clean test: that run had no clean frame,
+and the run before it ended with four windows **without** the floor, which
+greyed the debug text. At 34 ms only the digits that changed were re-driven, so
+the old grey stayed on the glass. Repeated on 2026-12-17 with a clean frame and
+the same three differences put back by `CMD:EPDSKIP` on one binary, the text
+stayed black. **Under-dose from a short pass (9d) is the only cause shown.**
+epdiy's pulse stays because it is the reference shape and judged black; the
+2 us one would do. Rule for any glass bisection: a clean frame before every
+variant, or a grey left by the previous one is read as this one's.
 
 ### 9d. A pass may not be shorter than the table was tuned for
 
 On an active-matrix panel a pixel holds its source level from one gate pulse to
 the next, so **the pass period is the dose a waveform step delivers**. Skipping
 rows made a marker band's pass about 10 ms against 34-43 ms for a whole panel,
-and that left changed text grey (last row of the table above). The patch has a
+and that left changed text grey (the `none` row of the table above). The patch has a
 floor, `epd_min_pass_us`, set by `setLgfxMinPassUs`; the driver defaults it to
 **34 ms**, T-269's measured whole-panel pass at full clock, the length
 `kFastLut` was tuned at. Judged black at 34 ms.
@@ -1635,12 +1639,14 @@ said "net effect nil"; the table in 9e said otherwise the whole time.
 Two open points from the review of this pass (2026-12-14), neither judged on
 the glass:
 
-- **The floor also pads a frame's last pass.** That pass runs after every pixel
+- **The floor no longer pads a frame's last pass** (patch V6,
+  `epd_floor_last_pass` default false). That pass runs after every pixel
   finished, so it drives only no-ops (`blit_dmabuf` returns false only when no
-  pixel in the row was active), and the dose of the pass before it ended at its
-  own floor. Skipping the floor when `remain == false` would save most of one
-  pass, about 25-30 ms of the 435 ms. `[read off the code; needs a glass
-  check before it ships]`
+  pixel in the row was active), and the floor sits after the last row's write,
+  so no earlier row's dose changes. `[measured]` 2026-12-17, A/B on one binary
+  with `CMD:EPDSKIP`: panel task 386 -> 357 ms, driver wait 422-425 -> 389-395
+  ms on board A; 393-398 ms on board B over 20 windows. Text black, no trails,
+  judged on both boards.
 - **34 ms is the low end of the whole-panel 34-43 ms.** OpenTrailPaper pads to
   what the skipped rows would have cost instead, so a band here may get up to
   about a fifth less dose than a whole-panel frame on a slow-clock pass. Text

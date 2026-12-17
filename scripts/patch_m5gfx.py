@@ -16,9 +16,10 @@ docs/t5s3-partial-refresh.md):
 3. epd_min_pass_us puts a floor under the pass. The pass period is the dose a
    waveform step delivers, so a short scoped pass under-doses: changed text
    went grey with no floor and black at 34 ms. The driver sets the floor.
-   epd_floor_last_pass=false drops it on a frame's last pass, which drives
-   only no-ops (blit_dmabuf found no active pixel); on by default until that
-   is judged on the glass.
+   It is not applied to a frame's last pass (epd_floor_last_pass, default
+   false): that pass drives only no-ops (blit_dmabuf found no active pixel),
+   so padding it is dead time. Dropping it saved 29 ms of panel task a window
+   (386 -> 357 ms, boards A and B, 2026-12-17) with text judged black on both.
 
 What the skip buys: a floored pass no longer follows the CPU clock. An
 unskipped pass runs 34-43 ms with it, a floored one about 39 ms (426 ms over
@@ -45,7 +46,7 @@ PROJECT_DIR = Path(env.subst("$PROJECT_DIR"))  # noqa: F821
 # stacking new edits on old ones: delete .pio/libdeps/<env>/M5GFX and rebuild,
 # PlatformIO reinstalls it pristine.
 MARKER_PREFIX = "EXPLORINK_SCAN_SCOPE"
-MARKER = MARKER_PREFIX + "_V5"
+MARKER = MARKER_PREFIX + "_V6"
 
 HPP_EDITS = [
     (
@@ -97,12 +98,13 @@ BUS_HPP_EDITS = [
 # with a no-op. writeScanLine drops LE itself, and its ISR raises it again.
 #
 # The first version (20256f7d) held CKV high 2 us, raised LE after it, and
-# skipped after one zero row instead of two. On board B (2026-12-14) that
-# greyed changed text in every window, with the 34 ms pass floor on, while
-# this pulse at the same floor drew it black. Which of the three did it was
-# not separated; a missed gate shift offsets every row after the run, so any
-# could. epd_skip_ckv_us, epd_skip_le_raise and epd_skip_zero_rows exist so
-# CMD:EPDSKIP can put each back alone on a devel build. Do not change
+# skipped after one zero row instead of two. It was blamed for grey text on
+# board B; that test had no clean frame and carried grey left by windows run
+# without the pass floor. Put back with CMD:EPDSKIP 2 1 1 1 on 2026-12-17,
+# clean frame first, the text stayed black: the short pass was the cause,
+# not the pulse (docs/t5s3-partial-refresh.md, 9c). epdiy's shape stays as
+# the reference. epd_skip_ckv_us, epd_skip_le_raise and epd_skip_zero_rows
+# keep the three differences switchable on a bench build. Do not change
 # the pulse without judging text on the glass.
 BUS_CPP_EDITS = [
     (
@@ -157,7 +159,7 @@ CPP_EDITS = [
         "  volatile bool epd_scan_scope = false;\n"
         "  volatile uint32_t epd_min_pass_us = 0;\n"
         "  volatile uint32_t epd_skip_zero_rows = 2;\n"
-        "  volatile bool epd_floor_last_pass = true;\n"
+        "  volatile bool epd_floor_last_pass = false;\n"
         "  volatile uint32_t epd_last_passes = 0;\n"
         "  volatile uint32_t epd_last_blit_rows = 0;\n"
         "  volatile uint32_t epd_last_scan_us = 0;\n"
