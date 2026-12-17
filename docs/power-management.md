@@ -1646,7 +1646,8 @@ Shed (LoRa `ready=1` to `ready=0` and `CMD:LORA ON` refused, T5 S3 Pro only),
 Cut to "Battery empty" on the panel, the next power press refused in the boot
 log (`boot: cell 3150 mV ... boot refused`), the press after that booting to
 Home. **A real cell** crossed every threshold once, on `x4pro`, 2026-12-09 ("A
-real cell through the ladder: X4 Pro" below). On a T5 S3 Pro, not yet.
+real cell through the ladder: X4 Pro" below). On a T5 S3 Pro, not yet: the
+one try ended above Warn ("A real cell on a T5 S3 Pro: the first try" below).
 
 **Second pass the same day, after the review fixes** (firmware `aa77845c`, same
 three boards): an open map menu survives the popup (`t5s3pro-b`, `x4pro`);
@@ -1766,6 +1767,54 @@ full cell, 4286 mV.
 the cut, and the cell's resting voltage at any moment (every reading is under
 some load). A full cell with the cable in read `ext=0` at the start: see
 "External power is detected imperfectly" below.
+
+### A real cell on a T5 S3 Pro: the first try
+
+**Measured on board A, 2026-12-09 17:01 to 2026-12-10 09:44, and it never
+reached Warn.** Firmware `develop` `a302947c`, the build archived in the parent
+repo as `docs/firmware-builds/2026-12-09-t5s3pro-lowvolt-real-drain-boarda-a-hung-cpufreq-deadlock-at-3502mv`.
+Instrument: a host logger on a USB data link with no VBUS, sending
+`CMD:LOWVOLT` and `CMD:BATT GAUGE` once a minute. `mv` is the ladder's own
+sample; `volt_mv`, `curr_ma` and `rm_mah` are the BQ27220. Load: the map, GNSS
+on, LoRa on, frontlight 100 %, 174 to 211 mA out of the cell.
+
+| time | event | ladder `mv` | `rm_mah` |
+|---|---|---|---|
+| 12-09 17:01 | start, `rung=0 ext=0` | 4026 | 1477 |
+| 12-09 18:57 | a PWR press by a person slept the board | 3889 | 1127 |
+| 12-10 08:27 | woken (`reset=8`), same load restored | 3604 | 95 |
+| 12-10 09:12 | gauge reads empty: `rm_mah=0 soc_pct=0` | 3498 | 0 |
+| 12-10 09:13:54 | loop hung, 19 min silent | 3502 | 0 |
+| 12-10 ~09:32 | `POWERON` reset with a charger in, then unplugged | 3501 | 16 |
+| 12-10 09:44:35 | last sample on the cell; a charger went in at 09:45 | 3493 | 11 |
+
+`rung=0` on every sample. The lowest was 3493 mV, 43 mV above Warn. Near
+3.5 V the cell fell about 1 mV a minute at 200 mA (3541 to 3493 mV,
+09:36 to 09:44), so Warn was still tens of minutes away.
+
+What the run did prove:
+
+1. **The gauge says empty while the cell is not.** `rm_mah` hit 0 at
+   3498 mV, and the board then ran 30 more minutes on the cell without nearing
+   Warn. `fcc` had dropped from 1500 to 1372 mAh during the night's sleep,
+   which is the gauge relearning, not the cell losing a tenth of itself
+   overnight. This is the case for keying the ladder on millivolts.
+2. **The hang was the clock deadlock, not the low cell.** The last lines were
+   a group-age redraw and two `Restoring normal CPU frequency` lines one
+   millisecond apart, the signature of "Two tasks changing the clock deadlock
+   inside the Arduino core" below. `a302947c` predates that fix.
+3. **A hung loop disables the ladder.** `lowVoltTick()` runs from `loop()`
+   (`src/main.cpp`). A loop that stops takes no samples, so it never cuts, and
+   the hung board keeps draining the cell under load. Nothing watches the loop
+   in a release build (the same section: neither the task watchdog nor a panic
+   sees the deadlock). Below the ladder there is only the hardware floor
+   (parent `docs/BUGS.md`, BUG-040).
+
+**The ladder is still unproven on a T5 S3 Pro's real cell.** Next try: a build
+with the T-2145 rail cut and the clock fix, both on `develop` now. A board
+nobody touches, and the charge current pinned first (parent `docs/TODO.md`,
+T-2155): board A charged at 1.86 to 1.91 A, a 1.3C rate, after the hang
+(parent `docs/t5s3-power-path.md`, "The factory settings do not survive").
 
 ### Why a rung needs a minute, and why it never releases on voltage
 
@@ -2034,7 +2083,9 @@ BQ27220 gauge over `CMD:BATT GAUGE`. Put to sleep from the map with GNSS on,
 by a PWR press, 2026-12-09 18:57: 3889 mV under 181 mA load, `rm_mah` 1127,
 soc 76 %. Woken 2026-12-10 08:27 with `reset=8` (a deep-sleep wake): 3604 mV,
 `rm_mah` 95, soc 7 %. **About 1030 mAh in 13.5 h, about 76 mA average
-asleep.** The vendor's whole-board deep sleep is about 0.87 mA (read off a
+asleep.** The gauge relearned `fcc` from 1500 to 1372 mAh in the same night, so
+if it scaled `rm` with `fcc`, about 96 mAh of the drop is the recount, not
+charge spent (1127 x 128 / 1500): read it as 69 to 76 mA. The vendor's whole-board deep sleep is about 0.87 mA (read off a
 vendor photograph, parent `docs/power-test-runbook.md`). The frontlight was
 dark all night (maintainer, 2026-12-10).
 
@@ -2970,7 +3021,15 @@ T-266 step 2 wakes the render task on every marker move and made it minutes.
 **Fixed** by `HalPowerManager::freqMutex`, which serialises `setPowerSaving()`
 (`lib/hal/HalPowerManager.h`): the same two-board bench that hung in 4 minutes
 ran 20 clean minutes on it, a hang abort armed on both (`CMD:LOOPGAP_ARM`,
-`input-gestures.md`). Whether the 2026-10-30 board A freeze on the map
+`input-gestures.md`). **`develop` reached it before T-266 too**, four days
+earlier: board A, `a302947c`, 2026-12-10 09:13:54, on the map with no input at
+all, during a real-cell drain at 3502 mV. The last lines are a group-age
+redraw and two `Restoring normal CPU frequency` lines one millisecond apart:
+two tasks in the restore branch at once. Which call the loop task's half came
+from is not in the log. 19 min silent,
+USB still enumerated, no reset until a `POWERON` with a charger in. `[log
+signature; a hang writes no coredump]` ("A real cell on a T5 S3 Pro: the first
+try" above). Whether the 2026-10-30 board A freeze on the map
 was this deadlock is `[open]`: same symptom, no coredump. Evidence and both
 stacks: parent repo `docs/crashes/2026-12-14-t5s3pro-a-step2-hang/`.
 
