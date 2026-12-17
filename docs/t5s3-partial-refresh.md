@@ -11,8 +11,9 @@ panel: **FastEPD** (bitbank2, <https://github.com/bitbank2/FastEPD>; notes in
 `docs/prior-art-opentrailpaper.md` in the parent repo).
 
 **Built and measured on 2026-12-14: section 9.** A marker window on this board
-now costs about 435 ms against about 1,000 ms for the whole-panel path it
-replaced, measured on board B and judged on the glass. Sections 1-8 are the investigation that led there and are
+now costs about 400 ms against about 1,000 ms for the whole-panel path it
+replaced (435 ms until the last pass lost its floor, 2026-12-17), measured on
+boards A and B and judged on the glass. Sections 1-8 are the investigation that led there and are
 kept as written, with the claims section 9 refuted marked in place. Nothing
 else here is measured on hardware except where the line says so. **Every claim below survived an adversarial pass on 2026-09-07**;
 where that pass corrected an earlier version of this doc, the correction is in
@@ -1519,7 +1520,7 @@ The panel achieves 16 grey levels (0-15, where 0=white, 15=black) through the LU
 - **Grey-level fidelity in the sparse Mode 17 encoding vs Mode 5's full encoding**: whether the reduced LUT precision in Mode 17 is visible on the panel or purely an implementation detail.
 - **Cold performance**: Modes 1-5 specify temperature range 20-30°C, so Mode 17's 550 ms and Mode 2's 1570 ms both degrade below 20°C, per vendor statement in docs/panel-ed047tc1.md. No measurement exists.
 
-## 9. Built: a window costs about 435 ms, 2026-12-14
+## 9. Built: a window costs about 400 ms, 2026-12-14
 
 Branch `t5s3-partial-window` (firmware and `freeink-sdk`), forked from
 `release/lilygo-t5-s3-pro` with `develop` merged in. Measured on **board B**
@@ -1666,6 +1667,7 @@ each, `epd_fast`:
 | band prep, scoped blit, no skip (`63596a0e`) | 7 ms | 500-525 ms | about 520 ms |
 | **final: band, skip, 34 ms floor** | **7 ms** | **426 ms** | **about 435 ms** |
 | skip, no floor (under-doses, rejected) | 7 ms | 152 ms | about 160 ms |
+| **V6, no floor on the last pass** (`c1c86600`, 2026-12-17) | **7 ms** | **394-395 ms** | **about 400 ms** |
 
 The whole-panel prep varied 160-440 ms on the same frame: the CPU drops to
 80 MHz between commands (`[PWR] Going to low-power mode`), section 3's open
@@ -1716,4 +1718,9 @@ that branch's notes call reproducible only with its queued window pushes.
 `docs/crashes/2026-12-14-t5s3pro-a-cpufreq-deadlock/`. `[log signature; no
 coredump, a hang writes none]`
 
-**Not covered.** Board B's sleep to Home, and cold glass on either board.
+**Board B, sleep to Home, 2026-12-17** (V6, `c1c86600`): slept by the BOOT
+hold, woken by BOOT, Home shows the small imprint board B has always shown
+after a full-screen solid (parent `docs/devices/lilygo-t5-s3-pro.md`, row 10),
+judged no worse than before by the maintainer. Board A's Home was clean.
+
+**Not covered.** Cold glass on either board (parent T-503).
