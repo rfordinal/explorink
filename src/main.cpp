@@ -5219,9 +5219,10 @@ void loop() {
 #ifdef ENABLE_EPDSKIP_CMD
       } else if (cmd == "EPDSKIP" || cmd.startsWith("EPDSKIP ")) {
         // The skipped-row pulse and the last-pass floor, switchable on one
-        // binary. The first skip pulse greyed changed text on board B and
-        // differed from the shipped one three ways at once; these knobs let
-        // each be judged on the glass alone (t5s3-partial-refresh.md, 9c).
+        // binary. The first skip pulse was blamed for grey text on board B and
+        // differs from the shipped one three ways; put back with these knobs
+        // and a clean frame first it drew black, so the short pass was the
+        // cause (t5s3-partial-refresh.md, 9c). Kept for the next glass check.
         //
         //   CMD:EPDSKIP                 ->  EPDSKIP_OK:ckv=4 le=0 zero=2 lastfloor=0
         //   CMD:EPDSKIP <ckv_us 1-9> <le 0|1> <zero 1-2> <lastfloor 0|1>
