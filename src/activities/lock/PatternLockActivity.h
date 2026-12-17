@@ -161,7 +161,7 @@ class PatternLockActivity final : public Activity {
     // **It can run while the ActivityManager holds the render lock** -- the exit
     // path calls it from onExit(), and the manager's Pop branch takes a
     // `RenderLock` before destroying an activity (`ActivityManager.cpp`). That
-    // mutex is not recursive, so a callback that repaints -- `requestUpdateAndWait()`,
+    // lock is not recursive, so a callback that repaints -- `requestUpdateAndWait()`,
     // or taking its own RenderLock -- deadlocks the device. Count, persist, and
     // return; draw on the next frame.
     std::function<void()> onEntryEnded = nullptr;
