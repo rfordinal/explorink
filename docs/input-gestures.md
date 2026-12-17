@@ -544,6 +544,12 @@ So the gap needs radio traffic during a tile read, which is why it is rare and
 why no bench without a mesh around showed it. Any board where the card shares
 a bus with a radio that runs above priority 1 has the same shape.
 
+**Point 4 is gone since T-2154: `RenderLock` is a binary semaphore**
+(`activity-manager.md`, "RenderLock is a semaphore"). A semaphore is not
+counted as a held mutex, so the render task's lift ends with the bus transfer
+that caused it instead of with the compose. `[read]` off the pinned FreeRTOS;
+the measurement is below.
+
 `[measured]` The fix on three boards, `5c6a25b9`, marker bench (`pos` every
 2 s), no thumb:
 
@@ -589,9 +595,10 @@ radio. Two limits, both found by the review of that change:
    HalStorage's mutex (`MapTransferReceiver.h`, "Threading"), the mutex the
    render task takes for every tile read. A transfer that meets a compose
    leaves the render task at the host's priority for the rest of it, on every
-   board, and no loop priority short of WiFi's covers that. The real fix is the
-   render task not holding `RenderLock` as a mutex across its card reads, so
-   that releasing the card's lock also drops what it inherited. `[open]`
+   board, and no loop priority short of WiFi's covers that. Fixed at the
+   source in T-2154: `RenderLock` is a semaphore, so releasing the card's lock
+   drops what it lent (`activity-manager.md`, "RenderLock is a semaphore").
+   Measured below, "The fix under a BLE push, 2026-12-17".
 2. **A spin that only calls `yield()` now starves the render task.** At 3,
    `yield()` hands the core to nothing below. The end of `loop()` sleeps a tick
    instead; `CrossPointWebServerActivity`'s `handleClient()` loop still yields,
@@ -600,6 +607,45 @@ radio. Two limits, both found by the review of that change:
 
 This gap is over step 3's 300 ms gate. The 10 double taps of that run still all
 toggled; a double tap made inside such a gap collapses to one edge.
+
+### The fix under a BLE push, 2026-12-17
+
+`[measured]` T5 S3 Pro board B, z13, marker bench (`pos` every 2 s) with a
+300 KB `blepush.py` repeated beside it, 720 s and 15 pushes per run
+(`measurements/2026-12-17-t2154-ble-push/`):
+
+| build | worst loop gap | over 300 ms | `GAPTRACE` |
+|---|---|---|---|
+| `502ce406`, mutex | 1,205 ms | 1 | `ActivityManager/21/1`, loop ready at 3, in `delay()` |
+| `3d981a58`, semaphore, run 1 | 500 ms | 1 | `loopTask/21/3`, running |
+| `3d981a58`, semaphore, run 2 | 253 ms | none | none |
+
+**Before: the T-2154 shape, caught.** The 1,205 ms gap starts 13 ms before a
+transfer's `MAPXFER done`, while a compose is reading tiles. `[read]` off the
+timing and the 21, which only the NimBLE host runs at: the host task's
+finish (CRC read-back, rename, delete of the aside, all under HalStorage's mutex,
+`MapTransferReceiver.cpp`, the end of the finish path) met a tile read, and the render
+task took the host's 21 through that mutex and kept it until the compose ended
+1.2 s later (`render 1485 ms ... 1395 ms in the card`). The loop sat ready at 3
+the whole time.
+
+**After: no gap over 300 ms names a lifted render task in 30 pushes.**
+Consistent with the fix, not proof: at the mutex build's rate of 1 in 15, zero
+in 30 happens by chance about 13 % of the time ((14/15)^30), and `GAPTRACE`
+starts at 300 ms, so a shorter lift is invisible to it. The fix rests on the
+pinned `queue.c` (`activity-manager.md`, "RenderLock is a semaphore").
+
+**But one 500 ms gap of another shape remains, `[open]`.** Run 1, 27 ms before a
+`MAPXFER done`: the task on the loop's core is the loop itself, *running* at 21
+on base 3. So the loop held a mutex the host task waited for. It went 500 ms
+unsampled and was running at the one trace point, 312 ms in; whether it ran the
+whole time or blocked first is unknown. It is not starvation, and no addresses are kept for a
+running task (`DebugTouchLog.h`, `startGapWatch`), so what the loop was doing is
+unnamed. The log is silent between a marker move 1.4 s earlier and the `done`
+(`t5s3pro-b-after-run1-gap-500ms.log`). Once in 30 pushes; run 2 had none. To
+settle it: the same bench with a trace that samples the loop's PC from the
+other core while it runs, or timing around each HalStorage call made on the
+loop.
 
 ## How other systems do it
 

@@ -1,0 +1,11 @@
+1797520252.636 >>> pos 48.42900 17.39900
+1797520252.765 [122121] [DBG] [MAPCON] rx: pos 48.42900 17.39900
+1797520252.765 <OK
+1797520252.765 [122123] [DBG] [MAP] marker move to 455,155 (h0 rel 0), 5/12 before a clean frame
+1797520254.567 [124004] [INF] [MAPXFER] done /explorink/t2154/push.bin, 307200 bytes, crc 5c294941, host task stack free 2572
+1797520254.568 [124027] [DBG] [BLEPOS] transfer status unsubscribed
+1797520254.637 >>> pos 48.42900 17.40300
+1797520254.768 [124117] [DBG] [MAPCON] rx: pos 48.42900 17.40300
+1797520254.768 <OK
+1797520254.768 [124118] [DBG] [MAP] fix #50 re-anchors: at 554,155, heading 0 vs frame's 0, 5 moves in -- keep-in
+1797520254.768 [124119] [DBG] [MAP] renderViewport start: lat=484290000 lon=174030000 heading=0 seq=50
