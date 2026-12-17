@@ -621,20 +621,25 @@ toggled; a double tap made inside such a gap collapses to one edge.
 | `3d981a58`, semaphore, run 2 | 253 ms | none | none |
 
 **Before: the T-2154 shape, caught.** The 1,205 ms gap starts 13 ms before a
-transfer's `MAPXFER done`, while a compose is reading tiles. The host task's
+transfer's `MAPXFER done`, while a compose is reading tiles. `[read]` off the
+timing and the 21, which only the NimBLE host runs at: the host task's
 finish (CRC read-back, rename, delete of the aside, all under HalStorage's mutex,
 `MapTransferReceiver.cpp`, the end of the finish path) met a tile read, and the render
 task took the host's 21 through that mutex and kept it until the compose ended
 1.2 s later (`render 1485 ms ... 1395 ms in the card`). The loop sat ready at 3
 the whole time.
 
-**After: that shape does not occur in 30 pushes.** No `GAPTRACE` row names the
-render task above its base priority.
+**After: no gap over 300 ms names a lifted render task in 30 pushes.**
+Consistent with the fix, not proof: at the mutex build's rate of 1 in 15, zero
+in 30 happens by chance about 13 % of the time ((14/15)^30), and `GAPTRACE`
+starts at 300 ms, so a shorter lift is invisible to it. The fix rests on the
+pinned `queue.c` (`activity-manager.md`, "RenderLock is a semaphore").
 
 **But one 500 ms gap of another shape remains, `[open]`.** Run 1, 27 ms before a
 `MAPXFER done`: the task on the loop's core is the loop itself, *running* at 21
-on base 3. So the loop held a mutex the host task waited for, and its own
-iteration took 500 ms. It is not starvation, and no addresses are kept for a
+on base 3. So the loop held a mutex the host task waited for. It went 500 ms
+unsampled and was running at the one trace point, 312 ms in; whether it ran the
+whole time or blocked first is unknown. It is not starvation, and no addresses are kept for a
 running task (`DebugTouchLog.h`, `startGapWatch`), so what the loop was doing is
 unnamed. The log is silent between a marker move 1.4 s earlier and the `done`
 (`t5s3pro-b-after-run1-gap-500ms.log`). Once in 30 pushes; run 2 had none. To
