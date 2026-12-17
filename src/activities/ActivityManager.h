@@ -82,9 +82,33 @@ class ActivityManager {
   // Note: only one waiting task is supported at a time
   TaskHandle_t waitingTaskHandle = nullptr;
 
-  // Mutex to protect rendering operations from race conditions
-  // Must only be used via RenderLock
-  SemaphoreHandle_t renderingMutex = nullptr;
+  // Guards rendering against the main task. Must only be used via RenderLock.
+  //
+  // A binary semaphore with our own holder, NOT a FreeRTOS mutex, and that is
+  // the point (T-2154). The render task holds this for a whole compose and takes
+  // the card's locks inside it (HalStorage's mutex, the SPI bus lock). A
+  // higher-priority task waiting on one of those -- LoraService (3) through the
+  // SPI bus the SX1262 shares with the card on a T5 S3 Pro, the NimBLE host
+  // through HalStorage during a BLE map transfer -- lifts the render task, and
+  // FreeRTOS gives the priority back only once the holder holds no mutex at all
+  // (tasks.c, xTaskPriorityDisinherit, "Only disinherit if no other mutexes are
+  // held"). As a mutex this lock kept the lifted priority until the compose
+  // ended and held the loop task off for 765 ms (docs/input-gestures.md, "On the
+  // boards, 2026-12-14"). A semaphore is not counted in uxMutexesHeld, so the
+  // card's lock going back drops what it lent.
+  //
+  // What a mutex gave and this does not: priority inheritance for a task that
+  // waits HERE. Only the loop task and the render task take this lock, and the
+  // loop (priority 3) waiting on the render task (1) is blocked, so the render
+  // task has the core unless a task between them is busy on it -- none runs on
+  // the loop's core today (docs/activity-manager.md, "RenderLock is a
+  // semaphore").
+  SemaphoreHandle_t renderingSemaphore = nullptr;
+  // Who holds renderingSemaphore, for requestUpdateAndWait()'s deadlock check:
+  // a semaphore has no owner of its own (xSemaphoreGetMutexHolder answers only
+  // for a mutex). Written by the holder only, after its take and before its
+  // give.
+  std::atomic<TaskHandle_t> renderingHolder{nullptr};
 
   // Whether to trigger a render after the current loop()
   // This variable must only be set by the main loop, to avoid race conditions
@@ -100,8 +124,11 @@ class ActivityManager {
   bool updatePending() const { return requestedUpdate.load(); }
 
   explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
-    assert(renderingMutex != nullptr && "Failed to create rendering mutex");
+      : renderer(renderer), mappedInput(mappedInput), renderingSemaphore(xSemaphoreCreateBinary()) {
+    assert(renderingSemaphore != nullptr && "Failed to create rendering semaphore");
+    // A binary semaphore is created empty; a mutex is created free. Give once
+    // so the first RenderLock does not wait forever.
+    xSemaphoreGive(renderingSemaphore);
     stackActivities.reserve(10);
   }
   ~ActivityManager() { assert(false); /* should never be called */ };

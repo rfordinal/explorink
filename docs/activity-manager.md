@@ -7,8 +7,8 @@ This document explains the refactoring from the original per-activity render tas
 | Aspect | Old Model | New Model |
 |--------|-----------|-----------|
 | Render task | One per activity (8KB stack each) | Single shared task in `ActivityManager` |
-| Render mutex | Per-activity `renderingMutex` | Single global mutex in `ActivityManager` |
-| `RenderLock` | Inner class of `Activity` | Standalone class, acquires global mutex |
+| Render lock | Per-activity `renderingMutex` | Single global binary semaphore in `ActivityManager` (`renderingSemaphore`, a mutex until T-2154) |
+| `RenderLock` | Inner class of `Activity` | Standalone class, takes the global render lock |
 | Subactivities | `ActivityWithSubactivity` base class | Activity stack managed by `ActivityManager` |
 | Navigation | Free functions in `main.cpp` | `activityManager.goHome()`, `goToReader()`, etc. |
 | Subactivity results | Callback lambdas stored in parent | `startActivityForResult()` / `setResult()` / `finish()` |
@@ -257,7 +257,7 @@ There are two tasks relevant to the activity system:
 │ Runs:                │     │ Runs:                    │
 │ - gpio.update()      │     │ - ulTaskNotifyTake()     │
 │ - activity->loop()   │     │   (blocks until notified)│
-│ - pending actions    │     │ - RenderLock (mutex)     │
+│ - pending actions    │     │ - RenderLock (semaphore) │
 │ - sleep/power mgmt   │     │ - activity->render()     │
 │ - requestUpdate →────┼─────┼─► xTaskNotify()          │
 │   (end of loop)      │     │                          │
@@ -270,9 +270,50 @@ The X4 Pro and the T5 S3 Pro are dual-core S3s, and the reasoning does not chang
 
 Do not use `xTaskCreate` inside activities. If you have a use case that seems to require a background task, open a discussion to propose a lifecycle-aware `Worker` abstraction first.
 
-### The Render Mutex and RenderLock
+### The render lock and RenderLock
 
-A single FreeRTOS mutex (`renderingMutex`) protects shared state between `loop()` and `render()`. Since these run on different tasks, any state read by `render()` and written by `loop()` must be guarded.
+One lock (`renderingSemaphore`) protects shared state between `loop()` and `render()`. Since these run on different tasks, any state read by `render()` and written by `loop()` must be guarded.
+
+### RenderLock is a semaphore
+
+**A binary semaphore with our own holder (`renderingHolder`), not a FreeRTOS
+mutex, since T-2154 (2026-12-14). Do not turn it back into a mutex.** The render
+task holds it for a whole compose and takes the card's locks inside it
+(HalStorage's mutex, the SPI bus lock). A higher-priority waiter on one of those
+lifts the render task, and FreeRTOS gives the priority back only once the
+holder holds no mutex at all (`tasks.c`, `xTaskPriorityDisinherit`, "Only
+disinherit if no other mutexes are held"). As a mutex, this lock kept the lift
+for the rest of the compose: LoraService (3) through the SPI bus the SX1262
+shares with the card on a T5 S3 Pro held the loop task off for 765 ms
+(`input-gestures.md`, "On the boards, 2026-12-14"), and the NimBLE host
+(`configMAX_PRIORITIES - 4`, so 21) through HalStorage during a BLE map
+transfer held it off for 1,205 ms on a T5 S3 Pro board B, render task at 21 on
+base 1 (`input-gestures.md`, "The fix under a BLE push, 2026-12-17"); the
+transfer path is shared, so the shape is not specific to that board. After the
+change, 30 pushes showed no lifted render task. `[read]` In the pinned IDF every inheritance hook
+is gated on the queue being a mutex (`queue.c`, `queueQUEUE_IS_MUTEX` at the
+take, the inherit and the give), so a semaphore is never counted and releasing
+the card's lock drops what it lent.
+
+What a mutex gave and this does not:
+
+- **Inheritance for a task waiting on RenderLock itself.** Only `loopTask` and
+  the render task take it (every construction checked, 2026-12-14). The loop
+  (priority 3) waiting on the render task (1) is blocked, so the render task
+  has the core unless something between them is busy there, and no app or SDK
+  task at 2 or 3 runs on the loop's core today. A task added there would
+  stretch that wait; check this before adding one.
+- **An owner.** `xSemaphoreGetMutexHolder` answers only for a mutex, so
+  `renderingHolder` is stored after the take and cleared before the give, for
+  `requestUpdateAndWait()`'s "caller holds the lock" check.
+- **The assert on a give from a non-holder.** A mutex give from another task
+  tripped `configASSERT` in `xTaskPriorityDisinherit`; a semaphore give from
+  anyone succeeds. `RenderLock` gives only what it took, and nothing else may
+  touch the semaphore.
+
+It is still not recursive: a nested `RenderLock` on one task deadlocks, as it
+did. The simulator's old lock was a `std::recursive_mutex` and let that pass;
+its binary semaphore does not.
 
 `RenderLock` is an RAII wrapper:
 
@@ -281,9 +322,9 @@ A single FreeRTOS mutex (`renderingMutex`) protects shared state between `loop()
 class RenderLock {
   bool isLocked = false;
 public:
-  explicit RenderLock();           // acquires activityManager.renderingMutex
+  explicit RenderLock();           // takes activityManager.renderingSemaphore
   explicit RenderLock(Activity&);  // same — Activity& param kept for compatibility
-  ~RenderLock();                   // releases mutex if still held
+  ~RenderLock();                   // gives it back if still held
   void unlock();                   // early release
 };
 ```
@@ -315,7 +356,7 @@ void MyActivity::render(RenderLock&&) {
 ```text
 Main Task                    Render Task
 ──────────                   ───────────
-RenderLock lock;             (blocked on mutex)
+RenderLock lock;             (blocked on the lock)
 requestUpdateAndWait();
   → notify render task
   → block waiting for

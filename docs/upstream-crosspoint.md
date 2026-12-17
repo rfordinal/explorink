@@ -111,7 +111,7 @@ Read while planning T-266 (home-key gestures), not as a review of a range.
 | Verdict | Commit | Why |
 |---|---|---|
 | **idea** | `32f2b2aa` "add home button shortcuts" (#3516), `src/util/HomeButtonInput.h` | Its second-contact rule: a press that goes down inside the double-tap window keeps the double tap alive until its release. Ours decides on that press instead, as Android does, which holds the same rule in a stronger form (`HomeKeyRecogniser.h`; `input-gestures.md`, "One recogniser, 2026-12-14"). The code is theirs; we wrote our own |
-| **idea** | `10cb2c3b` "avoid main-loop contention during EPUB rendering" (#3652) | The main loop tries the render lock without waiting. Our T-266 step 2 solved the same wait a different way, by moving the panel push to the render task (`activity-manager.md`, "What still runs on the main task"). Worth comparing when the next pass reaches it |
+| **idea** | `10cb2c3b` "avoid main-loop contention during EPUB rendering" (#3652) | The main loop tries the render lock without waiting. Our T-266 step 2 solved the same wait a different way, by moving the panel push to the render task (`activity-manager.md`, "What still runs on the main task"). Re-read for T-2154: upstream `master` (`42d58daa`) still makes the render lock a mutex (`xSemaphoreCreateMutex`, render task and loop at priority 1), and a try-lock does not change what a waiter on the card's locks does to the holder. Ours is a binary semaphore since T-2154 (`activity-manager.md`, "RenderLock is a semaphore"). Same latent shape upstream; whether any of their tasks above 1 takes the card's locks is unread |
 
 **`docs/upstream-reviewed.sha` stays where it is**, for the same reason as the
 read below: two commits, not a range.
