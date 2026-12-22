@@ -410,8 +410,9 @@ cost of the setting being deliberately absent from `SettingsList`.
 `GPGSV` and `GLGSV` both, and an `inview` of 19 was measured as 10 GPS plus 9
 GLONASS ([`gnss.md`](gnss.md), "GPS and GLONASS in this configuration"), so
 "GPS" would misname the very count the toggle turns on. The row is behind `#ifdef
-ENABLE_GNSS_CMD`, which is set in `env:t5s3pro` and in no other env and today
-means "this build has a receiver" (`src/GnssAccess.h`) -- so an X4 or X4 Pro
+FREEINK_CAP_GNSS`, set in `env:t5s3pro` and `env:gh_release_t5s3pro` and in no
+other env, meaning "this build has a receiver" (`src/GnssAccess.h`; it was
+`ENABLE_GNSS_CMD` until 0.3.0) -- so an X4 or X4 Pro
 build does not compile it and no rider gets a toggle for hardware that is not
 there. That is the board condition the field's own comment had been asking for.
 

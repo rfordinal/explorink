@@ -162,7 +162,7 @@ cares about: the phone is spending mobile data on their behalf right now. See
 
 ## The GNSS glyph, three states (2026-09-01)
 
-**Only on a build with `ENABLE_GNSS_CMD`** -- the LilyGo T5 S3 Pro today. The X4
+**Only on a build with `FREEINK_CAP_GNSS`** -- the LilyGo T5 S3 Pro today, bench and release env. The X4
 and the X4 Pro have no receiver, so the slot is not compiled in at all rather
 than drawn empty: an always-present icon that always says the same thing would
 eat a place name's width to report nothing.
