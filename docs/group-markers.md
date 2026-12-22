@@ -479,9 +479,11 @@ Two flags, and both are off by default:
 - `-DENABLE_GROUP_CMD=1` -- the console commands. Needs the first one, and says
   so with an `#error` if it does not get it.
 
-On in `env:t5s3pro` and `env:simulator`. **Off everywhere else**, including
-every release environment and every C3 build -- the X4 and the X3 share one
-binary, and the X3 is the device that cannot afford the DRAM.
+On in `env:t5s3pro` and `env:simulator`, and the first one (the markers, not
+the console) in `env:gh_release_t5s3pro` since 0.3.0: 0.2.3 published the
+layer from the bring-up env, and a release never carries less than the one
+before. **Off everywhere else**, including every C3 build -- the X4 and the X3
+share one binary, and the X3 is the device that cannot afford the DRAM.
 
 **A board carries the layer only if something on it feeds the layer.** Today
 that is LoRa, so the T5 S3 Pro. `env:x4pro` had both flags from the 2026-09-16
@@ -597,7 +599,7 @@ toggles, with nothing on the panel explaining it. The files are all still on
 the card under `/explorink/team`; nothing is deleted.
 
 Also: the settings half is compiled only where `ENABLE_GROUP_MARKERS` is,
-which is no release env. A card that passes through a release build between
+which is the T5 S3 Pro and no other board's release env. A card that passes through a release build between
 two devel builds has its `mapTeam*` keys dropped by that build's first save
 and arrives with nothing to migrate.
 

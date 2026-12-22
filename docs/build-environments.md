@@ -20,7 +20,7 @@ is marked as such.
 | `t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=2` | bring-up and bench on the non-Xteink validation board. **Not publishable** since 0.3.0; it was the published T5 build through 0.2.3 (T-2091). Adds `CMD:LIGHT` and `CMD:GNSS`, neither of which is in any other env. See [`lilygo-t5s3-bringup.md`](lilygo-t5s3-bringup.md) and [`gnss.md`](gnss.md) |
 | `x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Pro. Carries `CMD:SETTING`, `CMD:BUTTON` and `CMD:TOUCHLOG`, so it is **not publishable** |
 | `gh_release_x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=1` | the X4 Pro build that goes on GitHub and into the browser flasher. Added 2026-09-14 |
-| `gh_release_t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=1` | the T5 S3 Pro build that is published, since 0.3.0. Extends `t5s3pro`, replaces its flags whole: the receiver (`FREEINK_CAP_GNSS`) and no console, no LoRa mesh, no group markers, no wallet |
+| `gh_release_t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=1` | the T5 S3 Pro build that is published, since 0.3.0. Extends `t5s3pro`, replaces its flags whole: the receiver (`FREEINK_CAP_GNSS`), the radio (`FREEINK_CAP_LORA`), the LoRa mesh and the group markers; no console, no wallet |
 
 **The document wallet is in the three dev envs only** (`default`, `x4pro`,
 `t5s3pro`; `ENABLE_WALLET`). No release env carries it. [`branching.md`](branching.md),
@@ -168,11 +168,27 @@ T5 S3 Pro's GNSS receiver sat behind `ENABLE_GNSS_CMD`, the flag of the
 `CMD:GNSS` console, so a release env could get the receiver only by shipping a
 command whose reply is the rider's exact position. Split for 0.3.0:
 `FREEINK_CAP_GNSS` is the receiver (position source, wait screen, GNSS time,
-the sleep rail cut), and `ENABLE_GNSS_CMD` is the bench half on top of it
-(`CMD:GNSS`, the synthetic sky, the `gnss.csv` track log and its Settings row).
-`src/GnssAccess.h` has an `#error` for the console without the capability.
-Check the next capability that rides on a console flag the same way before a
-release env needs it.
+the sleep rail cut, the `gnss.csv` track log and its Settings row), and
+`ENABLE_GNSS_CMD` is the bench half on top of it (`CMD:GNSS`, the synthetic
+sky). `src/GnssAccess.h` has an `#error` for the console without the
+capability.
+
+**The LoRa radio was the second one.** The whole SX1262 service the mesh runs
+on (rail, start and stop, the service task, sleep parking) sat inside
+`ENABLE_LORA_CMD`, the `CMD:LORA` console's flag, so the first
+`gh_release_t5s3pro` candidate could not carry the mesh without the console
+and carried neither. Split the same way: `FREEINK_CAP_LORA` is the service,
+`ENABLE_LORA_CMD` is the console, the raw packet printout and ping/pong, and
+`src/main.cpp` `#error`s on the console or the mesh without the capability.
+
+**A release never carries less than the one before** (parent
+`docs/public-release.md`). That first candidate also dropped the group markers
+and the track log, on the strength of comments that said "never in a release
+env" -- written while the published image came from `t5s3pro`, so they had
+never held a release back. Parent `tools/release_feature_diff.py` compares the
+last published env's flags with the next one's and fails on a gone
+capability; a gone console flag it lists for reading, because both couplings
+above hid a capability behind one.
 
 **Moving code from a console flag to a capability flag moves its log lines into
 the release image too.** A release env logs at `LOG_LEVEL=1`, so every `LOG_INF`
@@ -197,12 +213,12 @@ chip-select line (`src/main.cpp`, `LOG_INF("SDBUS", ...)`). Measured
 2026-12-22: the published 0.2.3 T5 S3 Pro image matches 31 of these, the
 0.3.0 `gh_release_t5s3pro` image 0, and it is 518 kB smaller.
 
-**And `lib_ignore` is not inherited the way the flags are dropped.**
-`gh_release_t5s3pro` extends `t5s3pro`, which drops `LoraRadio` from base's
-`lib_ignore` for its console and mesh. Inherited as it was, the LDF compiled
-`LoraRadio.cpp` (it does not evaluate `#if`, so a gated `#include` still pulls
-the library) and the build failed on RadioLib's protected `getDeviceErrors()`.
-The release env takes `${base.lib_ignore}` back whole.
+**`LoraRadio` needs `RADIOLIB_LOW_LEVEL`, wherever it is compiled.** The LDF
+does not evaluate `#if`, so a gated `#include <LoraRadio.h>` still compiles the
+library, and `LoraRadio.cpp` calls RadioLib's `getDeviceErrors()`, protected
+without that flag. Measured 2026-12-22 on the radio-less first candidate: the
+build failed there. An env that drops `LoraRadio` from `lib_ignore` sets the
+flag; `gh_release_t5s3pro` does both, because the mesh drives the radio.
 
 ## Bench-only commands get their own flag, never `ENABLE_SERIAL_LOG`
 
