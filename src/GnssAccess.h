@@ -13,8 +13,9 @@
 // ENABLE_GNSS_CMD, the bring-up console's flag, so a release env could have
 // the receiver only by also shipping CMD:GNSS, whose reply is the rider's
 // exact position (parent docs/TODO.md, T-2091). ENABLE_GNSS_CMD now gates the
-// bench half alone: CMD:GNSS, the synthetic sky (GnssFakeSky.h) and the track
-// log (GnssLog.h). It implies this flag; the #error below holds that.
+// bench half alone: CMD:GNSS and the synthetic sky (GnssFakeSky.h). The track
+// log (GnssLog.h) is the rider's and rides on this flag. It implies this flag;
+// the #error below holds that.
 
 #if defined(ENABLE_GNSS_CMD) && !defined(FREEINK_CAP_GNSS)
 #error "ENABLE_GNSS_CMD is the console for a receiver: set FREEINK_CAP_GNSS too"
