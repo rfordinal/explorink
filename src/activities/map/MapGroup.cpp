@@ -157,7 +157,9 @@ IMapGroupSource::Edit MapGroup::groupAdd(std::string_view acr, std::string_view 
   if (!candidate.set(id, acr, name, true)) return Edit::Invalid;
   if (!GroupRosterFile::save(candidate)) return Edit::WriteFailed;
   roster_ = candidate;
-  LOG_INF(kLogTag, "added %.*s (%.*s)", static_cast<int>(acr.size()), acr.data(), static_cast<int>(id.size()),
+  // DBG: a member's acronym and id are theirs, and INF goes out over USB in a
+  // release image. The roster file is the record of who was added.
+  LOG_DBG(kLogTag, "added %.*s (%.*s)", static_cast<int>(acr.size()), acr.data(), static_cast<int>(id.size()),
           id.data());
   return Edit::Ok;
 }

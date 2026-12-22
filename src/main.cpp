@@ -2014,9 +2014,10 @@ bool loraPresenceSetMesh(bool on, bool& persisted) {
   SETTINGS.loraMeshOn = on ? 1 : 0;
   SETTINGS.saveToFile();
 
-  // Only this row's own screen can call it, so the screen holder follows the
-  // switch directly: turning the radio on from the list means it is wanted
-  // now, and turning it off means it is not.
+  // Called from the Group screen's row and the map menu's toggle
+  // (MapActivity.cpp), both a rider's press, so the screen holder follows the
+  // switch directly: turning the radio on means it is wanted now, and turning
+  // it off means it is not.
   loraPresenceHoldRadio(on);
   if (on && !gMeshRunning) return false;
   persisted = gMesh.identityPersisted();
@@ -4049,9 +4050,10 @@ void setup() {
   silentRebootTarget = 0;
 
 #ifdef FREEINK_CAP_LORA
-  // Before anything can reach CMD:LORA. The task idles on a semaphore until a
-  // console command turns the radio on, so creating it here costs 4 kB of
-  // stack on a devel build and nothing else.
+  // Before anything can reach the radio: the mesh (the Group screen, the map
+  // menu) or, on a devel build, CMD:LORA. The task idles on a semaphore until
+  // one of them turns the radio on, so creating it costs 4 kB of stack and
+  // nothing else on a board whose rider never does.
   loraServiceBegin();
 #endif
 
