@@ -22,8 +22,9 @@ struct GnssFix;
 // the persisted fix is one point, this is a trail -- and on a lost or stolen
 // device it is a record of where the rider went (parent CLAUDE.md, "Security").
 //
-// So two gates, not one: it is compiled only into a build that has a receiver
-// (ENABLE_GNSS_CMD, no release env has it), and inside that build it writes
+// So two gates, not one: it is compiled only into a bench build that has a
+// receiver (ENABLE_GNSS_CMD, which no release env sets; a release env with a
+// receiver has FREEINK_CAP_GNSS alone, GnssAccess.h), and inside that build it writes
 // nothing until `SETTINGS.mapGnssLog` is turned on deliberately. Turning it on
 // is a decision the rider makes for one measurement, not a default.
 //

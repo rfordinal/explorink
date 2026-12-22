@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
 
 #include <Gnss.h>
 #include <I18n.h>
@@ -165,4 +165,4 @@ class GnssAcquireActivity final : public Activity {
   Action selected_ = Action::OpenMap;
 };
 
-#endif  // ENABLE_GNSS_CMD
+#endif  // FREEINK_CAP_GNSS

@@ -316,14 +316,14 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
 #endif
 
     // --- Map ---
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
         // Where the map's position comes from: off (default) the phone over
         // BLE, on the receiver on this board (MapActivity::onEnter(), which
         // only calls gnssStart() when this is set).
         //
-        // Compiled in only where a receiver exists. ENABLE_GNSS_CMD is set in
-        // env:t5s3pro and nowhere else, and today it means "this build has a
-        // receiver" rather than anything about the console (GnssAccess.h). On an
+        // Compiled in only where a receiver exists. FREEINK_CAP_GNSS is set in
+        // env:t5s3pro and env:gh_release_t5s3pro and nowhere else, and it means
+        // "this build has a receiver", never the console (GnssAccess.h). On an
         // X4 or X4 Pro build there is no driver to switch to, so a row here
         // would be a toggle that does nothing.
         //
@@ -359,8 +359,13 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
                           {StrId::STR_GNSS_WAIT_NEVER, StrId::STR_GNSS_WAIT_2MIN, StrId::STR_GNSS_WAIT_5MIN,
                            StrId::STR_GNSS_WAIT_10MIN},
                           "mapGnssWaitLimit", StrId::STR_CAT_MAP),
-        // One CSV row per accepted fix to /explorink/gnss.csv (GnssLog.h). Same
-        // build gate and the same reason as the row above.
+#ifdef ENABLE_GNSS_CMD
+        // One CSV row per accepted fix to /explorink/gnss.csv (GnssLog.h).
+        // **Bench builds only since 0.3.0**, behind the console's flag and not
+        // the receiver's: a release env has the receiver and not this row. A
+        // track log on a card is a record of where the rider went, and a
+        // release build carries it only as a deliberate later decision (parent
+        // CLAUDE.md, "Security"), not because it rode in on the capability flag.
         //
         // **The label says "track" on purpose.** This writes where the rider
         // went, not a single point, so on a lost or stolen device the file is a
@@ -373,6 +378,7 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         // CMD:SETTING, so the one person who could turn it on was whoever had
         // the device on a desk. Reaching it is not the same as defaulting it on.
         SettingInfo::Toggle(StrId::STR_MAP_GNSS_LOG, &CrossPointSettings::mapGnssLog, "mapGnssLog", StrId::STR_CAT_MAP),
+#endif  // ENABLE_GNSS_CMD
 #endif
         // Off by default. On, the map screen asks the phone for a tile as soon
         // as it hatches one, and shows a transfer icon in the header while the

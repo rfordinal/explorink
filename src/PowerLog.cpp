@@ -47,7 +47,7 @@ constexpr const char* kHeader =
     // LgfxEpdDriver board.
     ",busy_full_ms,busy_half_ms,busy_fast_ms,busy_win_ms"
     ",win_marker,win_overlay,win_status,win_chrome,win_other,async_inline"
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
     // Appended, not inserted, so `build` keeps the position every earlier script
     // reads it at. Only on a build that has a receiver: powercsv.py maps fields
     // to names off the header line and the header is written once per boot
@@ -174,7 +174,7 @@ void PowerLog::tick(bool force) {
               static_cast<unsigned long>(s.windowBySite[static_cast<uint8_t>(PowerTelemetry::WindowSite::Other)]),
               static_cast<unsigned long>(s.asyncCompletedInline));
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // gnss_run first, because every other column here is meaningless without it:
   // the accessors answer 0 both when the receiver is stopped and when it is
   // running and seeing nothing, and those are not the same finding.

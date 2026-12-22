@@ -62,7 +62,7 @@ uint32_t MapGroup::utcNowOrZero() {
   // did know the time.
   uint32_t utc = 0;
   if (freeink::BlePositionServer::getInstance().utcNow(utc)) return utc;
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (gnss.running()) {
     const uint32_t gnssUtc = gnss.fix().utc;
     if (gnssUtc != 0) return gnssUtc;

@@ -38,7 +38,7 @@ struct PinShapeFrame;
 #include "activities/Activity.h"
 #include "components/OptionPopup.h"
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
 // A reference parameter needs no definition, and pulling GnssAccess.h in here
 // would put the driver's whole header into every translation unit that draws a
 // map screen. The definition arrives in MapActivity.cpp, which includes it.
@@ -476,14 +476,14 @@ class MapActivity final : public Activity,
   // viewport reset. Every fix channel goes through here -- the decision must not
   // be duplicated per channel.
   void applyFix(int32_t latE7, int32_t lonE7, uint8_t headingStep, uint8_t seq);
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // Reads the on-device receiver and feeds applyFix() when it has a sample this
   // activity has not seen. The third caller of applyFix(), next to the BLE
   // packet and the command console -- see the comment on the definition for why
   // that is the whole integration.
   void pollGnssFix();
 #endif
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // What the header row's GNSS glyph says. Three states, one Lucide glyph each
   // (locate-off, locate, locate-fixed).
   enum class GnssHeaderState : uint8_t { Off, Seeking, Fixed };
@@ -1506,7 +1506,7 @@ class MapActivity final : public Activity,
   // right now", so renderViewport() knows to keep the waiting banner up.
   bool showingPersistedFix_ = false;
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // True only when *this* activity powered the receiver's rail, so onExit()
   // cannot switch off a session somebody else started -- CMD:GNSS ON from the
   // host is the case that matters, since a bring-up run must survive a trip
