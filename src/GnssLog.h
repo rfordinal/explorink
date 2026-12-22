@@ -22,11 +22,12 @@ struct GnssFix;
 // the persisted fix is one point, this is a trail -- and on a lost or stolen
 // device it is a record of where the rider went (parent CLAUDE.md, "Security").
 //
-// So two gates, not one: it is compiled only into a bench build that has a
-// receiver (ENABLE_GNSS_CMD, which no release env sets; a release env with a
-// receiver has FREEINK_CAP_GNSS alone, GnssAccess.h), and inside that build it writes
-// nothing until `SETTINGS.mapGnssLog` is turned on deliberately. Turning it on
-// is a decision the rider makes for one measurement, not a default.
+// It is compiled into every build with a receiver (FREEINK_CAP_GNSS,
+// GnssAccess.h), release included: it shipped in 0.2.3 and a release never
+// carries less than the one before (parent docs/public-release.md). What
+// guards it is the setting: it writes nothing until `SETTINGS.mapGnssLog` is
+// turned on deliberately, and the default stays off. Turning it on is a
+// decision the rider makes, not a default.
 //
 // Position is in the row rather than left out, and that is the deliberate half
 // of the cost. The open question the log exists to answer -- whether a speed

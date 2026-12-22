@@ -33,7 +33,7 @@
 #include "GfxRendererCanvas.h"
 // The on-device receiver, on a build that has one. Inert everywhere else: the
 // header is entirely behind FREEINK_CAP_GNSS (GnssAccess.h). GnssLog.h is
-// included unconditionally and called only under ENABLE_GNSS_CMD.
+// included unconditionally and called only under FREEINK_CAP_GNSS.
 #include "GnssAccess.h"
 #include "GnssLog.h"
 #include "HeldTilesStore.h"
@@ -3764,9 +3764,8 @@ void MapActivity::onExit() {
   // Only what this session owns -- what it started, or what the acquisition
   // screen handed it (adoptRunningGnss_, onEnter()). A CMD:GNSS ON session from
   // the host runs on past the map, which is what a bring-up expects.
-  // Whatever is buffered belongs to the ride that just ended. The log is a
-  // bench instrument, so a release build has none to flush (GnssLog.h).
-#ifdef ENABLE_GNSS_CMD
+  // Whatever is buffered belongs to the ride that just ended (GnssLog.h).
+#ifdef FREEINK_CAP_GNSS
   GnssLog::flush();
 #endif
   if (gnssStartedHere_) {
@@ -7935,7 +7934,7 @@ void MapActivity::pollGnssFix() {
   // Before applyFix(), not after: applyFix() can spend seconds rendering, and a
   // row is worth having even if the frame that fix would have drawn never
   // finishes.
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   GnssLog::record(fix, gnssHeadingState_.moving, headingStep);
 #endif
   applyFix(latE7, lonE7, headingStep, gnssSeq_);

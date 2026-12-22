@@ -1,6 +1,6 @@
 #include "GnssLog.h"
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
 
 #include <Arduino.h>
 #include <Gnss.h>
@@ -134,4 +134,4 @@ void GnssLog::status(uint32_t& bytesOnCard, uint32_t& bytesBuffered, bool& loggi
   loggingDisabled = true;
 }
 
-#endif  // ENABLE_GNSS_CMD
+#endif  // FREEINK_CAP_GNSS

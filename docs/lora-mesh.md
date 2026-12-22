@@ -1174,8 +1174,8 @@ anybody about us.
 the screen and `CMD:LORA` are two faces of one state and cannot disagree --
 the pattern the map menu and the Settings screen already follow for the fields
 they share. `loraMeshOn`, `loraBeaconSec` and `loraNodeName` are not in
-`SettingsList`: this is a bench feature gated out of every release build, and
-its controls belong on its own screen rather than in a rider's Settings list
+`SettingsList`: its controls belong on its own screen rather than in a rider's
+Settings list
 (same call `group-markers.md` made for its three numbers).
 
 **The radio choice is honoured at boot**, immediately after the settings are

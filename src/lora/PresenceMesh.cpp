@@ -273,7 +273,10 @@ void PresenceMesh::onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, 
   }
 
   if (isNew) {
-    LOG_INF(kLog, "new node %02x%02x%02x%02x '%s' rssi=%d snr=%d", id.pub_key[0], id.pub_key[1], id.pub_key[2],
+    // DBG, not INF: the name and the key are somebody else's, off the air, and
+    // a release image logs INF over USB to whoever holds the cable (parent
+    // CLAUDE.md, "Security"). The Group screen shows the rider who is heard.
+    LOG_DBG(kLog, "new node %02x%02x%02x%02x '%s' rssi=%d snr=%d", id.pub_key[0], id.pub_key[1], id.pub_key[2],
             id.pub_key[3], parser.hasName() ? parser.getName() : "", static_cast<int>(lastRxRssiDbm_),
             static_cast<int>(snrDb));
   }

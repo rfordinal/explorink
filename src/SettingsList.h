@@ -359,13 +359,12 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
                           {StrId::STR_GNSS_WAIT_NEVER, StrId::STR_GNSS_WAIT_2MIN, StrId::STR_GNSS_WAIT_5MIN,
                            StrId::STR_GNSS_WAIT_10MIN},
                           "mapGnssWaitLimit", StrId::STR_CAT_MAP),
-#ifdef ENABLE_GNSS_CMD
         // One CSV row per accepted fix to /explorink/gnss.csv (GnssLog.h).
-        // **Bench builds only since 0.3.0**, behind the console's flag and not
-        // the receiver's: a release env has the receiver and not this row. A
-        // track log on a card is a record of where the rider went, and a
-        // release build carries it only as a deliberate later decision (parent
-        // CLAUDE.md, "Security"), not because it rode in on the capability flag.
+        // Inside the receiver's FREEINK_CAP_GNSS block above, release
+        // included: it shipped in 0.2.3, and the first 0.3.0 candidate that
+        // moved it behind the console's flag dropped it from the T5 S3 Pro --
+        // a release that carries less than the one before is a defect (parent
+        // docs/public-release.md).
         //
         // **The label says "track" on purpose.** This writes where the rider
         // went, not a single point, so on a lost or stolen device the file is a
@@ -378,7 +377,6 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         // CMD:SETTING, so the one person who could turn it on was whoever had
         // the device on a desk. Reaching it is not the same as defaulting it on.
         SettingInfo::Toggle(StrId::STR_MAP_GNSS_LOG, &CrossPointSettings::mapGnssLog, "mapGnssLog", StrId::STR_CAT_MAP),
-#endif  // ENABLE_GNSS_CMD
 #endif
         // Off by default. On, the map screen asks the phone for a tile as soon
         // as it hatches one, and shows a transfer icon in the header while the

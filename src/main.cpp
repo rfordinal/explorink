@@ -44,7 +44,14 @@
 #include <esp_system.h>
 #endif
 
-#ifdef ENABLE_LORA_CMD
+#if (defined(ENABLE_LORA_CMD) || defined(ENABLE_LORA_MESH)) && !defined(FREEINK_CAP_LORA)
+// The console and the mesh both ride the radio service below, which is the
+// capability. Same split as FREEINK_CAP_GNSS / ENABLE_GNSS_CMD (GnssAccess.h):
+// a release env carries the radio and the mesh, never the bench console.
+#error "ENABLE_LORA_CMD and ENABLE_LORA_MESH need FREEINK_CAP_LORA"
+#endif
+
+#ifdef FREEINK_CAP_LORA
 #include <LoraRadio.h>
 #endif
 
@@ -520,7 +527,7 @@ void t5s3DeselectLoraRadio() {
 }  // namespace
 #endif  // FREEINK_DEVICE_LILYGO
 
-#if defined(FREEINK_CAP_GNSS) || defined(ENABLE_LORA_CMD)
+#if defined(FREEINK_CAP_GNSS) || defined(FREEINK_CAP_LORA)
 // The GNSS receiver's power rail is a single PCA9535 expander pin that powers
 // the LoRa radio along with it -- there is no way to have GNSS on this board
 // without also powering the SX1262 (BoardT5S3Pins.h:70).
@@ -620,7 +627,7 @@ static bool t5s3RailHold(uint8_t user, bool on) {
   return true;
 }
 
-#endif  // FREEINK_CAP_GNSS || ENABLE_LORA_CMD
+#endif  // FREEINK_CAP_GNSS || FREEINK_CAP_LORA
 
 #ifdef FREEINK_CAP_GNSS
 // The LilyGo T5 S3 Pro's on-board L76K receiver, the one instance (GnssAccess.h).
@@ -967,18 +974,16 @@ static bool gLowVoltShed = false;
 // their book once charged), and the power log reads it as rung 3.
 static bool gLowVoltBootRefused = false;
 
-#ifdef ENABLE_LORA_CMD
-// Bring-up instrument for the SX1262 on the T5 S3 Pro, and the only thing that
-// drives it. There is no UI, no mesh and no protocol yet: this exists to answer
-// whether two boards can hear each other at all, because every layer above a
-// radio is undebuggable until that is known (parent docs/lora.md, bring-up
-// step 3).
-//
-// Devel-only (-DENABLE_LORA_CMD lives in env:t5s3pro and in no release env) for
-// three separate reasons, any one of them enough. It powers a rail. It
-// transmits -- airtime in a licensed band is not something a stranger's device
-// should spend on their behalf. And a received packet is printed verbatim,
-// which in a later build would be somebody else's group traffic.
+#ifdef FREEINK_CAP_LORA
+// The SX1262 on the T5 S3 Pro: the radio service (rail, start, stop, the
+// service task, sleep parking) that the LoRa mesh and the group layer run on.
+// It began as the bring-up console's own code, which is why the console's
+// pieces still sit inside it. Those are gated on ENABLE_LORA_CMD, devel only,
+// for three reasons any one of which is enough: the console transmits on its
+// own (PING, PONG), it prints every received packet verbatim, which is
+// somebody else's group traffic, and it answers anyone with a cable. The mesh
+// is product since 0.3.0 (maintainer, 2026-12-22: LoRa and GNSS are this
+// board's headline); the console is not.
 LoraRadio lora;
 
 // Every number here is a wire setting: change one and this board stops being
@@ -995,11 +1000,11 @@ static bool gLoraPongMode = false;
 static uint32_t gLoraRxCount = 0;
 static uint32_t gLoraTxCount = 0;
 
+#ifdef ENABLE_LORA_CMD
 // Ping bookkeeping. One outstanding ping at a time: this measures a link, not
 // throughput, and a queue would only hide which reply belongs to which send.
 static uint32_t gLoraPingSeq = 0;
 static unsigned long gLoraPingSentMs = 0;
-static bool gLoraPingWaiting = false;
 
 // A pong that never comes has to expire, or the next reply -- minutes later,
 // to a different ping -- would be reported with a round trip measured from the
@@ -1024,6 +1029,11 @@ static unsigned long gLoraPongWaitMs = kLoraPongWaitFloorMs;
 // *finished*, because until then the far end has not heard anything and
 // counting against it is counting our own airtime as their silence.
 static unsigned long gLoraPingDoneMs = 0;
+#endif  // ENABLE_LORA_CMD
+
+// Cleared by loraStop() in every build; only the console ever sets it, so in a
+// release image it is always false and nothing waits on a pong.
+static bool gLoraPingWaiting = false;
 
 static const LoraPins kT5S3LoraPins = {
     static_cast<int8_t>(T5S3_LORA_CS),    // NSS 46, also the panel's pin_oe/pin_pwr
@@ -1119,7 +1129,9 @@ static constexpr unsigned long kLoraTxTimeoutMs = 30000;
 // The pong payload lives here rather than on the task's stack: a 64-byte frame
 // plus snprintf's float formatting is the deepest this task's 4 kB gets, and
 // the buffer is only ever touched under the chip mutex.
+#ifdef ENABLE_LORA_CMD
 static char gLoraPongPayload[64];
+#endif
 
 // Set false by CMD:LORA ISR OFF, to prove the tick alone still delivers. Like
 // the counters, only ever touched under the mutex.
@@ -1201,6 +1213,7 @@ static void IRAM_ATTR loraDio1Isr() {
 // Three words for three answers. `unknown` is the one that matters: it means
 // the test could not be run, not that it failed, and a bench that reads it as
 // a pass or a fail is reading a number nobody measured.
+#ifdef ENABLE_LORA_CMD
 static const char* loraOscText(LoraRadio::OscillatorVerdict v) {
   switch (v) {
     case LoraRadio::OscillatorVerdict::Started:
@@ -1211,6 +1224,7 @@ static const char* loraOscText(LoraRadio::OscillatorVerdict v) {
       return "unknown";
   }
 }
+#endif  // ENABLE_LORA_CMD
 
 // Ends whatever the radio was doing, in one place.
 //
@@ -1240,6 +1254,7 @@ static void loraWantListening(bool wanted) {
   if (gLoraWake != nullptr) xSemaphoreGive(gLoraWake);
 }
 
+#ifdef ENABLE_LORA_CMD
 // Prints a received payload without trusting it. Anything off the air is
 // attacker-controlled text on a device whose console a stranger can also reach
 // (parent docs/TODO.md, T-222), so control bytes never reach the terminal.
@@ -1265,6 +1280,7 @@ static void loraPrintPayload(const LoraRxEvent& event) {
                    static_cast<double>(event.rssi), static_cast<double>(event.snr),
                    static_cast<double>(event.freqErrorHz), text);
 }
+#endif  // ENABLE_LORA_CMD
 
 #ifdef ENABLE_LORA_MESH
 // Defined further down, with the rest of the mesh node -- it needs `lora` and
@@ -1336,6 +1352,7 @@ static void loraStop() {
   }
 }
 
+#ifdef ENABLE_LORA_CMD
 // Applies a changed wire setting to a running radio. Re-begin() rather than a
 // setter: one place decides the whole configuration, and a radio configured
 // half by begin() and half by setOutputPower() is how a link test starts lying
@@ -1378,6 +1395,7 @@ static bool loraReconfigure() {
   if (gLoraListenWanted) lora.startListening();
   return true;
 }
+#endif  // ENABLE_LORA_CMD
 
 #ifdef ENABLE_LORA_MESH
 // The mesh node, and everything MeshCore needs handed to it.
@@ -1996,9 +2014,10 @@ bool loraPresenceSetMesh(bool on, bool& persisted) {
   SETTINGS.loraMeshOn = on ? 1 : 0;
   SETTINGS.saveToFile();
 
-  // Only this row's own screen can call it, so the screen holder follows the
-  // switch directly: turning the radio on from the list means it is wanted
-  // now, and turning it off means it is not.
+  // Called from the Group screen's row and the map menu's toggle
+  // (MapActivity.cpp), both a rider's press, so the screen holder follows the
+  // switch directly: turning the radio on means it is wanted now, and turning
+  // it off means it is not.
   loraPresenceHoldRadio(on);
   if (on && !gMeshRunning) return false;
   persisted = gMesh.identityPersisted();
@@ -2310,6 +2329,7 @@ static bool loraServiceStep(LoraRxEvent& event) {
   event.data[textEnd] = '\0';
   const char* text = reinterpret_cast<const char*>(event.data);
 
+#ifdef ENABLE_LORA_CMD
   if (gLoraPongMode && strncmp(text, "PING ", 5) == 0) {
     // The reply carries what only this end can know -- how well it heard the
     // ping. That is the whole point of a link test: the sender learns both
@@ -2334,6 +2354,9 @@ static bool loraServiceStep(LoraRxEvent& event) {
       event.error = static_cast<int16_t>(lora.lastError());
     }
   }
+#else
+  (void)text;
+#endif
   return true;
 }
 
@@ -2526,6 +2549,7 @@ static void loraDrain() {
   }
 #endif
 
+#ifdef ENABLE_LORA_CMD
   // From gLoraPingDoneMs, not gLoraPingSentMs: the wait starts when our packet
   // is off the antenna. See the two stamps above.
   if (gLoraPingWaiting && (millis() - gLoraPingDoneMs) > gLoraPongWaitMs) {
@@ -2591,8 +2615,19 @@ static void loraDrain() {
                        static_cast<double>(event.rssi), static_cast<double>(event.snr), text + 5);
     }
   }
-}
+#else
+  // Without the console nothing is printed: a raw packet is somebody else's
+  // traffic, and only the console ever asks the radio to listen outside the
+  // mesh, so this queue stays empty in a release image. Emptied anyway, so a
+  // change that starts filling it cannot grow into a stuck queue.
+  __atomic_exchange_n(&gLoraRxQueueDrops, 0, __ATOMIC_RELAXED);
+  LoraRxEvent event;
+  while (xQueueReceive(gLoraRxQueue, &event, 0) == pdTRUE) {
+    if (event.length >= 0) gLoraRxCount++;
+  }
 #endif  // ENABLE_LORA_CMD
+}
+#endif  // FREEINK_CAP_LORA
 
 #ifndef SIMULATOR
 // The gauge-bus I2C helpers (powerbus::) live in PowerBus.h, shared with
@@ -3366,7 +3401,7 @@ void silentRestart() {
   // book, looking like a trampoline back to the reader they just exited.
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   delay(50);
-#ifdef ENABLE_LORA_CMD
+#ifdef FREEINK_CAP_LORA
   // A restart clears the SoC, not the I2C expander that holds the radio's rail,
   // and it leaves LORA_RST undriven -- same hazard as deep sleep.
   loraStop();
@@ -3381,7 +3416,7 @@ void silentRestartToReader() {
   LOG_DBG("MAIN", "Silent restart (target=reader)");
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   delay(50);
-#ifdef ENABLE_LORA_CMD
+#ifdef FREEINK_CAP_LORA
   // A restart clears the SoC, not the I2C expander that holds the radio's rail,
   // and it leaves LORA_RST undriven -- same hazard as deep sleep.
   loraStop();
@@ -3533,7 +3568,7 @@ static bool lowVoltShipModeCut() {
 }
 #endif  // !SIMULATOR
 
-#if defined(FREEINK_CAP_GNSS) || defined(ENABLE_LORA_CMD)
+#if defined(FREEINK_CAP_GNSS) || defined(FREEINK_CAP_LORA)
 // Cut the shared GNSS/LoRa rail for deep sleep, whoever holds it. The last step
 // of the vendor's sequence (LilyGo T5S3-4.7-e-paper-PRO,
 // examples/factory/main/ui_port.cpp: sleep the radio, drive NRESET low, hold
@@ -3695,7 +3730,7 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, boo
     WiFi.mode(WIFI_OFF);
   }
 
-#ifdef ENABLE_LORA_CMD
+#ifdef FREEINK_CAP_LORA
   // The radio does not survive this on its own, and "not surviving" is the
   // dangerous direction here. The PCA9535 keeps the shared GNSS/LoRa rail
   // powered across deep sleep -- it is an external chip with its own output
@@ -3724,7 +3759,7 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, boo
     gpio_deep_sleep_hold_en();
   }
 #endif
-#if defined(FREEINK_CAP_GNSS) || defined(ENABLE_LORA_CMD)
+#if defined(FREEINK_CAP_GNSS) || defined(FREEINK_CAP_LORA)
   // The other half, and the step that was missing until 2026-12-10: cut the
   // rail after the radio is parked and its reset is held. Without it the GNSS
   // linger kept the rail up through a whole night's sleep
@@ -3896,7 +3931,7 @@ static void lowVoltTick() {
 
   if (after >= lowvolt::Rung::Shed && !gLowVoltShed) {
     gLowVoltShed = true;
-#ifdef ENABLE_LORA_CMD
+#ifdef FREEINK_CAP_LORA
     loraStop();
 #endif
   }
@@ -4014,10 +4049,11 @@ void setup() {
   silentRebootMagic = 0;
   silentRebootTarget = 0;
 
-#ifdef ENABLE_LORA_CMD
-  // Before anything can reach CMD:LORA. The task idles on a semaphore until a
-  // console command turns the radio on, so creating it here costs 4 kB of
-  // stack on a devel build and nothing else.
+#ifdef FREEINK_CAP_LORA
+  // Before anything can reach the radio: the mesh (the Group screen, the map
+  // menu) or, on a devel build, CMD:LORA. The task idles on a semaphore until
+  // one of them turns the radio on, so creating it costs 4 kB of stack and
+  // nothing else on a board whose rider never does.
   loraServiceBegin();
 #endif
 
@@ -4734,7 +4770,7 @@ void loop() {
     lastMemPrint = millis();
   }
 
-#ifdef ENABLE_LORA_CMD
+#ifdef FREEINK_CAP_LORA
   // Printing only. The radio itself is serviced by its own task, because this
   // line can be 3.9 s away while a map renders and an SX126x holds one packet
   // (T-2023, and the section above LoraLock).
@@ -4999,9 +5035,6 @@ void loop() {
         // do anything is worse than answering SETTING_ERR:unknown.
         else if (key == "mapGnssPosition")
           target = &SETTINGS.mapGnssPosition;
-#endif
-#ifdef ENABLE_GNSS_CMD
-        // The track log is compiled only into a bench build (GnssLog.h).
         else if (key == "mapGnssLog")
           target = &SETTINGS.mapGnssLog;
 #endif
@@ -7569,7 +7602,7 @@ void loop() {
             // task and could not interleave. It does not make the two
             // commands compatible (resetting a live radio is still resetting a
             // live radio), it makes them not collide mid-transaction.
-#ifdef ENABLE_LORA_CMD
+#ifdef FREEINK_CAP_LORA
             LoraLock sdbusRadioLock;
 #endif
             if (what == "CS") {
