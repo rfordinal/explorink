@@ -324,7 +324,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Write one CSV row per accepted GNSS fix to /explorink/gnss.csv (GnssLog.h).
   // Off by default and it must stay that way: the file is a **track log**, not
   // a single point, so on a lost or stolen device it is a record of where the
-  // rider went. Only exists on a build with a receiver.
+  // rider went. The field is in every build; only a bench build with a
+  // receiver has anything that writes the log.
   //
   // In SettingsList (category Map) since 2026-09-04, beside mapGnssPosition.
   // Before the row it needed a USB cable and CMD:SETTING. **Reachable is not

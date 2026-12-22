@@ -747,7 +747,11 @@ bool gnssStart() {
     const double lat = static_cast<double>(SETTINGS.mapLastLatE7) / 1e7;
     const double lon = static_cast<double>(SETTINGS.mapLastLonE7) / 1e7;
     if (gnss.injectAidIni(lat, lon, haveTime, utc)) {
-      LOG_INF("GNSS", "aiding sent: %.5f,%.5f, time %s", lat, lon, haveTime ? "included" : "not available");
+      // No coordinates at INF: a release image logs INF over USB, and this
+      // position is the rider's last fix, readable by whoever holds the device
+      // with a cable (parent CLAUDE.md, "Security"). DBG is compiled out there.
+      LOG_INF("GNSS", "aiding sent, time %s", haveTime ? "included" : "not available");
+      LOG_DBG("GNSS", "aiding position %.5f,%.5f", lat, lon);
     } else {
       LOG_ERR("GNSS", "aiding not sent, the frame was written short");
     }
@@ -815,6 +819,9 @@ static const char* gnssResetReasonName() {
   }
 }
 
+#ifdef ENABLE_GNSS_CMD
+// The raw sinks below are installed only by the CMD:GNSS handler, and they
+// print every NMEA sentence -- GGA carries the position. Bench builds only.
 // CMD:GNSS RAW passthrough. The parser hands over the sentence with its "*hh"
 // checksum but without the leading '$', so put the '$' back: a line pasted out
 // of this log is then feedable to any NMEA tool unchanged. The first version
@@ -860,6 +867,7 @@ static void gnssRawByteSink(uint8_t b) {
     gnssFlushRawBytes();
   }
 }
+#endif  // ENABLE_GNSS_CMD
 #endif
 
 // ===========================================================================
