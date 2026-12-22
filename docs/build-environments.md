@@ -174,6 +174,17 @@ the sleep rail cut), and `ENABLE_GNSS_CMD` is the bench half on top of it
 Check the next capability that rides on a console flag the same way before a
 release env needs it.
 
+**Moving code from a console flag to a capability flag moves its log lines into
+the release image too.** A release env logs at `LOG_LEVEL=1`, so every `LOG_INF`
+in the moved block goes out over USB. The first `gh_release_t5s3pro` build
+printed `aiding sent: 48.33430,17.30750` -- the rider's persisted last fix -- on
+every map open; the checklist review found it, and the board's own log had
+already shown it. Coordinates now go to `LOG_DBG`, compiled out there, and the
+NMEA raw sinks that sat in the same block went back behind `ENABLE_GNSS_CMD`.
+Read every `LOG_INF` and `LOG_ERR` in a block whose gate you widen, and grep the
+release image for a coordinate format:
+`strings -n 4 firmware.bin | grep -E '%\.[57]f'` and read each hit.
+
 **The release check, on the image and not the branch.** Run it on every
 published `firmware.bin`; nothing printed is the pass:
 
