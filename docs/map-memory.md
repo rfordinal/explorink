@@ -296,8 +296,8 @@ merged build that `develop` does not.
 **It is not the GNSS ring.** That was the first guess, because `lib/Gnss`
 arrived with this promotion and `platformio.ini` sizes its ring at 8,192 bytes
 -- almost exactly the delta. But `GNSS_RX_BUFFER_BYTES` and the whole of
-`gnssStart()` sit behind `ENABLE_GNSS_CMD`, which `platformio.ini` defines in
-`[env:t5s3pro]` and nowhere else, so a C3 build compiles none of it. The
+`gnssStart()` sit behind `FREEINK_CAP_GNSS` (`ENABLE_GNSS_CMD` when this was
+measured), which `platformio.ini` defines only in the two T5 S3 Pro envs, so a C3 build compiles none of it. The
 matching number is a coincidence and a good reminder to check the guard rather
 than the arithmetic.
 

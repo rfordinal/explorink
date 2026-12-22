@@ -32,7 +32,8 @@
 #include "CrossPointState.h"
 #include "GfxRendererCanvas.h"
 // The on-device receiver, on a build that has one. Inert everywhere else: the
-// header is entirely behind ENABLE_GNSS_CMD (GnssAccess.h).
+// header is entirely behind FREEINK_CAP_GNSS (GnssAccess.h). GnssLog.h is
+// included unconditionally and called only under ENABLE_GNSS_CMD.
 #include "GnssAccess.h"
 #include "GnssLog.h"
 #include "HeldTilesStore.h"
@@ -356,7 +357,7 @@ constexpr int kHeaderTransferIconSize = kHeaderIconHeight;
 constexpr int kHeaderTransferIconToBtGap = 6;
 constexpr int kHeaderGroupGap = 10;  // BLE group to battery block, and logo to bars
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
 // The on-device receiver's state, three Lucide glyphs from one family:
 // locate-off when it is not running, locate while it is looking, locate-fixed
 // once it has a solution (map_header_icons.h). Only on a build that has a
@@ -1994,7 +1995,7 @@ int16_t MapActivity::clockTick(uint32_t& localNowOut) const {
   // Two sources, one per radio, because the phone is not there to ask when the
   // receiver is the position source (bleInUse_, MapActivity.h). Every GNSS
   // receiver carries UTC, so the row keeps its clock either way.
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (!bleInUse_) {
     if (!gnss.running()) return -1;
     // Unix seconds, zero until a sentence carrying date AND time has arrived
@@ -2092,7 +2093,7 @@ void MapActivity::updateHeaderStatus() {
   // live one always describe the same slot.
   structural = structural || loraHeaderState() != drawnLoraState_;
 #endif
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // Structural, not rate-capped: the receiver moves between three states a
   // handful of times a ride (start, first fix, sky lost), so there is nothing
   // to cap -- and each of those is exactly the moment the rider wants told.
@@ -2111,7 +2112,7 @@ void MapActivity::updateHeaderStatus() {
   // differently, and RSSI sitting on a threshold flips it back and forth.
   // Every flip is a real waveform pass, so it is rate-capped.
   bool barsMoved = connected && bars != drawnBleBars_;
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (!bleInUse_) {
     // Against drawnGnssBlock_, which is both the panel's state and the
     // hysteresis' memory -- resolve() reads it and does not write it, so asking
@@ -2381,14 +2382,14 @@ void MapActivity::headerStatusRect(int& x, int& y, int& w, int& h) const {
   // the backing drawn from it clears the slots a narrower row leaves empty.
   // See the comment at the top of this function.
   int chainLeft = logoLeft;
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   chainLeft -= kHeaderGnssIconToBtGap + kHeaderGnssIconSize;
 #endif
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
   chainLeft -= kHeaderLoraIconRightGap + kHeaderLoraIconSize;
 #endif
   const int transferIconLeft = chainLeft - kHeaderTransferIconToBtGap - kHeaderTransferIconSize;
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // The "UTC" label is part of the widest layout too, so it is reserved here
   // unconditionally -- including on BLE sessions, which never draw it.
   //
@@ -2728,7 +2729,7 @@ void MapActivity::drawHeaderStatusStrip() {
     logoLeft = barsLeft - kHeaderBtToBarsGap - kHeaderBtLogoWidth;
     chainRight = logoLeft;
   }
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // The receiver's glyph, only when the receiver is the source. kHeaderGnss-
   // IconToBtGap is reused as the gap on its left even when no Bluetooth logo
   // sits there: the constant is the spacing this icon was laid out with, and
@@ -2846,13 +2847,13 @@ void MapActivity::drawHeaderStatusStrip() {
       snprintf(clockText, sizeof(clockText), "%u:%02u", static_cast<unsigned>(secondsOfDay / 3600u),
                static_cast<unsigned>((secondsOfDay % 3600u) / 60u));
     }
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
     if (clockShowsUtc_) {
       std::strncat(clockText, kHeaderUtcSuffix, sizeof(clockText) - std::strlen(clockText) - 1);
     }
 #endif
     int textX = clockSlotRight - renderer.getTextWidth(SMALL_FONT_ID, clockText);
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
     // headerStatusRect() reserves the suffix (see there), so this cannot
     // normally fire -- but the reserve measures " UTC" on its own while this
     // measures one combined string, and the kerning between the last digit and
@@ -2917,7 +2918,7 @@ void MapActivity::drawHeaderStatusStrip() {
   drawnLoraState_ = loraHeaderState();
 #endif
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // The receiver's state, whenever the receiver is what this session uses.
   // drawMono1bpp() for the same reason as the transfer icon above.
   //
@@ -3348,7 +3349,7 @@ void MapActivity::onEnter() {
   // One position source per map session, and the other radio does not run.
   // See bleInUse_'s comment (MapActivity.h) for what this costs and why the
   // trade was taken.
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // forcePhonePosition_ is the rider's own answer to that question, taken on the
   // acquisition screen while the receiver was still searching: the sky is not
   // opening, use the phone. It only ever moves the choice towards BLE -- the
@@ -3378,7 +3379,7 @@ void MapActivity::onEnter() {
     LOG_INF(kLogTag, "ble: not started, position comes from the receiver");
   }
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // The receiver comes up with the map and goes down with it, when the rider
   // asked for it. Deliberately not at boot: the rail it sits on also powers the
   // LoRa radio (main.cpp's gnssPowerEnable()), so it is not something to leave
@@ -3759,12 +3760,15 @@ void MapActivity::onExit() {
   transfer_.detach();
   freeink::BlePositionServer::getInstance().end();
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // Only what this session owns -- what it started, or what the acquisition
   // screen handed it (adoptRunningGnss_, onEnter()). A CMD:GNSS ON session from
   // the host runs on past the map, which is what a bring-up expects.
-  // Whatever is buffered belongs to the ride that just ended.
+  // Whatever is buffered belongs to the ride that just ended. The log is a
+  // bench instrument, so a release build has none to flush (GnssLog.h).
+#ifdef ENABLE_GNSS_CMD
   GnssLog::flush();
+#endif
   if (gnssStartedHere_) {
     gnss.end();
     gnssStartedHere_ = false;
@@ -4069,7 +4073,7 @@ void MapActivity::loop() {
     }
   }
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // The third position source, after the BLE packet above and the console
   // below. Deliberately after the BLE read rather than before it: with both
   // sources live the later one wins the iteration, and choosing between them
@@ -7093,7 +7097,7 @@ bool MapActivity::preventAutoSleep() {
   // caller that used `isRunning()` as a stand-in for "the map is live", and this
   // was one. Anything else keyed on the BLE server as a proxy for the screen
   // being in use needs the same read.
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (!bleInUse_) return gnss.running();
 #endif
   return freeink::BlePositionServer::getInstance().isRunning();
@@ -7454,7 +7458,7 @@ void MapActivity::composeWaiting() {
   // (../../../docs/gnss.md, "What a hardware pass has to check"); that id is not
   // in the parent repo's TODO.md, so the doc is the citation, not a task file.
   const char* waitingText = tr(STR_MAP_WAITING_BLE);
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (!bleInUse_) waitingText = tr(STR_MAP_WAITING_GNSS);
 #endif
   renderer.drawText(UI_10_FONT_ID, 8, mapContentTop() + 8, bleStartFailed_ ? tr(STR_MAP_BLE_START_FAILED) : waitingText,
@@ -7754,7 +7758,7 @@ void MapActivity::moveMarker(int16_t sx, int16_t sy, uint8_t headingStep) {
           (unsigned)partialMoves_, (unsigned)partialMoveBudget());
 }
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
 // GNSS as a third applyFix() caller, and that is the whole integration. Position
 // is already transport-agnostic from the moment it enters applyFix(): the follow
 // decision, the persisted-fix banner, the marker move and the save are all on
@@ -7931,7 +7935,9 @@ void MapActivity::pollGnssFix() {
   // Before applyFix(), not after: applyFix() can spend seconds rendering, and a
   // row is worth having even if the frame that fix would have drawn never
   // finishes.
+#ifdef ENABLE_GNSS_CMD
   GnssLog::record(fix, gnssHeadingState_.moving, headingStep);
+#endif
   applyFix(latE7, lonE7, headingStep, gnssSeq_);
   // Same debounced save the BLE fix arms, for the same reason: the card must
   // not be written once per fix, and the map still has to have somewhere to

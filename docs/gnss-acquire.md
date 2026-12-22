@@ -188,7 +188,7 @@ The phone row drops the rail here instead, before the map opens.
 `ActivityManager::goToGnssAcquire()` is the front door, and it falls straight
 through to `goToMap()` unless there is something to wait for:
 
-- the build has a receiver (`ENABLE_GNSS_CMD`), and
+- the build has a receiver (`FREEINK_CAP_GNSS`), and
 - `SETTINGS.mapGnssPosition` is on, and
 - the receiver does not already have a usable fix.
 

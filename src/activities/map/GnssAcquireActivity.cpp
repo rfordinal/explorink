@@ -1,6 +1,6 @@
 #include "GnssAcquireActivity.h"
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
 
 #include <Logging.h>
 
@@ -373,22 +373,43 @@ void GnssAcquireActivity::renderScreen() {
 // The bench's synthetic sky (GnssFakeSky.h) substitutes here and nowhere else,
 // so **the drawing code cannot tell the two apart** -- which is the only way a
 // screenshot taken with a fake sky says anything about the real one. A branch
-// inside drawSky() would have been a second renderer to keep in step.
-uint8_t GnssAcquireActivity::skyCount() const { return FAKE_SKY.enabled() ? FAKE_SKY.count() : gnss.satelliteCount(); }
+// inside drawSky() would have been a second renderer to keep in step. The
+// substitution compiles only into a bench build (ENABLE_GNSS_CMD): a release
+// image must not be able to draw satellites it cannot see (GnssFakeSky.h).
+uint8_t GnssAcquireActivity::skyCount() const {
+#ifdef ENABLE_GNSS_CMD
+  if (FAKE_SKY.enabled()) return FAKE_SKY.count();
+#endif
+  return gnss.satelliteCount();
+}
 
 const GnssSatellite& GnssAcquireActivity::skySatellite(uint8_t index) const {
-  return FAKE_SKY.enabled() ? FAKE_SKY.satellite(index) : gnss.satellite(index);
+#ifdef ENABLE_GNSS_CMD
+  if (FAKE_SKY.enabled()) return FAKE_SKY.satellite(index);
+#endif
+  return gnss.satellite(index);
 }
 
 uint8_t GnssAcquireActivity::skyInView() const {
-  return FAKE_SKY.enabled() ? FAKE_SKY.satsInView() : gnss.satsInView();
+#ifdef ENABLE_GNSS_CMD
+  if (FAKE_SKY.enabled()) return FAKE_SKY.satsInView();
+#endif
+  return gnss.satsInView();
 }
 
 uint8_t GnssAcquireActivity::skyHeard() const {
-  return FAKE_SKY.enabled() ? FAKE_SKY.satsWithSignal() : gnss.satsWithSignal();
+#ifdef ENABLE_GNSS_CMD
+  if (FAKE_SKY.enabled()) return FAKE_SKY.satsWithSignal();
+#endif
+  return gnss.satsWithSignal();
 }
 
-uint8_t GnssAcquireActivity::skyBestSnr() const { return FAKE_SKY.enabled() ? FAKE_SKY.bestSnr() : gnss.bestSnr(); }
+uint8_t GnssAcquireActivity::skyBestSnr() const {
+#ifdef ENABLE_GNSS_CMD
+  if (FAKE_SKY.enabled()) return FAKE_SKY.bestSnr();
+#endif
+  return gnss.bestSnr();
+}
 
 uint32_t GnssAcquireActivity::waitLimitMs() const {
   const uint8_t index = SETTINGS.mapGnssWaitLimit < kWaitLimitCount ? SETTINGS.mapGnssWaitLimit : 0;
@@ -656,4 +677,4 @@ bool GnssAcquireActivity::skyChanged() const {
          now.receiverUp != drawn_.receiverUp;
 }
 
-#endif  // ENABLE_GNSS_CMD
+#endif  // FREEINK_CAP_GNSS

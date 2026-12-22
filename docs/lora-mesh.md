@@ -268,8 +268,9 @@ radio is parked, which is the rule above working. It says nothing at all about
 
 **And the console cannot read `loraMeshOn`.** `CMD:SETTING` knows six keys and
 that is not one of them: `mapAutoSyncTiles`, `mapTileFreshnessMode`,
-`mapDebugInfo`, `mapPinsOffscreen`, plus `mapGnssPosition` and `mapGnssLog`
-under `ENABLE_GNSS_CMD` (`src/main.cpp:4145-4159`). Every other name answers
+`mapDebugInfo`, `mapPinsOffscreen`, plus `mapGnssPosition` under
+`FREEINK_CAP_GNSS` and `mapGnssLog` under `ENABLE_GNSS_CMD` (`src/main.cpp`,
+the `SETTING` key list). Every other name answers
 `SETTING_ERR:unknown` -- `uiTheme` and `fadingFix` included, and both are
 certainly in the build. **An `unknown` is therefore not evidence that a feature
 was compiled out.** The switch is read on the device: Settings, Group tab, or

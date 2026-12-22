@@ -224,7 +224,7 @@ void ActivityManager::goToMap(const char* routePath, bool resumedFromSleep, bool
 }
 
 void ActivityManager::goToGnssAcquire(const char* routePath) {
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // Nothing to wait for unless the rider asked for the receiver.
   if (SETTINGS.mapGnssPosition == 0) {
     goToMap(routePath);

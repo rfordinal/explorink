@@ -309,7 +309,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // receiver at all, so on those this field can only ever be 0 and the code
   // that reads it is not even compiled in.
   //
-  // In SettingsList (category Map) since 2026-09-03, behind ENABLE_GNSS_CMD so
+  // In SettingsList (category Map) since 2026-09-03, behind FREEINK_CAP_GNSS so
   // the row is compiled in only where a receiver exists -- the board condition
   // the earlier version of this comment asked for. It stays reachable from the
   // host too (CMD:SETTING mapGnssPosition 1, main.cpp).
@@ -324,14 +324,18 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Write one CSV row per accepted GNSS fix to /explorink/gnss.csv (GnssLog.h).
   // Off by default and it must stay that way: the file is a **track log**, not
   // a single point, so on a lost or stolen device it is a record of where the
-  // rider went. Only exists on a build with a receiver.
+  // rider went. The field is in every build; only a bench build with a
+  // receiver has anything that writes the log.
   //
-  // In SettingsList (category Map) since 2026-09-04, behind ENABLE_GNSS_CMD,
-  // beside mapGnssPosition. Until then it needed a USB cable and CMD:SETTING,
-  // so a rider could not record a walk without one -- which is what the row
-  // fixes. **Reachable is not the same as on**: the default stays 0, and the
-  // row's label says "track" rather than "log" so that switching it on tells
-  // the rider what it writes.
+  // In SettingsList (category Map) since 2026-09-04, beside mapGnssPosition.
+  // Before the row it needed a USB cable and CMD:SETTING. **Reachable is not
+  // the same as on**: the default stays 0, and the row's label says "track"
+  // rather than "log" so that switching it on tells the rider what it writes.
+  //
+  // Since 0.3.0 the row and the log sit behind ENABLE_GNSS_CMD rather than
+  // FREEINK_CAP_GNSS, so only a bench build carries them and no release env
+  // compiles them (GnssLog.h, SettingsList.h). The field itself stays, so a
+  // settings file moves between the two builds unchanged.
   uint8_t mapGnssLog = 0;
   // How long the satellite wait screen stands there before it opens the map
   // anyway, as an index into the row's own values: 0 no limit, 1 two minutes,

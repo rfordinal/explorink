@@ -19,7 +19,7 @@ config trim (56,972 B; 64,544 B before it), `map-memory.md:203`. The pre-trim
 
 **On a board with its own GNSS the map does not start it at all unless the
 setting says the position comes from the phone.** `MapActivity.cpp`, inside
-`ENABLE_GNSS_CMD`: `bleInUse_ = SETTINGS.mapGnssPosition == 0 ||
+`FREEINK_CAP_GNSS`: `bleInUse_ = SETTINGS.mapGnssPosition == 0 ||
 forcePhonePosition_`, and `begin()` runs only when that is true. One position
 source per map session, and the receiver is the other one. The symptom on a
 T5 S3 Pro is that `CMD:GOTO_MAP` opens the map, the log says nothing about BLE,

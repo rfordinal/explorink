@@ -13,13 +13,14 @@ is marked as such.
 | Env | MCU | Device flags | BLE peripheral | Serial log | What it is for |
 |---|---|---|---|---|---|
 | `default` | ESP32-C3 | X4 + X3 | **yes** | on, `LOG_LEVEL=2` | development, and every flash this project has ever done |
-| `gh_release` | ESP32-C3 | X4 + X3 | **no** | on, `LOG_LEVEL=1` | intended for releases. See the warning below |
-| `gh_release_rc` | ESP32-C3 | X4 + X3 | **no** | on, `LOG_LEVEL=1` | release candidate, same gap |
+| `gh_release` | ESP32-C3 | X4 + X3 | yes, since `v0.2.1-alpha` | on, `LOG_LEVEL=1` | **the published X4/X3 build** since 0.3.0. 0.2.3 and earlier shipped `default` |
+| `gh_release_rc` | ESP32-C3 | X4 + X3 | yes | on, `LOG_LEVEL=1` | release candidate |
 | `slim` | ESP32-C3 | X4 + X3 | **no** | off | size experiments |
 | `sticky` | ESP32-S3 | Seeed Sticky | **no** | on | a different MCU family, one binary per family |
-| `t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=2` | bring-up on the non-Xteink validation board. Adds `CMD:LIGHT` and `CMD:GNSS`, neither of which is in any other env. See [`lilygo-t5s3-bringup.md`](lilygo-t5s3-bringup.md) and [`gnss.md`](gnss.md) |
+| `t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=2` | bring-up and bench on the non-Xteink validation board. **Not publishable** since 0.3.0; it was the published T5 build through 0.2.3 (T-2091). Adds `CMD:LIGHT` and `CMD:GNSS`, neither of which is in any other env. See [`lilygo-t5s3-bringup.md`](lilygo-t5s3-bringup.md) and [`gnss.md`](gnss.md) |
 | `x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Pro. Carries `CMD:SETTING`, `CMD:BUTTON` and `CMD:TOUCHLOG`, so it is **not publishable** |
 | `gh_release_x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=1` | the X4 Pro build that goes on GitHub and into the browser flasher. Added 2026-09-14 |
+| `gh_release_t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=1` | the T5 S3 Pro build that is published, since 0.3.0. Extends `t5s3pro`, replaces its flags whole: the receiver (`FREEINK_CAP_GNSS`) and no console, no LoRa mesh, no group markers, no wallet |
 
 **The document wallet is in the three dev envs only** (`default`, `x4pro`,
 `t5s3pro`; `ENABLE_WALLET`). No release env carries it. [`branching.md`](branching.md),
@@ -57,9 +58,12 @@ can do the product's own job is `default`, and `default` carries the backdoor.
 the backdoor is its symptom.
 
 `gh_release_x4pro` is the shape that fixes it: `base` plus `nimble_dep`, the
-device flags, `LOG_LEVEL=1`, and none of the three bench flags. The C3 side
-still needs the same treatment -- see T-2011 in the parent repo's
-`docs/TODO.md`.
+device flags, `LOG_LEVEL=1`, and none of the three bench flags. `gh_release`
+got its BLE in `v0.2.1-alpha`, and still the C3 half of 0.2.3 went out of
+`default`: its version string is `0.2.3-dev-detached-ca326f42` and it carries
+`SETTING_OK:` (`strings`, the archived published image, checked 2026-12-22).
+0.3.0 is the first round where every board ships its release env -- the table in
+"One release env per board" below.
 
 **Check a release before publishing it, against the image and not the branch:**
 
@@ -147,30 +151,58 @@ on the T5 S3 Pro -- 13.6 kB/s against 3.9 kB/s at MTU 256, same board, same day
 (parent `docs/ble-map-transfer-protocol.md`, "Measured 2026-09-03") --
 regardless of any of this.
 
-## `gh_release` has no Bluetooth, and that is not a regression
+## One release env per board, and what it must leave out
 
-`FREEINK_CAP_BLE_PERIPHERAL=1` and the `h2zero/NimBLE-Arduino` dependency are
-declared **only** in `[env:default]` (`platformio.ini:210-231`). The comment
-right above them says so: "scoped to this dev env only ... not yet added to
-gh_release/slim/sticky".
+| Board | Published from | Not from |
+|---|---|---|
+| X4, X3 (one C3 binary) | `gh_release` | `default` |
+| X4 Pro | `gh_release_x4pro` | `x4pro` |
+| T5 S3 Pro | `gh_release_t5s3pro` | `t5s3pro` |
 
-What a `gh_release` binary does: boots, reads the SD card, draws a map, answers
-`CMD:` over USB serial. What it cannot do: anything involving a phone.
-`lib/BlePositionServer/src/BlePositionServer.cpp:1020` is the `#else` half of the
-file, stub bodies with no BLE code linked, so there is no position receiver, no
-tile transfer, no pin channel and no app wake.
+Same shape as upstream CrossPoint, which carries a `<board>` and a
+`<board>-gh_release` env per board (`x4pro-gh_release`, `x4c-gh_release`, ...,
+`upstream/develop` `platformio.ini`).
 
-That means:
+**A capability is a flag of its own, never a console flag.** Until 0.3.0 the
+T5 S3 Pro's GNSS receiver sat behind `ENABLE_GNSS_CMD`, the flag of the
+`CMD:GNSS` console, so a release env could get the receiver only by shipping a
+command whose reply is the rider's exact position. Split for 0.3.0:
+`FREEINK_CAP_GNSS` is the receiver (position source, wait screen, GNSS time,
+the sleep rail cut), and `ENABLE_GNSS_CMD` is the bench half on top of it
+(`CMD:GNSS`, the synthetic sky, the `gnss.csv` track log and its Settings row).
+`src/GnssAccess.h` has an `#error` for the console without the capability.
+Check the next capability that rides on a console flag the same way before a
+release env needs it.
 
-- **No GPS.** The device has no receiver of its own; the phone is the receiver.
-- **No map squares arriving.** Missing tiles are fetched over BLE.
-- **A map that only ever shows what is already on the card.**
+**Moving code from a console flag to a capability flag moves its log lines into
+the release image too.** A release env logs at `LOG_LEVEL=1`, so every `LOG_INF`
+in the moved block goes out over USB. The first `gh_release_t5s3pro` build
+printed `aiding sent: 48.33430,17.30750` -- the rider's persisted last fix -- on
+every map open; the checklist review found it, and the board's own log had
+already shown it. Coordinates now go to `LOG_DBG`, compiled out there, and the
+NMEA raw sinks that sat in the same block went back behind `ENABLE_GNSS_CMD`.
+Read every `LOG_INF` and `LOG_ERR` in a block whose gate you widen, and grep the
+release image for a coordinate format:
+`strings -n 4 firmware.bin | grep -E '%\.[57]f'` and read each hit.
 
-Nobody noticed for months because every build that reached a device was a
-`default` build, and so is the published one
-(`../../docs/public-release.md` in the parent repo). Fixing it is a one-line
-build-flag change plus the `lib_deps` entry, and it cannot be called fixed until
-a `gh_release` binary is on a device with a phone connected to it.
+**The release check, on the image and not the branch.** Run it on every
+published `firmware.bin`; nothing printed is the pass:
+
+```
+strings -n 4 firmware.bin | grep -E 'SETTING_OK:|BUTTON_OK|TOUCHLOG|GNSS_FIX|LORA_OK|LORA_STATE|LIGHT_OK|CHARGE_OK|WALLETUNLOCK'
+```
+
+`SDBUS` alone is not a hit: it is also the log tag of the boot-time LoRa
+chip-select line (`src/main.cpp`, `LOG_INF("SDBUS", ...)`). Measured
+2026-12-22: the published 0.2.3 T5 S3 Pro image matches 31 of these, the
+0.3.0 `gh_release_t5s3pro` image 0, and it is 518 kB smaller.
+
+**And `lib_ignore` is not inherited the way the flags are dropped.**
+`gh_release_t5s3pro` extends `t5s3pro`, which drops `LoraRadio` from base's
+`lib_ignore` for its console and mesh. Inherited as it was, the LDF compiled
+`LoraRadio.cpp` (it does not evaluate `#if`, so a gated `#include` still pulls
+the library) and the build failed on RadioLib's protected `getDeviceErrors()`.
+The release env takes `${base.lib_ignore}` back whole.
 
 ## Bench-only commands get their own flag, never `ENABLE_SERIAL_LOG`
 
@@ -400,6 +432,15 @@ cat .pio/libdeps/t5s3pro/NimBLE-Arduino/.piopm
 Reading the ini instead put a wrong version into a bug report before it was
 caught (`ble-deinit-crash.md`). The same applies to anything else pinned with
 `^` or `~`.
+
+**And an exact registry version can disappear.** `m5stack/M5GFX @ 0.2.28` was
+pinned exactly and the registry dropped it: on 2026-12-22 it listed only 0.3.1,
+0.3.0, 0.2.36, 0.2.35 and 0.1.17, and every fresh `env:t5s3pro` build stopped in
+the library manager with `UnknownPackageError`. A worktree with an old
+`.pio/libdeps/` kept building, which is why it went unseen. The pin is now the
+git commit of tag 0.2.28, `d91077b9`, whose tree matched the registry package
+file for file. A library whose exact bytes matter -- a panel driver, a radio --
+is pinned by commit, as `base.nimble_dep` already was.
 
 ## A fresh worktree cannot build `env:default` offline
 

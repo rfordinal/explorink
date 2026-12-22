@@ -6,15 +6,21 @@
 // position source ends in (BLE, the serial console, and now this), so a source
 // only needs to be able to reach the driver and to turn it on.
 //
-// Gated on ENABLE_GNSS_CMD, which is a build flag whose NAME is now narrower
-// than its meaning. It was added for the CMD:GNSS bring-up console and today it
-// says "this build has a receiver": it is set in env:t5s3pro and in no other
-// env, because no other board here has one. Splitting it into a capability flag
-// plus a console flag is a rename job for the day a release env wants GNSS --
-// until then two flags would both be set in exactly one place, which buys
-// nothing.
+// Gated on FREEINK_CAP_GNSS: "this build has a receiver". Set in env:t5s3pro
+// and env:gh_release_t5s3pro, because no other board here has one.
+//
+// Two flags, not one, since 0.3.0. Until then the receiver sat behind
+// ENABLE_GNSS_CMD, the bring-up console's flag, so a release env could have
+// the receiver only by also shipping CMD:GNSS, whose reply is the rider's
+// exact position (parent docs/TODO.md, T-2091). ENABLE_GNSS_CMD now gates the
+// bench half alone: CMD:GNSS, the synthetic sky (GnssFakeSky.h) and the track
+// log (GnssLog.h). It implies this flag; the #error below holds that.
 
-#ifdef ENABLE_GNSS_CMD
+#if defined(ENABLE_GNSS_CMD) && !defined(FREEINK_CAP_GNSS)
+#error "ENABLE_GNSS_CMD is the console for a receiver: set FREEINK_CAP_GNSS too"
+#endif
+
+#ifdef FREEINK_CAP_GNSS
 
 #include <Gnss.h>
 
@@ -33,4 +39,4 @@ extern Gnss gnss;
 // board knowledge belongs. Nothing above this line has to know about either.
 bool gnssStart();
 
-#endif  // ENABLE_GNSS_CMD
+#endif  // FREEINK_CAP_GNSS

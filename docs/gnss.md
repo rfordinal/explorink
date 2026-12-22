@@ -1428,7 +1428,8 @@ callers of it.
 ### What was added
 
 - `src/GnssAccess.h` -- the whole seam: `extern Gnss gnss` and `gnssStart()`.
-  Entirely behind `ENABLE_GNSS_CMD`, so on any other env the header is empty and
+  Entirely behind `FREEINK_CAP_GNSS` (until 0.3.0, `ENABLE_GNSS_CMD`), so on
+  any env without a receiver the header is empty and
   `MapActivity` compiles as it did before.
 - `gnssStart()` in `main.cpp`, lifted out of the `CMD:GNSS ON` branch that used
   to hold it inline. Two callers must not carry two copies of the pin numbers,
@@ -1437,7 +1438,7 @@ callers of it.
   settings file, deliberately **not** in `SettingsList`: a Settings row would
   offer every rider a toggle for hardware one development board has.
 - `mapGnssPosition` in the `CMD:SETTING` allow-list, itself behind
-  `ENABLE_GNSS_CMD` -- a build with no receiver answers `SETTING_ERR:unknown`
+  `FREEINK_CAP_GNSS` -- a build with no receiver answers `SETTING_ERR:unknown`
   rather than `SETTING_OK` for a toggle that cannot do anything.
 - `MapActivity::pollGnssFix()`, plus the rail's lifecycle in `onEnter()` /
   `onExit()`.

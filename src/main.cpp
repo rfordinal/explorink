@@ -38,7 +38,7 @@
 // moved out of the GNSS region.
 #include <BlePositionServer.h>
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
 #include <Gnss.h>
 #include <Wire.h>
 #include <esp_system.h>
@@ -520,7 +520,7 @@ void t5s3DeselectLoraRadio() {
 }  // namespace
 #endif  // FREEINK_DEVICE_LILYGO
 
-#if defined(ENABLE_GNSS_CMD) || defined(ENABLE_LORA_CMD)
+#if defined(FREEINK_CAP_GNSS) || defined(ENABLE_LORA_CMD)
 // The GNSS receiver's power rail is a single PCA9535 expander pin that powers
 // the LoRa radio along with it -- there is no way to have GNSS on this board
 // without also powering the SX1262 (BoardT5S3Pins.h:70).
@@ -620,13 +620,14 @@ static bool t5s3RailHold(uint8_t user, bool on) {
   return true;
 }
 
-#endif  // ENABLE_GNSS_CMD || ENABLE_LORA_CMD
+#endif  // FREEINK_CAP_GNSS || ENABLE_LORA_CMD
 
-#ifdef ENABLE_GNSS_CMD
-// Bring-up instrument for the LilyGo T5 S3 Pro's on-board L76K receiver, driven
-// entirely from CMD:GNSS below. There is no UI and no map integration yet: the
-// point is to find out whether the receiver is wired the way the header says
-// before anything depends on it (docs/gnss.md).
+#ifdef FREEINK_CAP_GNSS
+// The LilyGo T5 S3 Pro's on-board L76K receiver, the one instance (GnssAccess.h).
+// It started as a bring-up instrument driven only from CMD:GNSS; the map, the
+// satellite wait screen and the clock read it now, so it is compiled wherever
+// the board has a receiver (FREEINK_CAP_GNSS), and CMD:GNSS below is the bench
+// console on top of it (ENABLE_GNSS_CMD, docs/gnss.md).
 Gnss gnss;
 
 // The shape Gnss wants for its power hook: one bool, no idea who else is on the
@@ -746,7 +747,11 @@ bool gnssStart() {
     const double lat = static_cast<double>(SETTINGS.mapLastLatE7) / 1e7;
     const double lon = static_cast<double>(SETTINGS.mapLastLonE7) / 1e7;
     if (gnss.injectAidIni(lat, lon, haveTime, utc)) {
-      LOG_INF("GNSS", "aiding sent: %.5f,%.5f, time %s", lat, lon, haveTime ? "included" : "not available");
+      // No coordinates at INF: a release image logs INF over USB, and this
+      // position is the rider's last fix, readable by whoever holds the device
+      // with a cable (parent CLAUDE.md, "Security"). DBG is compiled out there.
+      LOG_INF("GNSS", "aiding sent, time %s", haveTime ? "included" : "not available");
+      LOG_DBG("GNSS", "aiding position %.5f,%.5f", lat, lon);
     } else {
       LOG_ERR("GNSS", "aiding not sent, the frame was written short");
     }
@@ -814,6 +819,9 @@ static const char* gnssResetReasonName() {
   }
 }
 
+#ifdef ENABLE_GNSS_CMD
+// The raw sinks below are installed only by the CMD:GNSS handler, and they
+// print every NMEA sentence -- GGA carries the position. Bench builds only.
 // CMD:GNSS RAW passthrough. The parser hands over the sentence with its "*hh"
 // checksum but without the leading '$', so put the '$' back: a line pasted out
 // of this log is then feedable to any NMEA tool unchanged. The first version
@@ -859,6 +867,7 @@ static void gnssRawByteSink(uint8_t b) {
     gnssFlushRawBytes();
   }
 }
+#endif  // ENABLE_GNSS_CMD
 #endif
 
 // ===========================================================================
@@ -921,7 +930,7 @@ static uint32_t deviceWallClockUtc() {
   // nothing could correct it for the rest of the boot -- while aiding went on
   // declaring that time accurate to 30 s, which Gnss.h warns makes the
   // receiver reject measurements that would have helped.
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (gnss.running()) {
     const uint32_t gnssUtc = gnss.fix().utc;
     if (gnssUtc != 0) {
@@ -1623,7 +1632,7 @@ static bool meshSelfPosition(int32_t& latE7, int32_t& lonE7, uint16_t* accuracyM
   // Unstated until a source says otherwise, so a caller that gets no figure
   // behaves exactly as it did before accuracy existed here.
   if (accuracyM != nullptr) *accuracyM = MapFixTrust::kAccuracyUnstated;
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (SETTINGS.mapGnssPosition != 0) {
     const GnssFix& fix = gnss.fix();
     if (!fix.valid || fix.quality == 0) return false;
@@ -3524,7 +3533,7 @@ static bool lowVoltShipModeCut() {
 }
 #endif  // !SIMULATOR
 
-#if defined(ENABLE_GNSS_CMD) || defined(ENABLE_LORA_CMD)
+#if defined(FREEINK_CAP_GNSS) || defined(ENABLE_LORA_CMD)
 // Cut the shared GNSS/LoRa rail for deep sleep, whoever holds it. The last step
 // of the vendor's sequence (LilyGo T5S3-4.7-e-paper-PRO,
 // examples/factory/main/ui_port.cpp: sleep the radio, drive NRESET low, hold
@@ -3546,7 +3555,7 @@ static bool lowVoltShipModeCut() {
 // first so its UART is closed before the receiver loses power.
 static void t5s3RailCutForSleep() {
   if (BoardConfig::ACTIVE.board != BoardConfig::Board::LilyGoT5S3) return;
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   if (gnss.running()) gnss.end();  // sets the linger user again; cleared below
 #endif
   if (!BoardT5S3::pca9535Present()) BoardT5S3::beginI2C();
@@ -3715,7 +3724,7 @@ void enterDeepSleep(bool fromTimeout = false, const char* message = nullptr, boo
     gpio_deep_sleep_hold_en();
   }
 #endif
-#if defined(ENABLE_GNSS_CMD) || defined(ENABLE_LORA_CMD)
+#if defined(FREEINK_CAP_GNSS) || defined(ENABLE_LORA_CMD)
   // The other half, and the step that was missing until 2026-12-10: cut the
   // rail after the radio is parked and its reset is held. Without it the GNSS
   // linger kept the rail up through a whole night's sleep
@@ -4732,7 +4741,7 @@ void loop() {
   loraDrain();
 #endif
 
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // Drain the receiver's UART every iteration. The parser does no work beyond
   // what the port already buffered, and at 9600 baud a full NMEA cycle is well
   // under 1 kB per second -- but the driver's own RX buffer is 256 bytes, so
@@ -4984,12 +4993,15 @@ void loop() {
           target = &SETTINGS.mapDebugInfo;
         else if (key == "mapPinsOffscreen")
           target = &SETTINGS.mapPinsOffscreen;
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
         // Only on a build that has a receiver: elsewhere the field exists but
         // nothing reads it, and answering SETTING_OK for a toggle that cannot
         // do anything is worse than answering SETTING_ERR:unknown.
         else if (key == "mapGnssPosition")
           target = &SETTINGS.mapGnssPosition;
+#endif
+#ifdef ENABLE_GNSS_CMD
+        // The track log is compiled only into a bench build (GnssLog.h).
         else if (key == "mapGnssLog")
           target = &SETTINGS.mapGnssLog;
 #endif
@@ -6272,11 +6284,11 @@ void loop() {
 #endif
 #ifdef ENABLE_GNSS_CMD
       } else if (cmd == "GNSS" || cmd.startsWith("GNSS ")) {
-        // Bring-up instrument for the on-board GNSS receiver, and the only way
-        // to reach it: there is no UI and the map still takes its position over
-        // BLE from the phone. Devel-only on purpose (-DENABLE_GNSS_CMD lives in
-        // env:t5s3pro and in no release env) for two separate reasons -- it
-        // powers a radio rail, and its reply is the rider's exact position.
+        // Bring-up instrument for the on-board GNSS receiver. Devel-only on
+        // purpose (-DENABLE_GNSS_CMD lives in env:t5s3pro and in no release
+        // env; the receiver itself is FREEINK_CAP_GNSS, GnssAccess.h) for two
+        // separate reasons -- it powers a radio rail, and its reply is the
+        // rider's exact position.
         //
         //   CMD:GNSS           ->  GNSS_FIX:... | GNSS_NOFIX:... | GNSS_OFF
         //   CMD:GNSS ON        ->  GNSS_OK:on
@@ -7733,7 +7745,7 @@ void loop() {
   // checked on hardware rather than argued from the code.
   POWER_TELEMETRY.onLoop(static_cast<uint32_t>(loopDuration));
   // At most one CSV row per minute; a no-op on every other iteration.
-#ifdef ENABLE_GNSS_CMD
+#ifdef FREEINK_CAP_GNSS
   // Guarded because gnssPowerEnable() and the rail mask are: env:simulator and
   // env:default build this file without them, and an unguarded call here
   // compiles everywhere else and breaks only there (docs/build-environments.md).

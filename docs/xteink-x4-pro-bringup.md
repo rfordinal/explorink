@@ -270,10 +270,10 @@ override is guarded at runtime on `BoardConfig::Board::LilyGoT5S3`
 (`src/main.cpp`, the `ledcChangeFrequency()` call in `setup()`). This board therefore runs the SDK's default frontlight PWM
 frequency, which is on the SDK's own Pending list -- see "What is open" below.
 
-GNSS is not in this binary at all. `lib/Gnss`, `GnssLog` and the map's GNSS
-reader are all behind `ENABLE_GNSS_CMD`, which `platformio.ini` sets in
-`[env:t5s3pro]` and in no other env (`src/GnssAccess.h` explains why that flag's
-name is narrower than its meaning). `MapGnssHeading` is host-tested either way.
+GNSS is not in this binary at all. `lib/Gnss` and the map's GNSS reader are
+behind `FREEINK_CAP_GNSS`, and `GnssLog` behind `ENABLE_GNSS_CMD` on top of it;
+`platformio.ini` sets them only in the T5 S3 Pro envs (`src/GnssAccess.h` has
+the split, 0.3.0). `MapGnssHeading` is host-tested either way.
 
 ### The hardware pass, 2026-09-09: it went through
 
