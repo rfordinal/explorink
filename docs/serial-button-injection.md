@@ -144,9 +144,10 @@ each running an image confirmed byte-identical to its published asset by
 |---|---|---|
 | `explorink-t5s3pro-v0.2.2` | T5 S3 Pro, 2026-11-03 | `BUTTON_OK:back:0` |
 | `explorink-v0.2.2` (C3, X4 and X3) | X3, 2026-11-04 | `BUTTON_OK:down:0` |
+| `explorink-x4pro-v0.2.3` | X4 Pro, 2026-12-23 | `BUTTON_OK:down:0` |
 
-The X4 Pro image is untested -- the board was unplugged before it could be
-checked.
+So the X4 Pro's 0.2.3 came from the devel env `x4pro` too. The 0.3.0 images
+for all three boards are built from release envs and carry no injector.
 
 **And the string counts above do not prove it; only the replies do.** All
 three published assets carry one `BUTTON_OK:` and three `BUTTON_ERR:`, which
@@ -248,5 +249,6 @@ altogether -- the fork's JSON socket (`docs/simulator.md`).
   all, so a press sent to an idle device is silently dropped -- the same trap
   that swallows `CMD:GOTO_MAP` (`power-management.md`, "And starves RX
   outright"). It cost six minutes on the X3 run above.
-- **Not run on an X4 or an X4 Pro.** The X4 Pro has since been flashed from
-  `t5s3-to-x4pro` but the injector was not exercised there.
+- **Not run on an X4.** On the X4 Pro it drove a whole Settings walk to
+  Check for updates on 2026-12-23. There `right` and `left` move the row
+  selection, and `confirm` on the tab bar steps to the next tab.
