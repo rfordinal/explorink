@@ -193,7 +193,8 @@ above hid a capability behind one.
 **Moving code from a console flag to a capability flag moves its log lines into
 the release image too.** A release env logs at `LOG_LEVEL=1`, so every `LOG_INF`
 in the moved block goes out over USB. The first `gh_release_t5s3pro` build
-printed `aiding sent: 48.33430,17.30750` -- the rider's persisted last fix -- on
+printed `aiding sent: <lat>,<lon>` -- the rider's persisted last fix, to five
+decimals -- on
 every map open; the checklist review found it, and the board's own log had
 already shown it. Coordinates now go to `LOG_DBG`, compiled out there, and the
 NMEA raw sinks that sat in the same block went back behind `ENABLE_GNSS_CMD`.
@@ -205,8 +206,14 @@ release image for a coordinate format:
 published `firmware.bin`; nothing printed is the pass:
 
 ```
-strings -n 4 firmware.bin | grep -E 'SETTING_OK:|BUTTON_OK|TOUCHLOG|GNSS_FIX|LORA_OK|LORA_STATE|LIGHT_OK|CHARGE_OK|WALLETUNLOCK'
+strings -n 4 firmware.bin | grep -E 'SETTING_OK:|BUTTON_OK|TOUCHLOG|GNSS_FIX|LORA_OK|LORA_STATE|LIGHT_OK|CHARGE_OK|WALLETUNLOCK|LORA_RX:|GNSS_RAW'
 ```
+
+`LORA_RX:` is the console's payload dump (`loraPrintPayload`, `src/main.cpp`)
+and `GNSS_RAW` the raw NMEA sinks; both sit behind `ENABLE_LORA_CMD` /
+`ENABLE_GNSS_CMD` since the radio service moved to `FREEINK_CAP_LORA`, so a hit
+means a console gate widened again. Both printed nothing on the three 0.3.0
+images (2026-12-22).
 
 `SDBUS` alone is not a hit: it is also the log tag of the boot-time LoRa
 chip-select line (`src/main.cpp`, `LOG_INF("SDBUS", ...)`). Measured
