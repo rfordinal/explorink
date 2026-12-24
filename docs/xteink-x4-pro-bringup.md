@@ -65,6 +65,17 @@ Three things worth keeping from that:
   0x0-0x4fff, 0x8000-0x8fff, 0xe000-0xffff and the app slot. It is still
   diagnostics and not the decision -- `applyXteinkDisplayController()` says why
   (a full-flash from another unit overwrites it).
+
+  **The X4 Classic is the one board where it is the decision.** Its display bus
+  has no MISO, so the probe cannot read anything back -- VER floats to 0xFF --
+  and `applyXteinkDisplayController()` takes an early `BoardConfig::isX4Classic()`
+  branch that skips the probe and maps the NVS byte straight to a driver:
+  `1` or `0x0B` -> UC8179, `2` or `0x0C` -> UC8279, anything else -> SSD1677
+  (`freeink-sdk/libs/hardware/XteinkDetect/src/XteinkDetect.cpp`,
+  `screenTypeIsUltraChip()` and the `isX4Classic()` block). Read off the code
+  2026-12-24, never run on an X4C -- no such board here yet. Consequence worth
+  carrying: on that device the same foreign-full-flash that merely confuses a
+  diagnostic here picks the wrong driver, and nothing downstream catches it.
 - **`[GFX] Time = N ms from clearScreen to displayBuffer` is not refresh time.**
   It read 7 ms and 41 ms while the panel was dead and reads 6 ms and 40 ms now
   that it draws. It stops the clock **before** the panel push:
