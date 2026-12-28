@@ -7,8 +7,8 @@ a board with keys only, with no phone and with no fix (T-2160).
 computed, nothing is followed, and the device still never says whether you are
 going the right way.
 
-**Status 2026-12-28: host tests and the desktop simulator. Never run on a
-board.** What a hardware pass has to check is at the bottom.
+**Status 2026-12-28: walked on an X4 Classic over serial. Not run on a C3 board
+or with a full card.** Results and what is open are at the bottom.
 
 ## Decided: the search runs on the device, over the tiles already on the card
 
@@ -112,7 +112,7 @@ the waiting screen, because there is no rider to go back to.
 `env:default` built twice on one machine, 2026-12-28: this branch at `eed668f3`
 against its fork point `bd40ee97`. **+14,026 bytes of flash, 0 bytes of static
 RAM.** The search holds one block of about 9 kB on the heap while its screen is
-up; the heap on a board is not measured yet.
+up; the heap on a C3 is not measured yet.
 
 ## Try it without a board
 
@@ -132,17 +132,47 @@ a prebuilt search index next to the map. We do not need one at this size: the
 names are tens of kilobytes. An index would pay off only if the card walk turns
 out slow on a board, and that is the first thing to measure.
 
-## What a hardware pass has to check
+## On a board: X4 Classic, 2026-12-28
 
-1. **How long a search takes.** The device logs it: `[FIND] N hits in M ms`. On
-   an X3 or X4 (slowest chip) and with a full card. Nothing predicts it: the
-   walk is hundreds of file opens, and the laptop does them from cache.
+`env:x4c` at `eed668f3`, ELF `4fe834de`, ESP32-S3 with PSRAM. Driven over serial
+with `CMD:BUTTON`, frames read with `CMD:SCREENSHOT`. The glass is not judged yet.
+
+| what | measured |
+|---|---|
+| search, 8 files, 28 names | 95 ms |
+| search, 9 files, while a tile was arriving | 104 ms |
+| search, 10 files, 35 names, 5 hits | 119 ms |
+| free internal heap, map with a phone linked | 173.9 kB |
+| free internal heap, result list up, phone linked | 173.3 kB |
+| presses to type `mod` and press OK, from the opened keyboard | 27 |
+
+**The card was nearly empty, so the times say nothing about a full one.** About
+12 ms a file here. The heap is not the C3's either: this board has PSRAM.
+
+Passed:
+
+- Map menu, keyboard, list, jump. The place is ringed. `Follow mode` goes back
+  to the rider and the phone reconnects.
+- A name that is not there shows `Not on this card`. One letter shows
+  `Type at least two letters`.
+- Back from the list keeps the typed text. Back from the keyboard goes to the map.
+- 82 s on the keyboard with an Android phone linked: no disconnect.
+- After a cancel the next fixes land. Tested with a laptop sending one every 3 s.
+  A phone that does not move sends only one fix per connection, so it cannot
+  show this.
+- A 65 kB tile arrived whole, CRC good, with the keyboard up for most of it. A
+  search during a second transfer worked, and it already read the first tile.
+
+`advertising restart failed` in the log when a pick drops the link is not from
+the search. A plain `Look around` prints the same line.
+
+## What is still open
+
+1. **Search time on a C3** (X3 or X4) **with a full card.** The device logs it:
+   `[FIND] N hits in M ms`. The walk is hundreds of file opens.
 2. **Heap on the C3.** The search holds about 9 kB while the map is still in
-   memory. Read `CMD` heap output with the list up.
-3. **Typing three letters with four keys** on an X4 Classic. Is it bearable.
-4. **The ghost** after the map, the keyboard and the list, and back.
-5. **Back from the keyboard** returns to the map and does not leave it.
-6. **Search with a phone connected**, for a minute, then cancel: the link is
-   still up and the next fix lands. Once more with a tile transfer running.
-7. **`Searching the card...` appears promptly** after OK, and the keyboard does
-   not stay on the glass.
+   memory. Read the `[MEM]` line with the list up.
+3. **The glass**: ghost of the keyboard under the list, and whether typing with
+   keys is bearable. Needs a person.
+4. **`Searching the card...` on the glass.** The search was over in 0.1 s, so the
+   frame was replaced at once. Judge it on a full card.
