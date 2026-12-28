@@ -218,6 +218,10 @@ and `GNSS_RAW` the raw NMEA sinks; both sit behind `ENABLE_LORA_CMD` /
 means a console gate widened again. Both printed nothing on the three 0.3.0
 images (2026-12-22).
 
+The first `gh_release_x4c` image printed nothing either (2026-12-28, 3,568,016 B;
+the `x4c` bench image matches 15 lines). On the board it ignored `CMD:BUTTON`,
+`CMD:SETTING` and `CMD:WALLETSTATUS`, and answered `CMD:GOTO_MAP`.
+
 `SDBUS` alone is not a hit: it is also the log tag of the boot-time LoRa
 chip-select line (`src/main.cpp`, `LOG_INF("SDBUS", ...)`). Measured
 2026-12-22: the published 0.2.3 T5 S3 Pro image matches 31 of these, the
