@@ -137,7 +137,7 @@ out slow on a board, and that is the first thing to measure.
 `env:x4c` at `eed668f3`, ELF `4fe834de`, ESP32-S3 with PSRAM. Driven over serial
 with `CMD:BUTTON`, frames read with `CMD:SCREENSHOT`. One frame was judged on the glass, by the
 maintainer: the result list, drawn with a fast refresh over the keyboard, shows no
-ghost of it.
+ghost of it. The maintainer typed `mod` by hand and called it bearable.
 
 | what | measured |
 |---|---|
@@ -147,6 +147,7 @@ ghost of it.
 | free internal heap, map with a phone linked | 173.9 kB |
 | free internal heap, result list up, phone linked | 173.3 kB |
 | presses to type `mod` and press OK, from the opened keyboard | 27 |
+| the same by hand, a person's first try | 34 presses, 42 s |
 
 **The card was nearly empty, so the times say nothing about a full one.** About
 12 ms a file here. The heap is not the C3's either: this board has PSRAM.
@@ -174,6 +175,5 @@ the search. A plain `Look around` prints the same line.
    `[FIND] N hits in M ms`. The walk is hundreds of file opens.
 2. **Heap on the C3.** The search holds about 9 kB while the map is still in
    memory. Read the `[MEM]` line with the list up.
-3. **Whether typing with keys is bearable.** Needs a person.
-4. **`Searching the card...` on the glass.** The search was over in 0.1 s, so the
+3. **`Searching the card...` on the glass.** The search was over in 0.1 s, so the
    frame was replaced at once. Judge it on a full card.
