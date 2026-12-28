@@ -66,16 +66,14 @@ Three things worth keeping from that:
   diagnostics and not the decision -- `applyXteinkDisplayController()` says why
   (a full-flash from another unit overwrites it).
 
-  **The X4 Classic is the one board where it is the decision.** Its display bus
-  has no MISO, so the probe cannot read anything back -- VER floats to 0xFF --
-  and `applyXteinkDisplayController()` takes an early `BoardConfig::isX4Classic()`
-  branch that skips the probe and maps the NVS byte straight to a driver:
-  `1` or `0x0B` -> UC8179, `2` or `0x0C` -> UC8279, anything else -> SSD1677
-  (`freeink-sdk/libs/hardware/XteinkDetect/src/XteinkDetect.cpp`,
-  `screenTypeIsUltraChip()` and the `isX4Classic()` block). Read off the code
-  2026-12-24, never run on an X4C -- no such board here yet. Consequence worth
-  carrying: on that device the same foreign-full-flash that merely confuses a
-  diagnostic here picks the wrong driver, and nothing downstream catches it.
+  **The X4 Classic is probed too**, through its own `isX4Classic()` branch in
+  `applyXteinkDisplayController()` (`XteinkDetect.cpp`, SDK pin of 2026-12-28).
+  Its bus has no MISO, so the id is read half-duplex: command `0x70`, MOSI
+  released, three bytes back, byte 2 names the panel. The NVS byte counts only
+  when that id is unknown, and with no NVS byte either the branch picks UC8279.
+  The NVS byte can be absent: our X4 Classic shipped without the `hw_calib`
+  namespace. On that
+  unit the probe answered id `68`, UC8279 (2026-12-28).
 - **`[GFX] Time = N ms from clearScreen to displayBuffer` is not refresh time.**
   It read 7 ms and 41 ms while the panel was dead and reads 6 ms and 40 ms now
   that it draws. It stops the clock **before** the panel push:

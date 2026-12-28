@@ -22,11 +22,21 @@ namespace HintGeometry {
 // Down on the right (BoardConfig.h, XTEINK_X4_PRO's button row) -- and until
 // 2026-12-05 it fell through to the X4's stacked layout: "+" and "-" both on
 // the right, the "+" naming a key on the other edge of the device.
-inline bool sideBoxesSplit() { return gpio.deviceIsX3() || BoardConfig::isX4Pro(); }
+//
+// The X4 Classic has the same two side keys on the same two GPIOs. Behind the
+// device flag because the simulator's reduced BoardConfig.h has no such board.
+inline bool sideBoxesSplit() {
+#if FREEINK_DEVICE_X4CLASSIC
+  if (BoardConfig::isX4Classic()) return true;
+#endif
+  return gpio.deviceIsX3() || BoardConfig::isX4Pro();
+}
 
 // Centre of both X4 Pro side keys in portrait pixels. Measured on the glass
 // 2026-12-05: a 40 px ruler pushed with CMD:SHOWIMAGE, both keys centred on
 // mark 6 (y 240) and spanning 4.5 to 7.5 (y 180 to 300), left and right alike.
+// The X4 Classic uses the same number: judged by eye on its glass 2026-12-28, the
+// boxes sit beside the keys. No ruler was used there.
 constexpr int kX4ProSideKeyCenterY = 240;
 
 // Top edge of a split side box of `boxHeight`. The X3 keeps its theme's own
