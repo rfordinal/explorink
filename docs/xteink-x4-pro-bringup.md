@@ -72,7 +72,8 @@ Three things worth keeping from that:
   released, three bytes back, byte 2 names the panel. The NVS byte counts only
   when that id is unknown, and with no NVS byte either the branch picks UC8279.
   The NVS byte can be absent: our X4 Classic shipped without the `hw_calib`
-  namespace. The probe itself has not run on an X4 Classic here yet.
+  namespace. On that
+  unit the probe answered id `68`, UC8279 (2026-12-28).
 - **`[GFX] Time = N ms from clearScreen to displayBuffer` is not refresh time.**
   It read 7 ms and 41 ms while the panel was dead and reads 6 ms and 40 ms now
   that it draws. It stops the clock **before** the panel push:
