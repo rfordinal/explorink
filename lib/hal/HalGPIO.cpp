@@ -156,11 +156,10 @@ void HalGPIO::begin() {
   // and draws. So OUR reference unit is a UC8279 batch, not the SSD1677 the
   // profile defaults to -- the probe is the only thing that finds that out.
   //
-  // The X4 Classic needs the same call for the opposite reason: its display bus
-  // has no MISO, so nothing can be probed, and the call instead maps the
-  // factory NVS value hw_calib/screenType to a driver (XteinkDetect.cpp, the
-  // isX4Classic() branch). A unit whose NVS was erased falls back to SSD1677
-  // silently, which is why the flash must never touch 0x9000.
+  // The X4 Classic needs the same call. It takes its own branch in there
+  // (XteinkDetect.cpp, isX4Classic()): the panel id is read back half-duplex on
+  // MOSI, and the factory NVS value is only the fallback for an unknown id. Do
+  // not lean on that NVS value: our unit left the factory without it.
   freeink::applyXteinkDisplayController();
 #endif
 #endif

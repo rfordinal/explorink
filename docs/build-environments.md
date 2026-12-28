@@ -19,7 +19,7 @@ is marked as such.
 | `sticky` | ESP32-S3 | Seeed Sticky | **no** | on | a different MCU family, one binary per family |
 | `t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=2` | bring-up and bench on the non-Xteink validation board. **Not publishable** since 0.3.0; it was the published T5 build through 0.2.3 (T-2091). Adds `CMD:LIGHT` and `CMD:GNSS`, neither of which is in any other env. See [`lilygo-t5s3-bringup.md`](lilygo-t5s3-bringup.md) and [`gnss.md`](gnss.md) |
 | `x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Pro. Carries `CMD:SETTING`, `CMD:BUTTON` and `CMD:TOUCHLOG`, so it is **not publishable** |
-| `x4c` | ESP32-S3 | X4 Classic | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Classic: the X4 Pro without touch and frontlight. **Not publishable**, same reason as `x4pro`, and it has no release twin yet. The panel driver comes from the factory NVS (`hw_calib/screenType`), so never erase `0x9000` on this board |
+| `x4c` | ESP32-S3 | X4 Classic | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Classic: the X4 Pro without touch and frontlight. **Not publishable**, same reason as `x4pro`, and it has no release twin yet. |
 | `gh_release_x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=1` | the X4 Pro build that goes on GitHub and into the browser flasher. Added 2026-09-14 |
 | `gh_release_t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=1` | the T5 S3 Pro build that is published, since 0.3.0. Extends `t5s3pro`, replaces its flags whole: the receiver (`FREEINK_CAP_GNSS`), the radio (`FREEINK_CAP_LORA`), the LoRa mesh and the group markers; no console, no wallet |
 
