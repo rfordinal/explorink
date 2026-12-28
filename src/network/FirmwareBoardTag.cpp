@@ -9,10 +9,12 @@
 // one compatibility class (same pinout, selected at runtime -- see
 // BoardConfig.h, "X3 and X4 are two profiles in one ESP32-C3 binary"), tagged
 // "x3x4"; a wrong-chip X3/X4 image is already caught by BAD_CHIP, so this tag
-// mainly guards the S3 family, where x4pro/t5s3pro/sticky all share one
+// mainly guards the S3 family, where x4pro/x4c/t5s3pro/sticky all share one
 // chip_id and the chip check alone cannot tell them apart.
 #if FREEINK_DEVICE_X4PRO
 #define EXPLORINK_BOARD_NAME "x4pro"
+#elif FREEINK_DEVICE_X4CLASSIC
+#define EXPLORINK_BOARD_NAME "x4c"
 #elif FREEINK_DEVICE_LILYGO
 #define EXPLORINK_BOARD_NAME "t5s3pro"
 #elif FREEINK_DEVICE_STICKY

@@ -142,6 +142,10 @@ BoardNames boardNamesForActiveBoard() {
       return {"XteinkX3Map", "Xteink X3"};
     case Board::XteinkX4Pro:
       return {"XteinkX4ProMap", "Xteink X4 Pro"};
+#if FREEINK_DEVICE_X4CLASSIC  // the simulator's BoardConfig has no such enumerator
+    case Board::XteinkX4Classic:
+      return {"XteinkX4CMap", "Xteink X4 Classic"};
+#endif
     case Board::LilyGoT5S3:
       return {"LilyGoT5S3Map", "LilyGo T5 S3 Pro"};
     default:

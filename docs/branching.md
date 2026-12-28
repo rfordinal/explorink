@@ -73,7 +73,8 @@ was done, not how it is done.
 are never run on a branch whose name starts with `release/`, and neither is a
 `git push origin --delete`. That covers every one of them, device branches and
 version branches alike: `release/xteink-x4-pro`, `release/xteink-x3`,
-`release/xteink-x4`, `release/lilygo-t5-s3-pro`, `release/1.5.0`, and any added
+`release/xteink-x4`, `release/xteink-x4c`, `release/lilygo-t5-s3-pro`,
+`release/1.5.0`, and any added
 later.
 
 **No condition unlocks it.** Not merged, not stale, not superseded, not "the
@@ -101,6 +102,9 @@ starts there too (T-297 in the parent repo is that next round).
 - `release/xteink-x3` — created 2026-09-09 from `develop`, for the panel-layout
   work the first flash uncovered. See "The X3 needed no branch for its binary"
   below.
+- `release/xteink-x4c` — created 2026-12-28 from `develop` 502d56af, for the X4
+  Classic bring-up. `env:x4c` is on topic branch `x4c-env`: glass,
+  keys, sleep and wake passed on the board the same day.
 - `release/xteink-x4-pro` — created 2026-09-09 from `develop`, carrying
   `[env:x4pro]`. **The board's first boot ran the same day**: it boots, draws
   Home, mounts the SDMMC card and answers `CMD:SCREENSHOT`, after one fix that
@@ -264,8 +268,8 @@ has three conditions:
 - **The flag is set per env, never in `base`.** `base` reaches every release
   env. `ENABLE_WALLET` sat in `base` on the wallet branch until 2026-12-06,
   which would have shipped the wallet in the first release cut after a merge.
-  Today it is in `default`, `x4pro` and `t5s3pro` only, and off in `gh_release`,
-  `gh_release_rc`, `gh_release_x4pro`, `slim`, `sticky` and `simulator`
+  Today it is in `default`, `x4pro`, `x4c` and `t5s3pro` only, and off in
+  `gh_release`, `gh_release_rc`, `gh_release_x4pro`, `gh_release_x4c`, `slim`, `sticky` and `simulator`
   (`platformio.ini`, the note in `[base]`).
 - **The flag-off build is the one a rider runs, so it is the one tested on a
   board.** Code outside the `#if` ships whatever the flag says. For the wallet

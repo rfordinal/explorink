@@ -81,6 +81,7 @@ assets carry a name ending in this board's suffix
 |---|---|
 | `x3x4` | `-esp32c3-firmware.bin` |
 | `x4pro` | `-x4pro-esp32s3-firmware.bin` |
+| `x4c` | `-x4c-esp32s3-firmware.bin` (nothing published yet) |
 | `t5s3pro` | `-t5s3pro-esp32s3-firmware.bin` |
 
 A board with no published asset (`sticky`, T-2003) returns `nullptr` and OTA

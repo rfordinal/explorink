@@ -135,7 +135,7 @@ void HalGPIO::begin() {
   }
 #else
   _deviceType = DeviceType::X4;
-#if FREEINK_DEVICE_X4PRO
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
   // Same per-batch controller question as the C3 X4, and it has to be asked
   // here too: the X4 Pro ships SSD1677, UC8179 and UC8279 across production
   // runs, all three drivers are compiled in, and the profile's SSD1677 is only
@@ -155,6 +155,11 @@ void HalGPIO::begin() {
   //   [XTDET] promoted SSD1677 -> UC8279 800x480 (LUT_VER=68)
   // and draws. So OUR reference unit is a UC8279 batch, not the SSD1677 the
   // profile defaults to -- the probe is the only thing that finds that out.
+  //
+  // The X4 Classic needs the same call. It takes its own branch in there
+  // (XteinkDetect.cpp, isX4Classic()): the panel id is read back half-duplex on
+  // MOSI, and the factory NVS value is only the fallback for an unknown id. Do
+  // not lean on that NVS value: our unit left the factory without it.
   freeink::applyXteinkDisplayController();
 #endif
 #endif
