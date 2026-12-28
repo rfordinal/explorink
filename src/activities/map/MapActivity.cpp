@@ -6841,6 +6841,8 @@ void MapActivity::toggleObserveMode() {
   showBusy();
   if (!hasReceivedAny_) {
     // There is no rider to go back to yet, only the waiting screen.
+    // Its header must not keep naming the town the rider was looking at.
+    nearestPlaces_ = {};
     renderWaiting();
     return;
   }
