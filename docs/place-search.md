@@ -135,7 +135,9 @@ out slow on a board, and that is the first thing to measure.
 ## On a board: X4 Classic, 2026-12-28
 
 `env:x4c` at `eed668f3`, ELF `4fe834de`, ESP32-S3 with PSRAM. Driven over serial
-with `CMD:BUTTON`, frames read with `CMD:SCREENSHOT`. The glass is not judged yet.
+with `CMD:BUTTON`, frames read with `CMD:SCREENSHOT`. One frame was judged on the glass, by the
+maintainer: the result list, drawn with a fast refresh over the keyboard, shows no
+ghost of it.
 
 | what | measured |
 |---|---|
@@ -172,7 +174,6 @@ the search. A plain `Look around` prints the same line.
    `[FIND] N hits in M ms`. The walk is hundreds of file opens.
 2. **Heap on the C3.** The search holds about 9 kB while the map is still in
    memory. Read the `[MEM]` line with the list up.
-3. **The glass**: ghost of the keyboard under the list, and whether typing with
-   keys is bearable. Needs a person.
+3. **Whether typing with keys is bearable.** Needs a person.
 4. **`Searching the card...` on the glass.** The search was over in 0.1 s, so the
    frame was replaced at once. Judge it on a full card.
