@@ -268,8 +268,8 @@ has three conditions:
 - **The flag is set per env, never in `base`.** `base` reaches every release
   env. `ENABLE_WALLET` sat in `base` on the wallet branch until 2026-12-06,
   which would have shipped the wallet in the first release cut after a merge.
-  Today it is in `default`, `x4pro` and `t5s3pro` only, and off in `gh_release`,
-  `gh_release_rc`, `gh_release_x4pro`, `slim`, `sticky` and `simulator`
+  Today it is in `default`, `x4pro`, `x4c` and `t5s3pro` only, and off in
+  `gh_release`, `gh_release_rc`, `gh_release_x4pro`, `gh_release_x4c`, `slim`, `sticky` and `simulator`
   (`platformio.ini`, the note in `[base]`).
 - **The flag-off build is the one a rider runs, so it is the one tested on a
   board.** Code outside the `#if` ships whatever the flag says. For the wallet
