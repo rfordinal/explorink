@@ -107,6 +107,13 @@ on the missing list and come with the next Sync, not at once.
 draws it, the menu offers `Follow mode` as the way out, and Follow then shows
 the waiting screen, because there is no rider to go back to.
 
+## What it costs
+
+`env:default` built twice on one machine, 2026-12-28: this branch at `eed668f3`
+against its fork point `bd40ee97`. **+14,026 bytes of flash, 0 bytes of static
+RAM.** The search holds one block of about 9 kB on the heap while its screen is
+up; the heap on a board is not measured yet.
+
 ## Try it without a board
 
 ```
