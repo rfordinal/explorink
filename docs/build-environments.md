@@ -19,7 +19,8 @@ is marked as such.
 | `sticky` | ESP32-S3 | Seeed Sticky | **no** | on | a different MCU family, one binary per family |
 | `t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=2` | bring-up and bench on the non-Xteink validation board. **Not publishable** since 0.3.0; it was the published T5 build through 0.2.3 (T-2091). Adds `CMD:LIGHT` and `CMD:GNSS`, neither of which is in any other env. See [`lilygo-t5s3-bringup.md`](lilygo-t5s3-bringup.md) and [`gnss.md`](gnss.md) |
 | `x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Pro. Carries `CMD:SETTING`, `CMD:BUTTON` and `CMD:TOUCHLOG`, so it is **not publishable** |
-| `x4c` | ESP32-S3 | X4 Classic | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Classic: the X4 Pro without touch and frontlight. **Not publishable**, same reason as `x4pro`, and it has no release twin yet. |
+| `x4c` | ESP32-S3 | X4 Classic | **yes** | on, `LOG_LEVEL=2` | bench work on the X4 Classic: the X4 Pro without touch and frontlight. **Not publishable**, same reason as `x4pro` |
+| `gh_release_x4c` | ESP32-S3 | X4 Classic | **yes** | on, `LOG_LEVEL=1` | the X4 Classic build that may be published. Added 2026-12-28, nothing published from it yet |
 | `gh_release_x4pro` | ESP32-S3 | X4 Pro | **yes** | on, `LOG_LEVEL=1` | the X4 Pro build that goes on GitHub and into the browser flasher. Added 2026-09-14 |
 | `gh_release_t5s3pro` | ESP32-S3 | LilyGo T5 S3 Pro | **yes** | on, `LOG_LEVEL=1` | the T5 S3 Pro build that is published, since 0.3.0. Extends `t5s3pro`, replaces its flags whole: the receiver (`FREEINK_CAP_GNSS`), the radio (`FREEINK_CAP_LORA`), the LoRa mesh and the group markers; no console, no wallet |
 
@@ -158,6 +159,7 @@ regardless of any of this.
 |---|---|---|
 | X4, X3 (one C3 binary) | `gh_release` | `default` |
 | X4 Pro | `gh_release_x4pro` | `x4pro` |
+| X4 Classic | `gh_release_x4c` | `x4c` |
 | T5 S3 Pro | `gh_release_t5s3pro` | `t5s3pro` |
 
 Same shape as upstream CrossPoint, which carries a `<board>` and a
@@ -215,6 +217,10 @@ and `GNSS_RAW` the raw NMEA sinks; both sit behind `ENABLE_LORA_CMD` /
 `ENABLE_GNSS_CMD` since the radio service moved to `FREEINK_CAP_LORA`, so a hit
 means a console gate widened again. Both printed nothing on the three 0.3.0
 images (2026-12-22).
+
+The first `gh_release_x4c` image printed nothing either (2026-12-28, 3,568,016 B;
+the `x4c` bench image matches 15 lines). On the board it ignored `CMD:BUTTON`,
+`CMD:SETTING` and `CMD:WALLETSTATUS`, and answered `CMD:GOTO_MAP`.
 
 `SDBUS` alone is not a hit: it is also the log tag of the boot-time LoRa
 chip-select line (`src/main.cpp`, `LOG_INF("SDBUS", ...)`). Measured

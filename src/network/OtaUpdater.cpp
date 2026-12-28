@@ -54,6 +54,7 @@ const char* expectedAssetSuffix() {
   auto is = [&](const char* s) { return len == strlen(s) && memcmp(name, s, len) == 0; };
   if (is("x3x4")) return "-esp32c3-firmware.bin";
   if (is("x4pro")) return "-x4pro-esp32s3-firmware.bin";
+  if (is("x4c")) return "-x4c-esp32s3-firmware.bin";
   if (is("t5s3pro")) return "-t5s3pro-esp32s3-firmware.bin";
   return nullptr;
 }
