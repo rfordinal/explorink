@@ -1,0 +1,244 @@
+#include "MapPlaceSearch.h"
+
+#include <cmath>
+#include <cstring>
+
+#include "MapProjection.h"
+#include "PinGeo.h"
+
+namespace {
+
+// The same settlement sits in the z11 tile and the z12 tile over it, each
+// rounded to whole metres from its own tile corner. Anything closer than this
+// under one name is that settlement again and not a second one.
+constexpr int32_t kSamePlaceMercM = 100;
+
+// Importance across the three sources, one scale: settlements in their own order,
+// then landmarks, then useful places, then the landmark categories that are only
+// a name (guideposts, localities). A guidepost repeats the name of whatever it
+// points at, so above the hut it would hide the hut. Not the .tip format's own
+// `rank`, which orders records inside one category and means nothing across them
+// (docs/point-file-spec.md in the parent repo, "rank is writer-defined").
+uint8_t importance(const MapPlaceSearch::Hit& hit) {
+  switch (hit.source) {
+    case MapPlaceSearch::Source::Settlement:
+      return hit.rank < 9 ? hit.rank : 9;
+    case MapPlaceSearch::Source::Landmark:
+      return hit.category < kLandmarkCategoryCount && kLandmarkTextOnly[hit.category] ? 12 : 10;
+    case MapPlaceSearch::Source::Useful:
+      return 11;
+  }
+  return 255;
+}
+
+// Which point records a name search looks at. Transport is left out: a stop is
+// named after its town, so "pezin" listed Pezinok once and fifteen bus stops
+// under it (measured on the local mirror, 2026-12-28). `Useful places` is where
+// a rider looks for a stop.
+bool searchable(const MapPointReader::Record& record) {
+  if (record.nameLen == 0) return false;
+  if (record.kind == MapPointKind::Landmark) return true;
+  return record.kind == MapPointKind::Safety && record.category != static_cast<uint8_t>(MapSafetyCategory::Transport);
+}
+
+// Strictly better, so equal hits keep the order they were found in.
+bool betterThan(const MapPlaceSearch::Hit& a, const MapPlaceSearch::Hit& b) {
+  if (a.match != b.match) return a.match < b.match;
+  const uint8_t ia = importance(a);
+  const uint8_t ib = importance(b);
+  if (ia != ib) return ia < ib;
+  if (a.metres != b.metres) return a.metres < b.metres;
+  return std::strcmp(a.name, b.name) < 0;
+}
+
+bool samePlace(const MapPlaceSearch::Hit& a, const MapPlaceSearch::Hit& b) {
+  if (a.source != b.source || a.category != b.category) return false;
+  const int64_t dx = static_cast<int64_t>(a.mercX) - b.mercX;
+  const int64_t dy = static_cast<int64_t>(a.mercY) - b.mercY;
+  if (dx > kSamePlaceMercM || dx < -kSamePlaceMercM || dy > kSamePlaceMercM || dy < -kSamePlaceMercM) return false;
+  return std::strcmp(a.name, b.name) == 0;
+}
+
+// Copies a name, cutting on a code point boundary: half of a UTF-8 letter draws
+// as a replacement glyph at the end of the row.
+void copyName(char* out, size_t cap, const char* in) {
+  size_t len = std::strlen(in);
+  if (len >= cap) {
+    len = cap - 1;
+    while (len > 0 && (static_cast<uint8_t>(in[len]) & 0xC0) == 0x80) --len;
+  }
+  std::memcpy(out, in, len);
+  out[len] = '\0';
+}
+
+}  // namespace
+
+MapPlaceSearch::MapPlaceSearch(IFileSource& file, IFileSource& nameFile) : file_(file), nameFile_(nameFile) {}
+
+bool MapPlaceSearch::begin(const Config& config) {
+  char folded[kMaxQueryBytes];
+  if (MapNameFold::fold(config.query, folded, sizeof(folded)) < kMinQueryBytes) return false;
+  std::memcpy(query_, folded, sizeof(query_));
+  hasOrigin_ = config.hasOrigin;
+  originLatE7_ = config.originLatE7;
+  originLonE7_ = config.originLonE7;
+  hitCount_ = 0;
+  truncated_ = false;
+  filesRead_ = 0;
+  filesFailed_ = 0;
+  namesRead_ = 0;
+  bytesRead_ = 0;
+  return true;
+}
+
+MapNameFold::Match MapPlaceSearch::matchName(const char* name) {
+  MapNameFold::fold(name, folded_, sizeof(folded_));
+  return MapNameFold::match(folded_, query_);
+}
+
+void MapPlaceSearch::offer(Hit& candidate, const char* name) {
+  copyName(candidate.name, sizeof(candidate.name), name);
+
+  double lat = 0.0;
+  double lon = 0.0;
+  MapProjection::mercToLonLat(candidate.mercX, candidate.mercY, lat, lon);
+  candidate.latE7 = static_cast<int32_t>(std::lround(lat * 1e7));
+  candidate.lonE7 = static_cast<int32_t>(std::lround(lon * 1e7));
+  candidate.metres =
+      hasOrigin_ ? PinGeo::distanceM(originLatE7_, originLonE7_, candidate.latE7, candidate.lonE7) : kNoDistance;
+
+  for (size_t i = 0; i < hitCount_; ++i) {
+    if (!samePlace(hits_[i], candidate)) continue;
+    // OSM may carry a town node and a district node of one name on one spot.
+    // The list wants the more important reading of it, once.
+    if (!betterThan(candidate, hits_[i])) return;
+    for (size_t j = i + 1; j < hitCount_; ++j) hits_[j - 1] = hits_[j];
+    --hitCount_;
+    break;
+  }
+
+  size_t at = hitCount_;
+  while (at > 0 && betterThan(candidate, hits_[at - 1])) --at;
+  if (hitCount_ == kMaxHits) {
+    truncated_ = true;
+    if (at == kMaxHits) return;
+    --hitCount_;
+  }
+  for (size_t j = hitCount_; j > at; --j) hits_[j] = hits_[j - 1];
+  hits_[at] = candidate;
+  ++hitCount_;
+}
+
+bool MapPlaceSearch::scanPlaces(bool collect, bool& matched) {
+  matched = false;
+  // The second pass may skip the sum: it is only ever run on a layer the first
+  // pass read to the end and passed.
+  if (!tile_.beginLayer(MapTileReader::Layer::Places, /*skipCrc32=*/collect)) return true;  // no names here
+
+  char name[kReadNameBytes];
+  MapTileReader::PlaceHeader header;
+  while (tile_.readPlaceHeader(header)) {
+    if (!tile_.readPlaceName(header, name, sizeof(name))) return false;
+    if (!collect) ++namesRead_;
+    const MapNameFold::Match match = matchName(name);
+    if (match == MapNameFold::Match::None) continue;
+    matched = true;
+    if (!collect) continue;
+
+    Hit hit;
+    hit.source = Source::Settlement;
+    hit.rank = header.rank;
+    hit.match = match;
+    // Tile-local y grows south from the tile's north edge, Mercator y grows
+    // north (MapProjection::projectTileLocal).
+    const int32_t unit = static_cast<int32_t>(1) << tile_.coordShift();
+    hit.mercX = tile_.originX() + header.x * unit;
+    hit.mercY = tile_.originY() - header.y * unit;
+    offer(hit, name);
+  }
+  return collect || tile_.layerCheck() == MapTileReader::LayerCheck::Passed;
+}
+
+bool MapPlaceSearch::scanTile(const char* path) {
+  ++filesRead_;
+  if (!tile_.open(file_, path)) {
+    ++filesFailed_;
+    return false;
+  }
+  bool matched = false;
+  bool ok = scanPlaces(/*collect=*/false, matched);
+  if (ok && matched) ok = scanPlaces(/*collect=*/true, matched);
+  bytesRead_ += tile_.takeBytesRead();
+  tile_.close();
+  if (!ok) ++filesFailed_;
+  return ok;
+}
+
+bool MapPlaceSearch::readPoolName(const MapPointReader::Record& record, char* out, size_t cap) {
+  // nextRecord() already refused an offset or a length past the pool.
+  const uint32_t want = record.nameOffset;
+  const size_t len = record.nameLen < cap - 1 ? record.nameLen : cap - 1;
+  if (want < poolWindowStart_ || want + len > poolWindowStart_ + poolWindowFill_) {
+    const uint32_t poolStart = static_cast<uint32_t>(MapPointReader::kHeaderBytes) +
+                               shard_.pointCount() * static_cast<uint32_t>(shard_.recordBytes());
+    poolWindowFill_ = 0;
+    if (!nameFile_.seek(poolStart + want)) return false;
+    const int got = nameFile_.read(poolWindow_, sizeof(poolWindow_));
+    if (got < static_cast<int>(len)) return false;
+    bytesRead_ += static_cast<uint32_t>(got);
+    poolWindowStart_ = want;
+    poolWindowFill_ = static_cast<size_t>(got);
+  }
+  std::memcpy(out, &poolWindow_[want - poolWindowStart_], len);
+  out[len] = '\0';
+  return true;
+}
+
+bool MapPlaceSearch::scanPoints(bool collect, bool& matched) {
+  matched = false;
+  if (!shard_.beginRecords()) return false;
+  char name[kReadNameBytes];
+  MapPointReader::Record record;
+  while (shard_.nextRecord(record)) {
+    if (!searchable(record)) continue;
+    if (!readPoolName(record, name, sizeof(name))) return false;
+    if (!collect) ++namesRead_;
+    const MapNameFold::Match match = matchName(name);
+    if (match == MapNameFold::Match::None) continue;
+    matched = true;
+    if (!collect) continue;
+
+    Hit hit;
+    hit.source = record.kind == MapPointKind::Landmark ? Source::Landmark : Source::Useful;
+    hit.category = record.category;
+    hit.flags = record.flags;
+    hit.match = match;
+    hit.mercX = record.x;
+    hit.mercY = record.y;
+    offer(hit, name);
+  }
+  return shard_.recordsRead() == shard_.pointCount();
+}
+
+bool MapPlaceSearch::scanShard(const char* path) {
+  ++filesRead_;
+  poolWindowStart_ = 0;
+  poolWindowFill_ = 0;
+  if (!shard_.open(file_, path)) {
+    ++filesFailed_;
+    return false;
+  }
+  bool ok = nameFile_.open(path);
+  if (ok) {
+    bool matched = false;
+    ok = scanPoints(/*collect=*/false, matched);
+    // The checksum covers the whole file, so it is only paid for a shard that
+    // has something to offer.
+    if (ok && matched) ok = shard_.verifyBody() && scanPoints(/*collect=*/true, matched);
+    nameFile_.close();
+  }
+  bytesRead_ += shard_.bytesRead();
+  shard_.close();
+  if (!ok) ++filesFailed_;
+  return ok;
+}

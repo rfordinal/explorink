@@ -61,6 +61,7 @@
 #include "PinGeo.h"
 #include "PinIcons.h"
 #include "PinLabels.h"
+#include "PlaceSearchActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/map_header_icons.h"
 #include "components/icons/poi_icons.h"
@@ -84,6 +85,10 @@ uint32_t cardClockUs() { return micros(); }
 
 // docs/map-data-spec.md, "Layers as separate files".
 constexpr const char* kTileRoot = "/explorink";
+
+// What the highlight ring goes around on a rung whose style draws no POI square:
+// the square's own size on the rungs that do.
+constexpr int kViewedMarkPx = 18;
 
 // How long the buttons must be quiet before the step that was landed on is
 // rendered. docs/map-data-spec.md puts it at about half a second: long
@@ -2551,6 +2556,12 @@ void MapActivity::drawHeaderPlaceName() {
 // the full frame switchMode() already forces.
 void MapActivity::drawHikeElevationLine() {
   if (mode_ != MapRideMode::Hike) return;
+  if (!hasReceivedAny_) {
+    // A place found by name before any fix: the line says where the rider is,
+    // and 0,0 is not that. Cleared so the first fix reads as a change.
+    drawnHikeLineText_[0] = '\0';
+    return;
+  }
 
   // Full text, coords-then-altitude, is still what drawnHikeLineText_ holds
   // for updateHikeElevationLine()'s change check -- unrelated to whether the
@@ -2658,7 +2669,7 @@ void MapActivity::updateHikeElevationLine() {
   if (frameInFlight()) return;
   // Same gate as updateHeaderStatus(): nothing to keep honest before a frame
   // exists that carries a header row at all.
-  if (!headerRowDrawn_ || mode_ != MapRideMode::Hike) return;
+  if (!headerRowDrawn_ || !hasReceivedAny_ || mode_ != MapRideMode::Hike) return;
 
   const uint32_t now = millis();
   if (nextHikeLinePollMs_ != 0 && now < nextHikeLinePollMs_) return;
@@ -3843,6 +3854,10 @@ void MapActivity::loop() {
     if (pendingGroupPopup_ != GroupPopup::None) servicePendingGroupPopup();
 #endif
     if (pendingNearbyPopup_ != NearbyPopup::None) servicePendingNearbyPopup();
+    if (pendingPlaceSearch_) {
+      openPlaceSearch();
+      return;
+    }
   }
 
   if (pinNoticeUntilMs_ != 0 &&
@@ -3904,7 +3919,8 @@ void MapActivity::loop() {
     // A chained handler that draws a real frame instead of a popup
     // (showPinOnMap(), savePin()) drops the backdrop itself, so keeping it here
     // cannot strand a stale one.
-    const bool chaining = pendingPinPopup_ != PinPopup::None || pendingNearbyPopup_ != NearbyPopup::None
+    const bool chaining = pendingPinPopup_ != PinPopup::None || pendingNearbyPopup_ != NearbyPopup::None ||
+                          pendingPlaceSearch_
 #if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
                           || pendingGroupPopup_ != GroupPopup::None
 #endif
@@ -4847,19 +4863,22 @@ void MapActivity::openMapMenu() {
   // an empty value is a plain action.
   std::vector<std::string> options;
   std::vector<std::string> values;
-  // 14: the ladder is Observe/Follow, two zoom rows, Whole route, Pins, Group,
-  // Mode, three toggles, Nearby, Refresh, LoRa and Debug info. Group and LoRa
-  // are build-flag rows, and env:t5s3pro sets both, so a route loaded in
-  // Observe there reaches all fourteen. A reserve that is one short reallocates
+  // 15: the ladder is Observe/Follow, two zoom rows, Whole route, Pins, Group,
+  // Mode, three toggles, Find a place, Nearby, Refresh, LoRa and Debug info.
+  // Group and LoRa are build-flag rows, and env:t5s3pro sets both, so a route
+  // loaded in Observe there reaches all fifteen. A reserve that is one short reallocates
   // both vectors on the last push (CLAUDE.md, Resource Protocol 7); counting
   // only the rows every build has is how this was 13 until 2026-12-03.
-  options.reserve(14);
-  values.reserve(14);
+  options.reserve(15);
+  values.reserve(15);
   // Only once a fix has actually drawn a frame -- same "no row that cannot do
   // anything" rule as Whole route below. A rider with nothing on screen yet
   // has nothing to look around in.
+  //
+  // Observe without any fix is possible since the name search: it can take a map
+  // that has never had a position to a place. The way out has to be here then.
   int observeIdx = -1;
-  if (hasReceivedAny_) {
+  if (hasReceivedAny_ || screenMode_ == MapScreenMode::Observe) {
     observeIdx = static_cast<int>(options.size());
     options.push_back(
         I18N.get(screenMode_ == MapScreenMode::Observe ? StrId::STR_MAP_FOLLOW_MODE : StrId::STR_MAP_OBSERVE_MODE));
@@ -4942,6 +4961,10 @@ void MapActivity::openMapMenu() {
   options.push_back(tr(STR_MAP_ZOOM_MODE));
   values.push_back(
       I18N.get(SETTINGS.mapZoomMode == CrossPointSettings::MAP_ZOOM_AUTO ? StrId::STR_AUTO : StrId::STR_MANUAL));
+  // Next to `Useful places`: one finds a place by name, the other by what it is.
+  const int findIdx = static_cast<int>(options.size());
+  options.push_back(tr(STR_MAP_FIND_PLACE));
+  values.emplace_back();
   // `Useful places` sits low, just above Refresh: it is a screen a rider opens
   // when they need water or a hut, which is rarely, and the rows above it are
   // the ones touched every ride. Muscle memory belongs to the frequent rows.
@@ -5000,7 +5023,7 @@ void MapActivity::openMapMenu() {
 #if defined(ENABLE_LORA_MESH) && ENABLE_LORA_MESH
        loraIdx,
 #endif
-       nearbyIdx, modeIdx, rotationIdx, headingIdx, zoomModeIdx, reloadIdx, debugInfoIdx](int idx) {
+       findIdx, nearbyIdx, modeIdx, rotationIdx, headingIdx, zoomModeIdx, reloadIdx, debugInfoIdx](int idx) {
         // Rows that redraw the map do not need the backdrop; rows
         // that change nothing on it (zoom mode) put it back
         // instead of re-rendering, and so does a plain dismiss
@@ -5034,6 +5057,8 @@ void MapActivity::openMapMenu() {
           // Recorded, not opened -- same reason as the pins list above.
           pendingGroupPopup_ = GroupPopup::List;
 #endif
+        } else if (idx == findIdx) {
+          pendingPlaceSearch_ = true;
         } else if (idx == nearbyIdx) {
           // Same deferral, same reason. The radius search runs when the popup
           // opens, not here: it reads up to nine files off the card and this is
@@ -5669,6 +5694,68 @@ void MapActivity::viewNearbyPointOnMap(uint8_t hitIndex) {
   renderViewport(hit.latE7, hit.lonE7, anchorHeading_, lastDrawnSeq_);
 }
 
+void MapActivity::openPlaceSearch() {
+  pendingPlaceSearch_ = false;
+  // The press that picked the row is still down; its release belongs to the
+  // search screen now. Left set, this would swallow the first CONFIRM after it.
+  suppressConfirmRelease_ = false;
+  // The panel is about to hold another screen, so nothing here may patch the old
+  // frame any more -- onExit()'s sleep marker included, which runs on this
+  // activity if the device goes to sleep from the search.
+  markerPatchValid_ = false;
+  viewportDrawn_ = false;
+  headerRowDrawn_ = false;
+  // The dense frame leaves a ghost under a fast refresh: the same hand-over
+  // onExit() does for every other screen the map opens.
+  renderer.requestCleanNextFrame();
+
+  PlaceSearchActivity::Origin origin;
+  origin.valid = hasReceivedAny_;
+  origin.latE7 = riderLatE7();
+  origin.lonE7 = riderLonE7();
+  startActivityForResult(
+      std::make_unique<PlaceSearchActivity>(renderer, mappedInput, kTileRoot, origin, pointsEnabled()),
+      [this](const ActivityResult& result) {
+        // The keyboard cancels on Back's press and this screen leaves the map on
+        // its release, so the release still to come is spent here.
+        suppressBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
+        pendingEntryCleanRefresh_ = true;
+        redrawDueMs_ = 0;
+        if (result.isCancelled) {
+          // Back to exactly what was up, the whole-trip frame included.
+          if (overviewShown_) {
+            renderRouteOverview();
+          } else {
+            renderCurrent();
+          }
+          return;
+        }
+        showFoundPlace(std::get<PlaceResult>(result.data));
+      });
+}
+
+void MapActivity::showFoundPlace(const PlaceResult& place) {
+  // A useful place's mark is drawn only while its category is on, the same reason
+  // viewNearbyPointOnMap() sets the bit.
+  if (place.usefulCategory != 0 && place.usefulCategory < 16) {
+    nearbyCategoryMask_ |= static_cast<uint16_t>(1u << place.usefulCategory);
+  }
+  nearbyViewedLatE7_ = place.latE7;
+  nearbyViewedLonE7_ = place.lonE7;
+  nearbyViewedValid_ = true;
+
+  // Observation mode, exactly as `View on map` and a pin's `Show`: the next fix
+  // must not pull the frame back.
+  if (screenMode_ == MapScreenMode::Follow) {
+    screenMode_ = MapScreenMode::Observe;
+    observeReturnLatE7_ = lastLatE7_;
+    observeReturnLonE7_ = lastLonE7_;
+    observeReturnHeading_ = lastHeading_;
+    observeReturnSeq_ = lastDrawnSeq_;
+  }
+  renderViewport(place.latE7, place.lonE7, anchorHeading_, lastDrawnSeq_);
+}
+
 void MapActivity::toggleNearbyCategoryOnMap(uint8_t category) {
   nearbyCategoryMask_ ^= static_cast<uint16_t>(1u << category);
   LOG_INF(kLogTag, "nearby layer mask 0x%04x", static_cast<unsigned>(nearbyCategoryMask_));
@@ -6179,10 +6266,6 @@ void MapActivity::drawViewedNearbyPoint() {
     LOG_DBG(kLogTag, "ring skipped: not in observe mode");
     return;
   }
-  if (mapStyleFor(mode_, zoomStep()).pointSquarePx <= 0) {
-    LOG_DBG(kLogTag, "ring skipped: the style draws no square");
-    return;
-  }
 
   double mercX = 0.0;
   double mercY = 0.0;
@@ -6201,7 +6284,11 @@ void MapActivity::drawViewedNearbyPoint() {
   // different *shape* is what carries at this size, so the highlight is a circle
   // around the square with a 5 px gap, and the gap is knocked out in white so
   // the map underneath cannot fill it in.
-  const int side = mapStyleFor(mode_, zoomStep()).pointSquarePx;
+  //
+  // A rung whose style draws no squares still gets the ring: it may be around a
+  // town the name search found, and then it is the only answer on the panel.
+  const int squarePx = mapStyleFor(mode_, zoomStep()).pointSquarePx;
+  const int side = squarePx > 0 ? squarePx : kViewedMarkPx;
   const int gap = 5;                  // white between the square and the circle
   const int radius = side / 2 + gap;  // circle radius around the mark's centre
   const int box = radius * 2;
@@ -6752,6 +6839,11 @@ void MapActivity::toggleObserveMode() {
           static_cast<int>(observeReturnLonE7_));
   redrawDueMs_ = 0;
   showBusy();
+  if (!hasReceivedAny_) {
+    // There is no rider to go back to yet, only the waiting screen.
+    renderWaiting();
+    return;
+  }
   renderViewport(observeReturnLatE7_, observeReturnLonE7_, observeReturnHeading_, observeReturnSeq_);
 }
 
@@ -7518,7 +7610,9 @@ void MapActivity::composeLoadingTiles() {
 
 void MapActivity::composeCurrent() {
   kickFullClock();
-  if (!hasReceivedAny_) {
+  // Observe has a frame to draw even with no fix: the place the name search went
+  // to is in the same triple below.
+  if (!hasReceivedAny_ && screenMode_ != MapScreenMode::Observe) {
     composeWaiting();
     return;
   }
@@ -7627,6 +7721,8 @@ void MapActivity::drawSleepMarker() {
 }
 
 void MapActivity::drawObserveFixMarker() {
+  // Observe without a fix: the return anchor is still 0,0 and marks nobody.
+  if (!hasReceivedAny_) return;
   // observeReturnLatE7_/Lon_ is "where the rider actually is" while Observe
   // is active (see the field comment, MapActivity.h) -- lastLatE7_/Lon_ is
   // the pan target here, which is what renderViewport()'s Observe guard on

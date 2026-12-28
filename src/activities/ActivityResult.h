@@ -69,10 +69,19 @@ struct PatternLockResult {
   bool unlocked = false;
 };
 
+// A place the rider picked from the name search (PlaceSearchActivity.h).
+struct PlaceResult {
+  int32_t latE7 = 0;
+  int32_t lonE7 = 0;
+  // MapSafetyCategory when the place is one of the useful places, 0 (unknown)
+  // for a settlement or a landmark.
+  uint8_t usefulCategory = 0;
+};
+
 using ResultVariant =
     std::variant<std::monostate, WifiResult, KeyboardResult, MenuResult, ChapterResult, PercentResult, IntervalResult,
                  PageResult, ProgressChangeResult, NetworkModeResult, FootnoteResult, FilePathResult,
-                 PatternLockResult>;
+                 PatternLockResult, PlaceResult>;
 
 struct ActivityResult {
   bool isCancelled = false;

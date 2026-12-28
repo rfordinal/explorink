@@ -1,0 +1,91 @@
+"""Rewrite the .tib and .tip fixtures the place search test reads.
+
+Written by the tile generator's own writer and never by hand, for the same
+reason as test/map_points/fixtures/make_fixtures.py: a fixture written by one
+implementation and read by the other is what keeps the two agreeing.
+
+    python3 make_fixtures.py --tilegen ~/Development/xteink/mapbuilder/tilegen
+
+The names are real, the tiles hold nothing but names. `corrupt.tib` is z11.tib
+with one byte of the places layer flipped.
+"""
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BUILD_EPOCH = 1755800000
+
+# rank: build_config.json's place_ranks. (lat, lon, rank, name)
+SETTLEMENTS = [
+    (49.2231, 18.7394, 0, "Žilina"),
+    (49.2100, 18.7600, 2, "Žilinská Lehota"),
+    (49.1700, 18.7300, 2, "Rosina"),
+    (49.1800, 18.7000, 2, "Lietavská Lúčka"),
+    (49.1650, 18.6800, 2, "Lietava"),
+]
+DISTRICTS = [
+    (49.2231, 18.7394, 0, "Žilina"),
+    (49.2060, 18.7560, 3, "Žilina"),
+    (49.2350, 18.7200, 3, "Hájik"),
+]
+# kind, category, flags, name, lat, lon
+POINTS = [
+    ("landmark", "castle", 0, "Lietavský hrad", 49.1620, 18.6790),
+    ("landmark", "guidepost", 0, "Lietava", 49.1652, 18.6803),
+    ("safety", "hut", 0, "Chata Žilina", 49.1900, 18.8000),
+    ("safety", "water", 1, "", 49.1901, 18.8001),
+    ("safety", "transport", 0, "Lietava, OcÚ", 49.1655, 18.6810),
+]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tilegen", required=True)
+    args = parser.parse_args()
+    sys.path.insert(0, os.path.abspath(args.tilegen))
+    import point_enum
+    import point_file
+    import tiles
+
+    def tile(z, places):
+        x, y = tiles.lonlat_to_merc(49.2231, 18.7394)
+        col, row = tiles._merc_to_tile_colrow(z, x, y)
+        ox, oy = tiles.tile_col_origin_x(z, col), tiles.tile_row_origin_y(z, row)
+        blob = b""
+        for lat, lon, rank, name in places:
+            px, py = tiles.lonlat_to_merc(lat, lon)
+            lx, ly = tiles.quantise_point(px, py, ox, oy, tiles.coord_shift_for_zoom(z))
+            blob += tiles.pack_place_record(lx, ly, rank, name)
+        layers = {lid: b"" for lid in tiles.LAYER_IDS}
+        layers[tiles.LAYER_PLACES] = blob
+        return tiles.build_tile_file(z, col, row, ox, oy, BUILD_EPOCH, BUILD_EPOCH, layers)
+
+    def write(name, data):
+        with open(os.path.join(HERE, name), "wb") as f:
+            f.write(data)
+
+    z11 = tile(11, SETTLEMENTS)
+    write("z11.tib", z11)
+    write("z12.tib", tile(12, DISTRICTS))
+    # Farthest first: a list that only kept the first sixteen would keep the
+    # wrong ones.
+    write("many.tib", tile(12, [(49.2231 - 0.001 * i, 18.7394, 2, f"Ves {i}") for i in range(39, -1, -1)]))
+    needle = "Žilinská".encode()
+    at = z11.index(needle)
+    write("corrupt.tib", z11[:at + 4] + b"X" + z11[at + 5:])
+
+    points = []
+    for kind, category, flags, name, lat, lon in POINTS:
+        x, y = tiles.lonlat_to_merc(lat, lon)
+        ids = point_enum.LANDMARK_CATEGORY_ID if kind == "landmark" else point_enum.SAFETY_CATEGORY_ID
+        points.append({"kind": point_enum.KIND_ID[kind], "category": ids[category], "flags": flags,
+                       "x": round(x), "y": round(y), "name": name, "ele": None, "rank": 0})
+    shard = point_file.pack(points, BUILD_EPOCH)
+    write("points.tip", shard)
+    at = shard.index("Chata".encode())
+    write("corrupt.tip", shard[:at] + b"c" + shard[at + 1:])
+
+
+if __name__ == "__main__":
+    main()

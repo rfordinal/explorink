@@ -189,6 +189,10 @@ class MapActivity final : public Activity,
 
   bool isMapActivity() const override { return true; }
 
+  // The menu's own word for a useful-place category. Public because the name
+  // search lists the same places and must call them the same (PlaceSearchActivity).
+  static StrId nearbyCategoryLabel(uint8_t category);
+
   void onEnter() override;
   void onExit() override;
   void loop() override;
@@ -1136,7 +1140,6 @@ class MapActivity final : public Activity,
   // SETTINGS.mapPointsEnabled: whether this device deals in the point layer at
   // all. Gates the shard source, the render walk and the `Nearby` row.
   bool pointsEnabled() const;
-  static StrId nearbyCategoryLabel(uint8_t category);
   // The condition line on the detail screen: the first reliability flag the
   // point carries, worded for that category ("Water quality unverified" rather
   // than "Not verified" under Water). Empty when the point carries none.
@@ -1155,7 +1158,18 @@ class MapActivity final : public Activity,
   // Which row the category list reopens on, so toggling `Show on map` does not
   // walk the rider back down the list.
   uint8_t nearbyRow_ = 0;
-  // The point `View on map` was pointed at, kept so the frame can mark it. Not
+  // ## Find a place (../../docs/place-search.md)
+  //
+  // The search is a screen of its own pushed over this one, so this activity
+  // stays alive and its loop() stops: no fix, no console command and no arrival
+  // is handled until it returns. Recorded by the menu row and opened from loop(),
+  // the same deferral PinPopup and NearbyPopup use.
+  bool pendingPlaceSearch_ = false;
+  void openPlaceSearch();
+  void showFoundPlace(const PlaceResult& place);
+
+  // The point `View on map` was pointed at, or the place the name search found,
+  // kept so the frame can mark it. Not
   // a pin and never persisted: it is a thing the rider is looking at right now,
   // and it is dropped the moment they go back to following themselves.
   int32_t nearbyViewedLatE7_ = 0;
