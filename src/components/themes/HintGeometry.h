@@ -35,8 +35,8 @@ inline bool sideBoxesSplit() {
 // Centre of both X4 Pro side keys in portrait pixels. Measured on the glass
 // 2026-12-05: a 40 px ruler pushed with CMD:SHOWIMAGE, both keys centred on
 // mark 6 (y 240) and spanning 4.5 to 7.5 (y 180 to 300), left and right alike.
-// The X4 Classic borrows this number unmeasured: put the same ruler on its glass
-// before trusting it.
+// The X4 Classic uses the same number: judged by eye on its glass 2026-12-28, the
+// boxes sit beside the keys. No ruler was used there.
 constexpr int kX4ProSideKeyCenterY = 240;
 
 // Top edge of a split side box of `boxHeight`. The X3 keeps its theme's own

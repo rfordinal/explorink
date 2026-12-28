@@ -103,8 +103,8 @@ starts there too (T-297 in the parent repo is that next round).
   work the first flash uncovered. See "The X3 needed no branch for its binary"
   below.
 - `release/xteink-x4c` — created 2026-12-28 from `develop` 502d56af, for the X4
-  Classic bring-up. `env:x4c` is on topic branch `x4c-env`: it boots and
-  draws, the pass by hand is still open.
+  Classic bring-up. `env:x4c` is on topic branch `x4c-env`: glass,
+  keys, sleep and wake passed on the board the same day.
 - `release/xteink-x4-pro` — created 2026-09-09 from `develop`, carrying
   `[env:x4pro]`. **The board's first boot ran the same day**: it boots, draws
   Home, mounts the SDMMC card and answers `CMD:SCREENSHOT`, after one fix that
