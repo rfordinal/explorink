@@ -25,6 +25,10 @@ const char* activeBoardId() {
       return "X3";
     case Board::XteinkX4Pro:
       return "X4Pro";
+#if FREEINK_DEVICE_X4CLASSIC  // the simulator's BoardConfig has no such enumerator
+    case Board::XteinkX4Classic:
+      return "X4C";
+#endif
     case Board::LilyGoT5S3:
       return "T5S3Pro";
     default:

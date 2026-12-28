@@ -135,7 +135,7 @@ void HalGPIO::begin() {
   }
 #else
   _deviceType = DeviceType::X4;
-#if FREEINK_DEVICE_X4PRO
+#if FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
   // Same per-batch controller question as the C3 X4, and it has to be asked
   // here too: the X4 Pro ships SSD1677, UC8179 and UC8279 across production
   // runs, all three drivers are compiled in, and the profile's SSD1677 is only
@@ -155,6 +155,12 @@ void HalGPIO::begin() {
   //   [XTDET] promoted SSD1677 -> UC8279 800x480 (LUT_VER=68)
   // and draws. So OUR reference unit is a UC8279 batch, not the SSD1677 the
   // profile defaults to -- the probe is the only thing that finds that out.
+  //
+  // The X4 Classic needs the same call for the opposite reason: its display bus
+  // has no MISO, so nothing can be probed, and the call instead maps the
+  // factory NVS value hw_calib/screenType to a driver (XteinkDetect.cpp, the
+  // isX4Classic() branch). A unit whose NVS was erased falls back to SSD1677
+  // silently, which is why the flash must never touch 0x9000.
   freeink::applyXteinkDisplayController();
 #endif
 #endif
