@@ -25,6 +25,10 @@ MapTransferReceiver.cpp so the host can reach them at all. A new refusal or gate
 goes in src/activities/map/MapTransferDecide.h (T-2106; the parent repo's
 docs/ble-map-transfer-protocol.md has the why).
 
+map_place_search covers the name search: folding a name to plain letters, the
+ranking, and that a corrupt file offers nothing. Its place_search target runs the
+same code over a whole card tree -- docs/place-search.md.
+
 gnss_sky_view covers the satellite wait screen's projection: azimuth and
 elevation to a pixel, the signal buckets and the mountain ridge profile
 (docs/gnss-acquire.md).

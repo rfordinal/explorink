@@ -8,6 +8,9 @@ The design is `../../../docs/safety-concept.md`, "Useful places", and this file 
 was built against it. The file format is `../../../docs/point-file-spec.md`; the
 mark vocabulary is `../../../docs/map-render-spec.md`, "Point mark vocabulary".
 
+Finding a place by its **name** instead of by its kind is a different screen,
+[`place-search.md`](place-search.md).
+
 **Status: built 2026-08-21, host-tested only. Nothing here has run on an X4.**
 What a hardware pass has to check is at the bottom.
 

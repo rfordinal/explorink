@@ -2,15 +2,17 @@
 
 The map screen's CONFIRM button opens one flat popup, in this order: Look
 around / Follow mode, Zoom in, Zoom out, Whole trip, Pins, Group, Mode,
-Rotation, Heading mode, Zoom, Useful places, Reload map, LoRa radio, Debug info
-(`MapActivity::openMapMenu()`). Look around and Whole trip are conditional
+Rotation, Heading mode, Zoom, Find a place, Useful places, Reload map, LoRa
+radio, Debug info (`MapActivity::openMapMenu()`). Look around and Whole trip are conditional
 rows -- they only show once a fix has drawn a frame, or once a route is loaded.
+Follow mode also shows with no fix at all, when a name search moved the map
+(`docs/place-search.md`).
 Zoom in / Zoom out are conditional too: observation mode only, and each hides at
 its end of the ladder (`docs/map-observation-mode.md`, "Zoom while observing").
 Two rows exist only in some builds: Group with `ENABLE_GROUP_MARKERS`
 (`env:x4pro`, `env:t5s3pro`, `env:simulator`) and LoRa radio with
-`ENABLE_LORA_MESH` (`env:t5s3pro` only). So the list is fourteen rows at most on
-a T5 S3 Pro, thirteen on an X4 Pro, twelve on an X3. This file covers three things
+`ENABLE_LORA_MESH` (`env:t5s3pro` only). So the list is fifteen rows at most on
+a T5 S3 Pro, fourteen on an X4 Pro, thirteen on an X3. This file covers three things
 changed 2026-08-12: how the rows are laid out, how closing the menu got
 cheap, and why the button hint says "Options".
 
