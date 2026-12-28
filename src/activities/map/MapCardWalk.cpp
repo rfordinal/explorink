@@ -23,8 +23,8 @@ bool parseNumber(const char* name, const char* suffix, uint32_t& out) {
 }
 
 bool nameOf(HalFile& file, const char* suffix, uint32_t& out) {
-  // Longer than any name of ours. A longer one is cut, and then fails the
-  // suffix test.
+  // Longer than any name of ours. A longer one comes back empty from the card
+  // (or cut, from the simulator) and fails either way.
   char name[24];
   name[0] = '\0';
   file.getName(name, sizeof(name));

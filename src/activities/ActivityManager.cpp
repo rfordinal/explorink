@@ -93,6 +93,8 @@ void ActivityManager::loop() {
       return;
     }
 
+    for (const auto& covered : stackActivities) covered->loopWhileCovered();
+
     // Note: do not hold a lock here, the loop() method must be responsible for acquire one if needed
     currentActivity->loop();
   }
@@ -394,7 +396,13 @@ void ActivityManager::popActivity() {
   pendingAction = PendingAction::Pop;
 }
 
-bool ActivityManager::preventAutoSleep() const { return currentActivity && currentActivity->preventAutoSleep(); }
+// The covered ones too, like isReaderActivity(): a map with a live radio under a
+// keyboard is still a ride, and deep sleep would end it.
+bool ActivityManager::preventAutoSleep() const {
+  return std::any_of(stackActivities.begin(), stackActivities.end(),
+                     [](const auto& activity) { return activity->preventAutoSleep(); }) ||
+         (currentActivity && currentActivity->preventAutoSleep());
+}
 
 bool ActivityManager::preventThrottle() const { return currentActivity && currentActivity->preventThrottle(); }
 

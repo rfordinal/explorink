@@ -150,6 +150,7 @@ Key differences:
 - **`startActivityForResult()`** pushes the current activity onto the stack and launches the child
 - **`setResult()`** stores a typed result on the child activity
 - **`finish()`** signals the manager to pop the child, call the result handler, and resume the parent
+- The parent's `loop()` does not run meanwhile. `loopWhileCovered()` does, for work that cannot wait, and a covered parent can still hold off auto-sleep
 - The parent is never deleted during this process — it's safely stored on the stack
 
 ### 4. Update `render()` Signature

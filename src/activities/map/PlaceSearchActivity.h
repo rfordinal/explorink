@@ -43,9 +43,9 @@ class PlaceSearchActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  // Only while the card is being read. A list left open is allowed to sleep.
+  // Also what holds the full clock (preventThrottle()'s default). The map below
+  // decides for itself whether the device may sleep under an open list.
   bool preventAutoSleep() override { return state_ == State::Searching; }
-  bool skipLoopDelay() override { return state_ == State::Searching; }
 
  private:
   // The files, the walk and the search: about 9 KB, held only while this screen

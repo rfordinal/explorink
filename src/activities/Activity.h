@@ -31,6 +31,11 @@ class Activity {
   virtual void onEnter();
   virtual void onExit();
   virtual void loop() {}
+  // Runs every loop() tick while another activity is on top of this one, on the
+  // same task, before that activity's own loop(). For what cannot wait until the
+  // screen is back -- the map's Bluetooth link does not pause because a keyboard
+  // is up. Not for input and not for drawing: the panel is somebody else's.
+  virtual void loopWhileCovered() {}
 
   virtual void render(RenderLock&&) {}
 

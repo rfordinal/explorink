@@ -22,9 +22,11 @@ namespace {
 
 constexpr const char* kLogTag = "FIND";
 
-// How long one loop() tick may read the card. Long enough that the per-tick
-// overhead does not show, short enough that Back feels immediate.
-constexpr uint32_t kSliceMs = 60;
+// How long one loop() tick may read the card. The loop task outranks the render
+// task, so the "Searching" frame is composed only in the 10 ms main.cpp sleeps
+// after each tick: a longer slice, or skipLoopDelay(), keeps the keyboard on the
+// glass for the whole search.
+constexpr uint32_t kSliceMs = 40;
 
 StrId settlementLabel(uint8_t rank) {
   switch (rank) {

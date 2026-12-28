@@ -196,6 +196,8 @@ class MapActivity final : public Activity,
   void onEnter() override;
   void onExit() override;
   void loop() override;
+  // The Bluetooth half of loop(), for as long as the name search is on top.
+  void loopWhileCovered() override;
   // T-2024: the map is composed on ActivityManager's render task now, like
   // every other screen. Before this it painted straight from loop(), which
   // blocked the main task for 2.80 s per redraw and 4.34 s on entry
@@ -1161,8 +1163,8 @@ class MapActivity final : public Activity,
   // ## Find a place (../../docs/place-search.md)
   //
   // The search is a screen of its own pushed over this one, so this activity
-  // stays alive and its loop() stops: no fix, no console command and no arrival
-  // is handled until it returns. Recorded by the menu row and opened from loop(),
+  // stays alive and its loop() stops: no fix is drawn and no console command is
+  // answered until it returns. loopWhileCovered() keeps the transfers going. Recorded by the menu row and opened from loop(),
   // the same deferral PinPopup and NearbyPopup use.
   bool pendingPlaceSearch_ = false;
   void openPlaceSearch();

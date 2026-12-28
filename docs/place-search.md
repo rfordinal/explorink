@@ -83,14 +83,26 @@ few files that say yes are read a second time, after they passed.
 
 `PlaceSearchActivity` is pushed over `MapActivity`, not put in its place, so the
 Bluetooth link and the last fix survive. The price: `MapActivity::loop()` does
-not run while the search is up. No fix is drawn, no console command is answered,
-and a tile that arrives is filed but not drawn until the map is back.
+not run while the search is up. No fix is drawn and no console command is
+answered until the map is back.
 
-The search runs in 60 ms slices from `loop()`, so Back works while it reads.
+`Activity::loopWhileCovered()` exists for the part that cannot wait. The map
+uses it to keep a tile transfer answered and to take each arrived tile off the
+missing list. The device also does not go to sleep over an open list while the
+map's radio runs: `ActivityManager::preventAutoSleep()` asks the covered screens
+too.
+
+The search runs in 40 ms slices from `loop()`, so Back works while it reads. The
+loop task outranks the render task, so the pause after each slice is the only
+time the `Searching` frame gets.
 Back from the list goes to the keyboard with the name still in it. Back from the
 keyboard goes to the map.
 
-A pick enters Observe, the same as `View on map`, and rings the place.
+A pick enters Observe, the same as `View on map`, and rings the place. The
+existing Observe rule comes with it: **the phone link goes down until `Follow
+mode`** (`map-observation-mode.md`). Tiles missing at the new place are written
+on the missing list and come with the next Sync, not at once.
+
 **Observe without any fix** became possible with this feature. `composeCurrent()`
 draws it, the menu offers `Follow mode` as the way out, and Follow then shows
 the waiting screen, because there is no rider to go back to.
@@ -123,5 +135,7 @@ out slow on a board, and that is the first thing to measure.
 3. **Typing three letters with four keys** on an X4 Classic. Is it bearable.
 4. **The ghost** after the map, the keyboard and the list, and back.
 5. **Back from the keyboard** returns to the map and does not leave it.
-6. **Search with a phone connected**, for a minute, then return: the link is
-   still up and the next fix lands.
+6. **Search with a phone connected**, for a minute, then cancel: the link is
+   still up and the next fix lands. Once more with a tile transfer running.
+7. **`Searching the card...` appears promptly** after OK, and the keyboard does
+   not stay on the glass.

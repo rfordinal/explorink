@@ -3818,6 +3818,18 @@ void MapActivity::onExit() {
   }
 }
 
+void MapActivity::loopWhileCovered() {
+  auto& ble = freeink::BlePositionServer::getInstance();
+  // Both are owed by any screen a transfer can reach (BlePositionServer.h): a
+  // parked status line holds back every later one, and a disconnect whose
+  // restart failed is retried from here or not at all.
+  if (bleInUse_) ble.serviceAdvertising(transfer_.status().active);
+  ble.flushTransferStatus();
+  // Status keeps the last tile only, so each arrival has to be taken as it lands
+  // or it stays on the missing list although the card has it.
+  drainTransferredTiles();
+}
+
 void MapActivity::loop() {
   Activity::loop();
 
@@ -4856,6 +4868,9 @@ bool MapActivity::restoreMenuBackdrop() {
 }
 
 void MapActivity::openMapMenu() {
+  // The search is waiting for the panel to go idle. A menu opened now would sit
+  // under it and be painted over whatever it finds.
+  if (pendingPlaceSearch_) return;
   // Labels and values are separate columns now, not one "Label: value" string:
   // the popup left-aligns the labels and boxes the value on the selected row,
   // the same "this is the changeable part" cue the Settings list gives
@@ -5721,6 +5736,8 @@ void MapActivity::openPlaceSearch() {
         suppressBackRelease_ = mappedInput.isPressed(MappedInputManager::Button::Back);
         pendingEntryCleanRefresh_ = true;
         redrawDueMs_ = 0;
+        // Every branch below draws a whole frame, arrived tiles included.
+        arrivalRedrawDueMs_ = 0;
         if (result.isCancelled) {
           // Back to exactly what was up, the whole-trip frame included.
           if (overviewShown_) {
