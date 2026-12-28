@@ -6841,8 +6841,6 @@ void MapActivity::toggleObserveMode() {
   showBusy();
   if (!hasReceivedAny_) {
     // There is no rider to go back to yet, only the waiting screen.
-    // Its header must not keep naming the town the rider was looking at.
-    nearestPlaces_ = {};
     renderWaiting();
     return;
   }
@@ -7537,6 +7535,9 @@ void MapActivity::composeWaiting() {
   // Same reason as renderViewport(): whatever asked for this frame asked for the
   // ordinary map, not the overview.
   overviewShown_ = false;
+  // No position, so no nearest town. Set by the last map frame, and a map frame
+  // can come before the first fix since the name search (showFoundPlace()).
+  nearestPlaces_ = {};
   renderer.clearScreen();
   // Drawn even here: this screen is exactly where a rider most wants to know
   // whether the phone is even connected, and before this the BLE bars did not
