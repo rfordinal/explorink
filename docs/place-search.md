@@ -7,8 +7,8 @@ a board with keys only, with no phone and with no fix (T-2160).
 computed, nothing is followed, and the device still never says whether you are
 going the right way.
 
-**Status 2026-12-28: walked on an X4 Classic over serial. Not run on a C3 board
-or with a full card.** Results and what is open are at the bottom.
+**Status 2026-12-29: walked on an X4 Classic and an X3. On the X3 with a
+full card a search takes 12 s.** Results and what is open are at the bottom.
 
 ## Decided: the search runs on the device, over the tiles already on the card
 
@@ -112,7 +112,7 @@ the waiting screen, because there is no rider to go back to.
 `env:default` built twice on one machine, 2026-12-28: this branch at `eed668f3`
 against its fork point `bd40ee97`. **+14,026 bytes of flash, 0 bytes of static
 RAM.** The search holds one block of about 9 kB on the heap while its screen is
-up; the heap on a C3 is not measured yet.
+up.
 
 ## Try it without a board
 
@@ -130,7 +130,7 @@ above were found this way, and the made-up fixtures had shown neither.
 (parent repo, `docs/prior-art-touch-licorice-offlinemap.md`). Phone map apps ship
 a prebuilt search index next to the map. We do not need one at this size: the
 names are tens of kilobytes. An index would pay off only if the card walk turns
-out slow on a board, and that is the first thing to measure.
+out slow on a board. It did, see the X3 below; the walk has cheaper fixes left first.
 
 ## On a board: X4 Classic, 2026-12-28
 
@@ -169,11 +169,58 @@ Passed:
 `advertising restart failed` in the log when a pick drops the link is not from
 the search. A plain `Look around` prints the same line.
 
+## On a board: X3 with a full card, 2026-12-29
+
+`env:default` at `eed668f3`, ELF `f63bc8e7`, ESP32-C3, no PSRAM. The card is the
+maintainer's own: 266 tiles that the walk reads, and 10 point shards.
+
+| search | time | names | bytes read |
+|---|---|---|---|
+| `mod`, 16 hits and more | **11.7 s** (two runs, 11.72 and 11.74 s) | 9,560 | 2,036 kB |
+| `mod`, while a file arrives over Bluetooth | 13.2 s | 9,560 | 2,036 kB |
+| `qqq`, no hit | 8.2 s | 9,560 | 1,056 kB |
+| `qqq`, `Useful places` off | 4.1 s | 1,884 | 79 kB |
+| `mod`, `Useful places` off, 3 hits | 4.1 s | 1,884 | 80 kB |
+
+| free heap | |
+|---|---|
+| map, no phone | 25.5 kB |
+| keyboard | 22.7 kB |
+| list up, no phone | 15.0 kB |
+| list up, a client linked, a transfer running | 14.6 kB |
+| lowest since boot | **9.8 kB** |
+
+**The heap holds, the time does not.** The lowest mark fell between two returns
+to the keyboard, and the keyboard opens while the search block of about 9 kB is
+still held `[read]`. The two are not proven to be one thing.
+
+Where the time goes:
+
+- **Tiles: 15 ms a file, for 0.3 kB each.** So it is the walk and the
+  opening, not the reading. The walk already has the file open from the directory, closes it, and
+  opens it again by path.
+- **Point shards: 4.1 s for ten files, 7.6 s when something matches.** A match
+  pays for the checksum over the whole file and a second pass.
+- **The name window does not work as its comment says.** Names are not laid down
+  in record order. On the local mirror (47 shards, 572 kB) a no-match search
+  refills the window 1,565 times for 10,341 names and reads 1,170 kB. A bigger
+  window is worse: at 4 kB it is 913 refills and 3,537 kB.
+
+**One shard is one step, and that breaks the 40 ms slice.** One `loop()` took
+2.4 s. Meanwhile no key is read. A press of Back that starts and ends inside it is
+lost `[read]`, because buttons are sampled from the loop. An injected
+`CMD:BUTTON` waits in the serial buffer, so it cannot show this.
+
+Passed: the right places on top, `Searching the card...` on the panel, Back during
+the search, the jump and `Follow mode`, a 65 kB file received whole with the
+search running, no reset.
+
 ## What is still open
 
-1. **Search time on a C3** (X3 or X4) **with a full card.** The device logs it:
-   `[FIND] N hits in M ms`. The walk is hundreds of file opens.
-2. **Heap on the C3.** The search holds about 9 kB while the map is still in
-   memory. Read the `[MEM]` line with the list up.
-3. **`Searching the card...` on the glass.** The search was over in 0.1 s, so the
-   frame was replaced at once. Judge it on a full card.
+1. **12 s is too long, and a key can get lost.** Three changes are ready to try,
+   none built: read the tile through the handle the walk already has, scan a shard
+   in slices, read the name pool front to back. No promise of a number before it
+   runs on the X3.
+2. **Free the search block before the keyboard opens again.** Worth about 9 kB at
+   the lowest point.
+3. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
