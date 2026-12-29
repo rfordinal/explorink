@@ -330,15 +330,15 @@ TEST(MapPlaceSearch, AShardIsReadInSmallSteps) {
   ASSERT_TRUE(search.beginShard(path.c_str()));
   int steps = 0;
   int before = file.reads;
-  MapPlaceSearch::ShardStep step = MapPlaceSearch::ShardStep::More;
-  while (step == MapPlaceSearch::ShardStep::More) {
-    step = search.stepShard();
+  MapPlaceSearch::FileStep step = MapPlaceSearch::FileStep::More;
+  while (step == MapPlaceSearch::FileStep::More) {
+    step = search.step();
     ++steps;
     // Two buffers of records at most, and four names.
     EXPECT_LE(file.reads - before, 6) << "step " << steps;
     before = file.reads;
   }
-  EXPECT_EQ(step, MapPlaceSearch::ShardStep::Done);
+  EXPECT_EQ(step, MapPlaceSearch::FileStep::Done);
   EXPECT_GT(steps, 20);
   EXPECT_EQ(search.hitCount(), MapPlaceSearch::kMaxHits);
   EXPECT_TRUE(search.truncated());
@@ -349,15 +349,15 @@ TEST(MapPlaceSearch, ASearchDroppedInsideAShardStartsClean) {
   ASSERT_TRUE(rig.begin("ob"));
   const std::string big = fixture("big.tip");
   ASSERT_TRUE(rig.search.beginShard(big.c_str()));
-  EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::More);
+  EXPECT_EQ(rig.search.step(), MapPlaceSearch::FileStep::More);
   // And once more from among its records, where hits are already on the list.
   ASSERT_TRUE(rig.begin("ob"));
   ASSERT_TRUE(rig.search.beginShard(big.c_str()));
-  while (rig.search.hitCount() == 0) ASSERT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::More);
+  while (rig.search.hitCount() == 0) ASSERT_EQ(rig.search.step(), MapPlaceSearch::FileStep::More);
   ASSERT_TRUE(rig.begin("chata"));
   EXPECT_EQ(rig.search.filesRead(), 0u);
   EXPECT_EQ(rig.search.hitCount(), 0u);
-  EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::Failed);
+  EXPECT_EQ(rig.search.step(), MapPlaceSearch::FileStep::Failed);
   ASSERT_TRUE(rig.search.scanShard(fixture("points.tip").c_str()));
   EXPECT_EQ(rig.search.hitCount(), 1u);
   EXPECT_EQ(rig.search.filesFailed(), 0u);
@@ -397,12 +397,100 @@ TEST(MapPlaceSearch, AShardReplacedWhileItIsReadDoesNotMixTheTwo) {
   ASSERT_TRUE(rig.begin("cislo 898"));
   const std::string name = path.string();
   ASSERT_TRUE(rig.search.beginShard(name.c_str()));
-  EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::More);
+  EXPECT_EQ(rig.search.step(), MapPlaceSearch::FileStep::More);
   fs::rename(next, path);
-  MapPlaceSearch::ShardStep step = MapPlaceSearch::ShardStep::More;
-  while (step == MapPlaceSearch::ShardStep::More) step = rig.search.stepShard();
-  EXPECT_EQ(step, MapPlaceSearch::ShardStep::Done);
+  MapPlaceSearch::FileStep step = MapPlaceSearch::FileStep::More;
+  while (step == MapPlaceSearch::FileStep::More) step = rig.search.step();
+  EXPECT_EQ(step, MapPlaceSearch::FileStep::Done);
   ASSERT_EQ(rig.search.hitCount(), 1u);
   EXPECT_STREQ(rig.search.hit(0).name, "Prameň číslo 898");
   fs::remove(path);
+}
+
+// The point of the list: a town no tile on the card names.
+TEST(MapPlaceSearch, AListFindsAPlaceWithoutItsMap) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("wien"));
+  ASSERT_TRUE(rig.search.scanTile(fixture("z11.tib").c_str()));
+  EXPECT_EQ(rig.search.hitCount(), 0u);
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  ASSERT_EQ(rig.search.hitCount(), 1u);
+  EXPECT_STREQ(rig.search.hit(0).name, "Wien");
+  EXPECT_EQ(rig.search.hit(0).source, Source::Settlement);
+  EXPECT_EQ(rig.search.hit(0).rank, 0);
+  EXPECT_NEAR(rig.search.hit(0).latE7, 482082000, 100);
+  EXPECT_NEAR(rig.search.hit(0).lonE7, 163738000, 100);
+}
+
+// Names cut by a read, on either side of it, come out whole and in place.
+TEST(MapPlaceSearch, EveryNameOfAListIsRead) {
+  int found = 0;
+  for (int i = 0; i < 400; ++i) {
+    Rig rig;
+    const std::string name = "Kiskunfélegyháza " + std::to_string(i);
+    ASSERT_TRUE(rig.begin(name.c_str()));
+    ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+    ASSERT_GE(rig.search.hitCount(), 1u) << name;
+    EXPECT_EQ(rig.search.hit(0).name, name);
+    EXPECT_NEAR(rig.search.hit(0).latE7, 470000000 + 40000 * i, 100) << name;
+    ++found;
+  }
+  EXPECT_EQ(found, 400);
+}
+
+TEST(MapPlaceSearch, APlaceInTheListAndInATileIsOneRow) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("zilina"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  ASSERT_TRUE(rig.search.scanTile(fixture("z11.tib").c_str()));
+  ASSERT_TRUE(rig.search.scanTile(fixture("z12.tib").c_str()));
+  // The city and the district of the same name, not one row a file.
+  EXPECT_EQ(rig.search.hitCount(), 2u);
+}
+
+// The names go on the result list before the checksum is known, so a bad one has
+// to take back exactly what it added.
+TEST(MapPlaceSearch, ACorruptListTakesItsNamesBack) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("li"));
+  ASSERT_TRUE(rig.search.scanTile(fixture("z11.tib").c_str()));
+  const std::vector<std::string> before = rig.found();
+  ASSERT_FALSE(before.empty());
+  EXPECT_FALSE(rig.search.scanList(fixture("corrupt.tin").c_str()));
+  EXPECT_EQ(rig.found(), before);
+  EXPECT_FALSE(rig.search.truncated());
+  EXPECT_FALSE(rig.search.scanList(fixture("z11.tib").c_str()));
+  EXPECT_FALSE(rig.search.scanList(fixture("points.tip").c_str()));
+  EXPECT_EQ(rig.search.filesFailed(), 3u);
+
+  // And with a list so full that the bad file pushed names out of it.
+  ASSERT_TRUE(rig.begin("sk"));
+  EXPECT_FALSE(rig.search.scanList(fixture("corrupt.tin").c_str()));
+  EXPECT_EQ(rig.search.hitCount(), 0u);
+  EXPECT_FALSE(rig.search.truncated());
+}
+
+// A full list drops a name before it works out where it is. That may not change
+// which sixteen are left.
+TEST(MapPlaceSearch, TheShortcutKeepsTheSameSixteen) {
+  Rig lists;
+  ASSERT_TRUE(lists.begin("za"));
+  ASSERT_TRUE(lists.search.scanList(fixture("names.tin").c_str()));
+  ASSERT_EQ(lists.search.hitCount(), MapPlaceSearch::kMaxHits);
+  EXPECT_TRUE(lists.search.truncated());
+  // The rider is in Žilina, 49.22 N; the villages run from 47.0 to 48.6 N, so the
+  // nearest sixteen are the last sixteen.
+  std::vector<std::string> want;
+  for (int i = 399; i > 383; --i) want.push_back("Kiskunfélegyháza " + std::to_string(i));
+  EXPECT_EQ(lists.found(), want);
+}
+
+// The list's Rosina is 300 m from the tile's: the node was moved between the two.
+TEST(MapPlaceSearch, AVillageMovedBetweenTwoBuildsIsOneRow) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("rosina"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  ASSERT_TRUE(rig.search.scanTile(fixture("z11.tib").c_str()));
+  ASSERT_EQ(rig.search.hitCount(), 1u);
+  EXPECT_NEAR(rig.search.hit(0).latE7, 491727000, 200);
 }

@@ -31,9 +31,10 @@ int main(int argc, char** argv) {
     return 1;
   }
   const auto started = std::chrono::steady_clock::now();
-  for (const char* dir : {"base/11", "base/12", "points/10"}) {
+  for (const char* dir : {"names/7", "base/11", "base/12", "points/10"}) {
     if (!fs::exists(root / dir)) continue;
     for (const auto& entry : fs::recursive_directory_iterator(root / dir)) {
+      if (entry.path().extension() == ".tin") search->scanList(entry.path().c_str());
       if (entry.path().extension() == ".tib") search->scanTile(entry.path().c_str());
       if (entry.path().extension() == ".tip") search->scanShard(entry.path().c_str());
     }

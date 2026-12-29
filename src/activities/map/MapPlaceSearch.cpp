@@ -13,6 +13,11 @@ namespace {
 // under one name is that settlement again and not a second one.
 constexpr int32_t kSamePlaceMercM = 100;
 
+// A mapper moves a village node now and then, and the tile and the name list were
+// not made on one day: 160 m for Žlkovce on 2026-12-29. Two villages of one name
+// are never this close.
+constexpr int32_t kSameSettlementMercM = 1000;
+
 // Importance across the three sources, one scale: settlements in their own order,
 // then landmarks, then useful places, then the landmark categories that are only
 // a name (guideposts, localities). A guidepost repeats the name of whatever it
@@ -53,9 +58,11 @@ bool betterThan(const MapPlaceSearch::Hit& a, const MapPlaceSearch::Hit& b) {
 
 bool samePlace(const MapPlaceSearch::Hit& a, const MapPlaceSearch::Hit& b) {
   if (a.source != b.source || a.category != b.category) return false;
+  const int64_t near =
+      a.source == MapPlaceSearch::Source::Settlement && a.rank == b.rank ? kSameSettlementMercM : kSamePlaceMercM;
   const int64_t dx = static_cast<int64_t>(a.mercX) - b.mercX;
   const int64_t dy = static_cast<int64_t>(a.mercY) - b.mercY;
-  if (dx > kSamePlaceMercM || dx < -kSamePlaceMercM || dy > kSamePlaceMercM || dy < -kSamePlaceMercM) return false;
+  if (dx > near || dx < -near || dy > near || dy < -near) return false;
   return std::strcmp(a.name, b.name) == 0;
 }
 
@@ -79,8 +86,9 @@ bool MapPlaceSearch::begin(const Config& config) {
   char folded[kMaxQueryBytes];
   if (MapNameFold::fold(config.query, folded, sizeof(folded)) < kMinQueryBytes) return false;
   std::memcpy(query_, folded, sizeof(query_));
-  // A search may be dropped in the middle of a shard and begun again.
+  // A search may be dropped in the middle of a file and begun again.
   if (shard_.isOpen()) endShard(true);
+  if (list_.isOpen()) endList(true);
   hasOrigin_ = config.hasOrigin;
   originLatE7_ = config.originLatE7;
   originLonE7_ = config.originLonE7;
@@ -101,6 +109,19 @@ MapNameFold::Match MapPlaceSearch::matchName(const char* name) {
 void MapPlaceSearch::offer(Hit& candidate, const char* name) {
   copyName(candidate.name, sizeof(candidate.name), name);
 
+  size_t same = 0;
+  while (same < hitCount_ && !samePlace(hits_[same], candidate)) ++same;
+  if (same == hitCount_ && hitCount_ == kMaxHits) {
+    // Two letters match thousands of names in the lists, and a position costs
+    // software floating point on a C3. A name that loses on the first two rules
+    // loses wherever it is.
+    const Hit& last = hits_[kMaxHits - 1];
+    if (candidate.match > last.match || (candidate.match == last.match && importance(candidate) > importance(last))) {
+      truncated_ = true;
+      return;
+    }
+  }
+
   double lat = 0.0;
   double lon = 0.0;
   MapProjection::mercToLonLat(candidate.mercX, candidate.mercY, lat, lon);
@@ -109,14 +130,12 @@ void MapPlaceSearch::offer(Hit& candidate, const char* name) {
   candidate.metres =
       hasOrigin_ ? PinGeo::distanceM(originLatE7_, originLonE7_, candidate.latE7, candidate.lonE7) : kNoDistance;
 
-  for (size_t i = 0; i < hitCount_; ++i) {
-    if (!samePlace(hits_[i], candidate)) continue;
+  if (same < hitCount_) {
     // OSM may carry a town node and a district node of one name on one spot.
     // The list wants the more important reading of it, once.
-    if (!betterThan(candidate, hits_[i])) return;
-    for (size_t j = i + 1; j < hitCount_; ++j) hits_[j - 1] = hits_[j];
+    if (!betterThan(candidate, hits_[same])) return;
+    for (size_t j = same + 1; j < hitCount_; ++j) hits_[j - 1] = hits_[j];
     --hitCount_;
-    break;
   }
 
   size_t at = hitCount_;
@@ -191,17 +210,22 @@ bool MapPlaceSearch::beginShard(const char* path) {
   return true;
 }
 
-MapPlaceSearch::ShardStep MapPlaceSearch::endShard(bool ok) {
+MapPlaceSearch::FileStep MapPlaceSearch::endShard(bool ok) {
   bytesRead_ += shard_.bytesRead();
   shard_.close();
   inBody_ = false;
-  if (ok) return ShardStep::Done;
+  if (ok) return FileStep::Done;
   ++filesFailed_;
-  return ShardStep::Failed;
+  return FileStep::Failed;
 }
 
-MapPlaceSearch::ShardStep MapPlaceSearch::stepShard() {
-  if (!shard_.isOpen()) return ShardStep::Failed;
+MapPlaceSearch::FileStep MapPlaceSearch::step() {
+  if (list_.isOpen()) return stepList();
+  if (shard_.isOpen()) return stepShard();
+  return FileStep::Failed;
+}
+
+MapPlaceSearch::FileStep MapPlaceSearch::stepShard() {
   if (!inBody_) return stepRecords();
 
   MapPointReader::PoolBytes pool;
@@ -209,7 +233,7 @@ MapPlaceSearch::ShardStep MapPlaceSearch::stepShard() {
   if (pool.len > 0) poolScan_.feed(pool.bytes, pool.len, pool.offset);
   switch (step) {
     case MapPointReader::BodyStep::More:
-      return ShardStep::More;
+      return FileStep::More;
     case MapPointReader::BodyStep::Failed:
       return endShard(false);
     case MapPointReader::BodyStep::Passed:
@@ -220,10 +244,10 @@ MapPlaceSearch::ShardStep MapPlaceSearch::stepShard() {
   poolScan_.finish();
   if (!poolScan_.any()) return endShard(true);
   if (!shard_.beginRecords()) return endShard(false);
-  return ShardStep::More;
+  return FileStep::More;
 }
 
-MapPlaceSearch::ShardStep MapPlaceSearch::stepRecords() {
+MapPlaceSearch::FileStep MapPlaceSearch::stepRecords() {
   // Records first, their names after: readName() drops the record buffer, so a
   // name read in the middle of it would cost the buffer once per name.
   MapPointReader::Record wanted[kStepNames];
@@ -252,13 +276,75 @@ MapPlaceSearch::ShardStep MapPlaceSearch::stepRecords() {
     hit.mercY = record.y;
     offer(hit, name);
   }
-  if (more) return ShardStep::More;
+  if (more) return FileStep::More;
   return endShard(shard_.recordsRead() == shard_.pointCount());
 }
 
 bool MapPlaceSearch::scanShard(const char* path) {
   if (!beginShard(path)) return false;
-  ShardStep step = ShardStep::More;
-  while (step == ShardStep::More) step = stepShard();
-  return step == ShardStep::Done;
+  FileStep last = FileStep::More;
+  while (last == FileStep::More) last = step();
+  return last == FileStep::Done;
+}
+
+bool MapPlaceSearch::beginList(const char* path) {
+  ++filesRead_;
+  if (!list_.open(file_, path)) {
+    ++filesFailed_;
+    return false;
+  }
+  for (size_t i = 0; i < hitCount_; ++i) hitsBefore_[i] = hits_[i];
+  hitCountBefore_ = hitCount_;
+  truncatedBefore_ = truncated_;
+  return true;
+}
+
+MapPlaceSearch::FileStep MapPlaceSearch::endList(bool ok) {
+  bytesRead_ += list_.bytesRead();
+  list_.close();
+  if (ok) return FileStep::Done;
+  for (size_t i = 0; i < hitCountBefore_; ++i) hits_[i] = hitsBefore_[i];
+  hitCount_ = hitCountBefore_;
+  truncated_ = truncatedBefore_;
+  ++filesFailed_;
+  return FileStep::Failed;
+}
+
+// One read of the card and the names in it, about fifty.
+MapPlaceSearch::FileStep MapPlaceSearch::stepList() {
+  char name[kReadNameBytes];
+  MapNameListReader::Record record;
+  for (;;) {
+    switch (list_.next(record)) {
+      case MapNameListReader::Step::Refill:
+        return FileStep::More;
+      case MapNameListReader::Step::Passed:
+        return endList(true);
+      case MapNameListReader::Step::Failed:
+        return endList(false);
+      case MapNameListReader::Step::Record:
+        break;
+    }
+    const size_t len = record.nameLen < sizeof(name) - 1 ? record.nameLen : sizeof(name) - 1;
+    std::memcpy(name, record.name, len);
+    name[len] = '\0';
+    ++namesRead_;
+    const MapNameFold::Match match = matchName(name);
+    if (match == MapNameFold::Match::None) continue;
+
+    Hit hit;
+    hit.source = Source::Settlement;
+    hit.rank = record.kind;
+    hit.match = match;
+    hit.mercX = record.x;
+    hit.mercY = record.y;
+    offer(hit, name);
+  }
+}
+
+bool MapPlaceSearch::scanList(const char* path) {
+  if (!beginList(path)) return false;
+  FileStep last = FileStep::More;
+  while (last == FileStep::More) last = step();
+  return last == FileStep::Done;
 }

@@ -1,5 +1,6 @@
 add_executable(MapPlaceSearchTest
   MapPlaceSearchTest.cpp
+  ${REPO_ROOT}/src/activities/map/MapNameListReader.cpp
   ${REPO_ROOT}/src/activities/map/MapPlaceSearch.cpp
   ${REPO_ROOT}/src/activities/map/MapPointReader.cpp
   ${REPO_ROOT}/src/activities/map/MapProjection.cpp
@@ -28,6 +29,7 @@ gtest_discover_tests(MapPlaceSearchTest)
 # for reading what a query really returns (docs/place-search.md).
 add_executable(place_search
   place_search_main.cpp
+  ${REPO_ROOT}/src/activities/map/MapNameListReader.cpp
   ${REPO_ROOT}/src/activities/map/MapPlaceSearch.cpp
   ${REPO_ROOT}/src/activities/map/MapPointReader.cpp
   ${REPO_ROOT}/src/activities/map/MapProjection.cpp

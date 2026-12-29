@@ -5,6 +5,7 @@
 
 #include "IFileSource.h"
 #include "MapNameFold.h"
+#include "MapNameListReader.h"
 #include "MapNamePoolScan.h"
 #include "MapPointReader.h"
 #include "MapPointTypes.h"
@@ -12,10 +13,12 @@
 
 // Finds a named place on the card (docs/place-search.md).
 //
-// There is no index and none is needed: every tile already carries its place
-// names in a layer of its own, a few hundred bytes behind a directory entry, so
-// a search reads that layer out of the coarse tiles and skips the roads. That is
-// what makes this work on a card that was filled before the feature existed.
+// Three kinds of file hold names:
+//   - a name list (.tin), every settlement in some 200 x 200 km. It is what finds
+//     a place whose map is not on the card.
+//   - a tile (.tib), in a layer of its own that can be read without the roads. It
+//     adds the hamlets, and it is all there is on a card with no list.
+//   - a point shard (.tip), for landmarks and useful places.
 //
 // This class is the part with no card in it -- one file in, better hits kept --
 // so the host tests run the same code the device does. Which files to feed it is
@@ -90,12 +93,14 @@ class MapPlaceSearch {
   // which costs that file's names and nothing else.
   bool scanTile(const char* path);
   bool scanShard(const char* path);
+  bool scanList(const char* path);
 
-  // scanShard() in pieces, each a few card reads long. beginShard() is false
-  // when the shard is already over: unreadable, and counted as such.
-  enum class ShardStep : uint8_t { More, Done, Failed };
+  // The two big ones in pieces, each a few card reads long. begin is false when
+  // the file is already over: unreadable, and counted as such.
+  enum class FileStep : uint8_t { More, Done, Failed };
   bool beginShard(const char* path);
-  ShardStep stepShard();
+  bool beginList(const char* path);
+  FileStep step();
 
   size_t hitCount() const { return hitCount_; }
   const Hit& hit(size_t index) const { return hits_[index]; }
@@ -122,8 +127,11 @@ class MapPlaceSearch {
   MapNameFold::Match matchName(const char* name);
   void offer(Hit& candidate, const char* name);
   bool scanPlaces(bool collect, bool& matched);
-  ShardStep stepRecords();
-  ShardStep endShard(bool ok);
+  FileStep stepShard();
+  FileStep stepRecords();
+  FileStep stepList();
+  FileStep endShard(bool ok);
+  FileStep endList(bool ok);
 
   IFileSource& file_;
   MapTileReader tile_;
@@ -143,6 +151,13 @@ class MapPlaceSearch {
   Hit hits_[kMaxHits];
   size_t hitCount_ = 0;
   bool truncated_ = false;
+
+  // A list is read once and its checksum comes last, so its names go straight
+  // into hits_, and this is the way back when the checksum fails.
+  MapNameListReader list_;
+  Hit hitsBefore_[kMaxHits];
+  size_t hitCountBefore_ = 0;
+  bool truncatedBefore_ = false;
   uint32_t filesRead_ = 0;
   uint32_t filesFailed_ = 0;
   uint32_t namesRead_ = 0;

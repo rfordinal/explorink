@@ -44,6 +44,7 @@ def main():
     parser.add_argument("--tilegen", required=True)
     args = parser.parse_args()
     sys.path.insert(0, os.path.abspath(args.tilegen))
+    import name_file
     import point_enum
     import point_file
     import tiles
@@ -74,6 +75,21 @@ def main():
     needle = "Žilinská".encode()
     at = z11.index(needle)
     write("corrupt.tib", z11[:at + 4] + b"X" + z11[at + 5:])
+
+    # A name list with more names than a few reads hold, and one flipped byte in the
+    # last name of its copy: everything before it was read by then.
+    def at(lat, lon):
+        x, y = tiles.lonlat_to_merc(lat, lon)
+        return {"x": round(x), "y": round(y)}
+
+    listed = [{**at(lat, lon), "kind": rank, "name": name}
+              for lat, lon, rank, name in SETTLEMENTS + DISTRICTS if name != "Rosina"]
+    listed.append({**at(49.1727, 18.7300), "kind": 2, "name": "Rosina"})
+    listed += [{**at(47.0 + 0.004 * i, 17.0), "kind": 2, "name": f"Kiskunfélegyháza {i}"} for i in range(400)]
+    listed.append({**at(48.2082, 16.3738), "kind": 0, "name": "Wien"})
+    data = name_file.pack(listed, BUILD_EPOCH, (70, 43))
+    write("names.tin", data)
+    write("corrupt.tin", data[:-1] + b"X")
 
     # Bigger than a read buffer many times over, and every third name is one an
     # earlier record already used: the pool holds it once, so the later record

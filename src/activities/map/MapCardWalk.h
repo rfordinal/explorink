@@ -11,14 +11,17 @@
 // Walks the card's map files for a name search, one file per step, so the caller
 // can stop between any two of them (docs/place-search.md).
 //
-// Which files, and why not simply every tile: names repeat down the zoom levels
-// and the coarse tiles are few. z11 holds cities, towns and villages; z12 adds
+// First the name lists, because each makes the z11 tiles under it needless.
+//
+// Then which tiles, and why not simply every one: names repeat down the zoom
+// levels and the coarse tiles are few. z11 holds cities, towns and villages; z12 adds
 // hamlets and city districts; z13 adds nothing over z12 (0 new names in 1,167
 // tiles, 2026-12-28). So z13 is read only where the card has no z12 tile over it,
 // which is what a card filled at the closest zoom alone looks like.
 class MapCardWalk {
  public:
   enum class Step : uint8_t {
+    List,     // path() is a .tin
     Tile,     // path() is a .tib
     Shard,    // path() is a .tip
     Skipped,  // nothing to read this time; call again
@@ -28,17 +31,21 @@ class MapCardWalk {
   // `rootDir` is not copied. `points` = walk the point shards too.
   void begin(const char* rootDir, bool points);
   Step next();
+  // The list the walk stands on was read and its checksum held: it has every city,
+  // town and village a z11 tile there could name. Not said, the tiles are read.
+  void listWasGood();
   const char* path() const { return path_; }
   // The file path() names, still open from the directory it was found in. Valid
-  // once per Tile or Shard step; the next step closes what nobody took.
+  // once per List, Tile or Shard step; the next step closes what nobody took.
   HalFile takeFile() { return std::move(file_); }
   // Closes everything it holds. begin() may follow.
   void end();
 
  private:
-  enum class Phase : uint8_t { Z11, Z12, Z13, Points, Done };
+  enum class Phase : uint8_t { Lists, Z11, Z12, Z13, Points, Done };
 
   uint8_t zoom() const;
+  const char* folder() const;
   bool openPhase();
   void nextPhase();
   void closeFile();
@@ -53,7 +60,20 @@ class MapCardWalk {
   HalFile colDir_;
   HalFile file_;
   uint32_t col_ = 0;
+  uint32_t row_ = 0;
   char path_[64] = {};
+
+  // The z7 cells listWasGood() was told about. A card holds the nine around the
+  // rider and those of the areas picked by hand; one that does not fit here only
+  // has its z11 tiles read for nothing.
+  static constexpr size_t kMaxListed = 48;
+  struct Cell {
+    uint8_t col;
+    uint8_t row;
+  };
+  Cell listed_[kMaxListed] = {};
+  size_t listedCount_ = 0;
+  bool listed(uint32_t col11, uint32_t row11) const;
 
   // The z12 rows the card has in column coveredCol_, one bit per row of the
   // grid. Read once per z12 column instead of asking the card about every z13

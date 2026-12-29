@@ -7,6 +7,9 @@
 
 namespace {
 
+// name_file.py's CELL_ZOOM.
+constexpr uint8_t kListZoom = 7;
+
 // "1121" or "715.tib": digits, then exactly `suffix`. Anything else on the card
 // -- a transfer's .part file, a hidden file a desktop left behind -- is refused.
 bool parseNumber(const char* name, const char* suffix, uint32_t& out) {
@@ -37,7 +40,8 @@ void MapCardWalk::begin(const char* rootDir, bool points) {
   end();
   rootDir_ = rootDir;
   points_ = points;
-  phase_ = rootDir == nullptr ? Phase::Done : Phase::Z11;
+  phase_ = rootDir == nullptr ? Phase::Done : Phase::Lists;
+  listedCount_ = 0;
   coveredCol_ = kNoCol;
 }
 
@@ -58,6 +62,8 @@ void MapCardWalk::end() {
 
 uint8_t MapCardWalk::zoom() const {
   switch (phase_) {
+    case Phase::Lists:
+      return kListZoom;
     case Phase::Z11:
       return 11;
     case Phase::Z12:
@@ -72,9 +78,13 @@ uint8_t MapCardWalk::zoom() const {
   return 0;
 }
 
+const char* MapCardWalk::folder() const {
+  if (phase_ == Phase::Lists) return "names";
+  return phase_ == Phase::Points ? "points" : "base";
+}
+
 bool MapCardWalk::openPhase() {
-  snprintf(path_, sizeof(path_), "%s/%s/%u", rootDir_, phase_ == Phase::Points ? "points" : "base",
-           static_cast<unsigned>(zoom()));
+  snprintf(path_, sizeof(path_), "%s/%s/%u", rootDir_, folder(), static_cast<unsigned>(zoom()));
   zoomDir_ = Storage.open(path_);
   if (!zoomDir_) return false;  // a card without this level: nothing to read, not an error
   if (!zoomDir_.isDirectory()) {
@@ -89,6 +99,9 @@ void MapCardWalk::nextPhase() {
   if (phaseOpen_) zoomDir_.close();
   phaseOpen_ = false;
   switch (phase_) {
+    case Phase::Lists:
+      phase_ = Phase::Z11;
+      return;
     case Phase::Z11:
       phase_ = Phase::Z12;
       return;
@@ -123,6 +136,19 @@ void MapCardWalk::loadCoveredRows(uint32_t col12) {
   dir.close();
 }
 
+void MapCardWalk::listWasGood() {
+  if (phase_ != Phase::Lists || listedCount_ == kMaxListed || col_ > 127 || row_ > 127) return;
+  listed_[listedCount_++] = Cell{static_cast<uint8_t>(col_), static_cast<uint8_t>(row_)};
+}
+
+bool MapCardWalk::listed(uint32_t col11, uint32_t row11) const {
+  constexpr unsigned kDown = 11 - kListZoom;
+  for (size_t i = 0; i < listedCount_; ++i) {
+    if (listed_[i].col == col11 >> kDown && listed_[i].row == row11 >> kDown) return true;
+  }
+  return false;
+}
+
 MapCardWalk::Step MapCardWalk::next() {
   closeFile();
   if (phase_ == Phase::Done) return Step::Done;
@@ -152,16 +178,15 @@ MapCardWalk::Step MapCardWalk::next() {
     colOpen_ = false;
     return Step::Skipped;
   }
-  const bool shard = phase_ == Phase::Points;
-  uint32_t row = 0;
-  const bool ours = !file_.isDirectory() && nameOf(file_, shard ? ".tip" : ".tib", row);
-  if (!ours) return Step::Skipped;
+  const char* suffix = phase_ == Phase::Lists ? ".tin" : phase_ == Phase::Points ? ".tip" : ".tib";
+  if (file_.isDirectory() || !nameOf(file_, suffix, row_)) return Step::Skipped;
+  if (phase_ == Phase::Z11 && listed(col_, row_)) return Step::Skipped;
   if (phase_ == Phase::Z13) {
-    const uint32_t row12 = row >> 1;
+    const uint32_t row12 = row_ >> 1;
     if (row12 < kRows12 && (coveredRows_[row12 / 8] & (1u << (row12 % 8))) != 0) return Step::Skipped;
   }
-  snprintf(path_, sizeof(path_), "%s/%s/%u/%lu/%lu%s", rootDir_, shard ? "points" : "base",
-           static_cast<unsigned>(zoom()), static_cast<unsigned long>(col_), static_cast<unsigned long>(row),
-           shard ? ".tip" : ".tib");
-  return shard ? Step::Shard : Step::Tile;
+  snprintf(path_, sizeof(path_), "%s/%s/%u/%lu/%lu%s", rootDir_, folder(), static_cast<unsigned>(zoom()),
+           static_cast<unsigned long>(col_), static_cast<unsigned long>(row_), suffix);
+  if (phase_ == Phase::Lists) return Step::List;
+  return phase_ == Phase::Points ? Step::Shard : Step::Tile;
 }

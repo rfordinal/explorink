@@ -70,7 +70,10 @@ struct PlaceSearchActivity::Engine {
   MapCardWalk walk;
   WalkFileSource file{walk};
   MapPlaceSearch search{file};
-  bool inShard = false;
+  // A big file is read in steps; `inList` says it is a name list.
+  bool inFile = false;
+  bool inList = false;
+  uint32_t lists = 0;
   // Where the time went, for the log line: finding files against reading them.
   uint32_t walkUs = 0;
   uint32_t walkSteps = 0;
@@ -144,8 +147,13 @@ void PlaceSearchActivity::startSearch() {
 void PlaceSearchActivity::searchSlice() {
   const uint32_t sliceStart = millis();
   while (millis() - sliceStart < kSliceMs) {
-    if (engine_->inShard) {
-      engine_->inShard = engine_->search.stepShard() == MapPlaceSearch::ShardStep::More;
+    if (engine_->inFile) {
+      const MapPlaceSearch::FileStep last = engine_->search.step();
+      engine_->inFile = last == MapPlaceSearch::FileStep::More;
+      if (engine_->inList && last == MapPlaceSearch::FileStep::Done) {
+        engine_->walk.listWasGood();
+        ++engine_->lists;
+      }
       continue;
     }
     const uint32_t walkStart = micros();
@@ -153,11 +161,16 @@ void PlaceSearchActivity::searchSlice() {
     engine_->walkUs += micros() - walkStart;
     ++engine_->walkSteps;
     switch (step) {
+      case MapCardWalk::Step::List:
+        engine_->inList = true;
+        engine_->inFile = engine_->search.beginList(engine_->walk.path());
+        break;
       case MapCardWalk::Step::Tile:
         engine_->search.scanTile(engine_->walk.path());
         break;
       case MapCardWalk::Step::Shard:
-        engine_->inShard = engine_->search.beginShard(engine_->walk.path());
+        engine_->inList = false;
+        engine_->inFile = engine_->search.beginShard(engine_->walk.path());
         break;
       case MapCardWalk::Step::Skipped:
         break;
@@ -167,12 +180,13 @@ void PlaceSearchActivity::searchSlice() {
         // Counts and time, never the query: this line goes out on USB to
         // whoever holds the cable.
         LOG_INF(kLogTag,
-                "%u hits%s in %lu ms: %lu files (%lu failed), %lu names, %lu bytes, walk %lu ms over %lu entries",
+                "%u hits%s in %lu ms: %lu files (%lu failed), %lu names, %lu bytes, %lu lists, walk %lu ms over %lu "
+                "entries",
                 static_cast<unsigned>(search.hitCount()), search.truncated() ? " and more" : "",
                 static_cast<unsigned long>(millis() - startedMs_), static_cast<unsigned long>(search.filesRead()),
                 static_cast<unsigned long>(search.filesFailed()), static_cast<unsigned long>(search.namesRead()),
-                static_cast<unsigned long>(search.bytesRead()), static_cast<unsigned long>(engine_->walkUs / 1000),
-                static_cast<unsigned long>(engine_->walkSteps));
+                static_cast<unsigned long>(search.bytesRead()), static_cast<unsigned long>(engine_->lists),
+                static_cast<unsigned long>(engine_->walkUs / 1000), static_cast<unsigned long>(engine_->walkSteps));
         {
           RenderLock lock;
           state_ = State::Results;
@@ -338,10 +352,10 @@ void PlaceSearchActivity::render(RenderLock&&) {
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, contentTop + lineHeight, I18N.get(text), true,
                       EpdFontFamily::BOLD);
     // "Not found" here means "not on this card", and the rider has to know the
-    // difference: the town exists, its map was just never downloaded.
+    // difference: the place exists, this card just does not know it.
     if (text == StrId::STR_FIND_NONE) {
       renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, contentTop + lineHeight * 2 + lineHeight / 2,
-                        tr(STR_FIND_NONE_HINT), true);
+                        engine_ && engine_->lists > 0 ? tr(STR_FIND_NONE_HINT_LIST) : tr(STR_FIND_NONE_HINT), true);
     }
   }
 

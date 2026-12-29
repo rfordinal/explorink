@@ -10,7 +10,7 @@ going the right way.
 **Status 2026-12-29: walked on an X4 Classic and an X3. On the X3 with a
 full card a search takes 12 s.** Results and what is open are at the bottom.
 
-## Decided: the search runs on the device, over the tiles already on the card
+## Decided: the search runs on the device, over files on the card
 
 Two choices were open: search on the device, or on the phone, which has a real
 keyboard and would only send a coordinate.
@@ -18,10 +18,39 @@ keyboard and would only send a coordinate.
 **Device.** A search that needs a phone is one more dependency to remove later,
 and the riders who asked for this hold a reader with keys.
 
-**No index and no new file.** Every tile already carries its place names in a
-layer of its own (layer 4). A reader reaches it through the tile's directory and
-never touches the roads. So the feature works on a card that was filled before
-it existed, and nothing has to be published, synced or kept fresh.
+**The first version had no file of its own, and that was wrong.** It read names
+out of downloaded tiles only. A town whose map is not on the card was not found,
+and that is the town a rider searches for. Since 2026-12-29 there are **name
+lists** too (T-2161).
+
+## Name lists: a place without its map
+
+`names/7/<col>/<row>.tin`, one z7 cell, some 200 x 200 km. City, town, village and
+city district with position and rank. Written by `name_file.py` in the tile
+generator, which holds the format. Read by `MapNameListReader`.
+
+- **One read, front to back.** A record carries its name right behind its position.
+  There is no pool to jump into.
+- **Its names go on the result list before the checksum is known**, because that
+  comes last. The hits from before the file are kept aside and put back when it
+  fails.
+- **A good list makes the z11 tiles under it needless**, so the walk skips them.
+  z12 is still read: hamlets are not in a list.
+- **One place in a list and in a tile is one row.** Settlements of one name and one
+  rank within 1,000 Mercator metres count as one: a mapper moves a node between
+  two builds (160 m for Žlkovce).
+
+The nine cells around Bratislava hold 39,920 names in 811 kB and reach from Brno
+to south of Budapest. **Not yet:** the server does not build them and the app does
+not bring them. Today they get on a card by hand.
+
+A jump to such a place shows hatch and `No map data here yet`.
+
+## Names in tiles
+
+Every tile carries its place names in a layer of its own (layer 4). A reader
+reaches it through the tile's directory and never touches the roads. So a card
+with no list on it can be searched too.
 
 Measured on the local tile mirror, 2026-12-28, with the tile generator's reader:
 
@@ -36,7 +65,7 @@ looks like when the map was only ever used at the closest zoom.
 
 ## What is searched
 
-1. **Settlements**, from the tiles.
+1. **Settlements**, from the name lists and the tiles.
 2. **Landmarks and useful places**, from the point shards. Skipped when the
    point layer is switched off in Settings.
 
@@ -47,10 +76,10 @@ rider looks for a stop.
 **Streets are not searched.** Their names are in z13 only (layer 8), so finding
 one means opening every z13 tile on the card.
 
-**A place outside the downloaded area is not found**, because its name is
-nowhere on the card. The screen says `Not on this card`, never that the place
-does not exist. T-2161 in the parent repo is the list of names that would close
-this.
+**What is still not found:** a settlement outside every name list, and outside the
+downloaded map a hamlet, a landmark or a useful place. The screen says
+`Not on this card`, never that the place does not exist, and says what was
+searched. Asking the phone for these is planned (T-2161 in the parent repo).
 
 ## Matching
 
@@ -149,7 +178,7 @@ above were found this way, and the made-up fixtures had shown neither.
 `[read]` Offline Map, the closest competitor, has place search in its packs
 (parent repo, `docs/prior-art-touch-licorice-offlinemap.md`). Phone map apps ship
 a prebuilt search index next to the map. We do not need one at this size: the
-names are tens of kilobytes. An index would pay off only if the card walk turns
+names of a region are tens to hundreds of kilobytes. An index would pay off only if the card walk turns
 out slow on a board. It did, see the X3 below; the walk has cheaper fixes left first.
 
 ## On a board: X4 Classic, 2026-12-28
@@ -237,9 +266,11 @@ search running, no reset.
 
 ## What is still open
 
-1. **The new reading on an X3.** The 11.7 s above are from `eed668f3`, before it. On
+1. **The name lists on a board.** Only the host and the simulator read them so far.
+   Time and heap on an X3 decide whether nine cells are fine.
+2. **The new reading on an X3.** The 11.7 s above are from `eed668f3`, before it. On
    the mirror the new code reads 968 kB instead of 2,302 kB for `mod` and 706 kB
    instead of 1,304 kB for `qqq`, and 299 queries give the same rows. A laptop says
    nothing about the seconds. The `[FIND]` line now says how much of the time went
    into finding the files, which is what is left if it is still slow.
-2. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
+3. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
