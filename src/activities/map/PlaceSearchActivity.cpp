@@ -101,7 +101,7 @@ void PlaceSearchActivity::openKeyboard() {
   {
     RenderLock lock;
     state_ = State::Typing;
-    // The keyboard opens over the map with 23 kB left on a C3, and this is 12 of
+    // The keyboard opens over the map with 23 kB left on a C3, and this is 7.5 of
     // them. render() stays off the engine while the state says Typing.
     engine_.reset();
   }

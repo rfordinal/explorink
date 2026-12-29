@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <variant>
 
 #include "IFileSource.h"
 #include "MapNameFold.h"
@@ -36,8 +37,10 @@
 //
 // ## RAM
 //
-// About 11 KB with its three readers. Heap only, for as long as the search screen
-// is up.
+// Under 7 KB, most of it the tile reader. Heap only, for as long as the search
+// screen is up. The three readers share one place, because one file is open at a
+// time: side by side they left an X3 with 6 kB free while the phone was sending a
+// file (docs/place-search.md, 2026-12-29).
 class MapPlaceSearch {
  public:
   // Rows a result list can hold. More than fit one page, few enough to scroll by
@@ -102,8 +105,9 @@ class MapPlaceSearch {
   enum class FileStep : uint8_t { More, Done, Failed };
   bool beginShard(const char* path);
   bool beginList(const char* path);
-  // The cell the last list was for, once it is Done. False: it was for none.
-  bool listCell(uint32_t& col, uint32_t& row) const { return list_.cell(col, row); }
+  // The cell the last list was for. Ask right after its Done: the next tile or shard
+  // takes the reader away. False: no list, or a list for no cell.
+  bool listCell(uint32_t& col, uint32_t& row) const;
   FileStep step();
 
   size_t hitCount() const { return hitCount_; }
@@ -130,21 +134,46 @@ class MapPlaceSearch {
 
   MapNameFold::Match matchName(const char* name);
   void offer(Hit& candidate, const char* name);
-  bool scanPlaces(bool collect, bool& matched);
-  FileStep stepShard();
-  FileStep stepRecords();
-  FileStep stepList();
-  FileStep endShard(bool ok);
-  FileStep endList(bool ok);
+  bool scanPlaces(MapTileReader& tile, bool collect, bool& matched);
+
+  struct Shard {
+    MapPointReader reader;
+    // Where the pass stands: first the body, front to back, then the records
+    // whose names may match.
+    bool inBody = false;
+    MapNamePoolScan pool;
+  };
+  struct List {
+    MapNameListReader reader;
+    // A list is read once and its checksum comes last, so its names go straight
+    // into hits_, and this is the way back when the checksum fails. In here
+    // because nothing but a list needs it.
+    Hit hitsBefore[kMaxHits];
+    size_t hitCountBefore = 0;
+    bool truncatedBefore = false;
+  };
+
+  FileStep stepShard(Shard& shard);
+  FileStep stepRecords(Shard& shard);
+  FileStep stepList(List& list);
+  FileStep endShard(Shard& shard, bool ok);
+  FileStep endList(List& list, bool ok);
+  // Gives up the file a search was left in the middle of, if it was.
+  void dropFile();
+
+  // The reader for the next file. Whatever another kind of file kept is gone.
+  template <typename T>
+  T& use() {
+    if (T* same = std::get_if<T>(&reader_)) return *same;
+    return reader_.template emplace<T>();
+  }
 
   IFileSource& file_;
-  MapTileReader tile_;
-  MapPointReader shard_;
-
-  // Where the open shard's pass stands: first its body, front to back, then the
-  // records whose names may match.
-  bool inBody_ = false;
-  MapNamePoolScan poolScan_;
+  std::variant<MapTileReader, Shard, List> reader_;
+  // The tile reader is the big one, and the other two are free as long as they fit
+  // under it.
+  static_assert(sizeof(Shard) <= sizeof(MapTileReader) && sizeof(List) <= sizeof(MapTileReader),
+                "a shard or a list now costs heap of its own");
 
   char query_[kMaxQueryBytes] = {};
   char folded_[kReadNameBytes] = {};
@@ -156,12 +185,6 @@ class MapPlaceSearch {
   size_t hitCount_ = 0;
   bool truncated_ = false;
 
-  // A list is read once and its checksum comes last, so its names go straight
-  // into hits_, and this is the way back when the checksum fails.
-  MapNameListReader list_;
-  Hit hitsBefore_[kMaxHits];
-  size_t hitCountBefore_ = 0;
-  bool truncatedBefore_ = false;
   uint32_t filesRead_ = 0;
   uint32_t filesFailed_ = 0;
   uint32_t namesRead_ = 0;

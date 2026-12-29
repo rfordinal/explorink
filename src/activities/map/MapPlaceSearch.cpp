@@ -88,8 +88,7 @@ bool MapPlaceSearch::begin(const Config& config) {
   if (MapNameFold::fold(config.query, folded, sizeof(folded)) < kMinQueryBytes) return false;
   std::memcpy(query_, folded, sizeof(query_));
   // A search may be dropped in the middle of a file and begun again.
-  if (shard_.isOpen()) endShard(true);
-  if (list_.isOpen()) endList(true);
+  dropFile();
   hasOrigin_ = config.hasOrigin;
   originLatE7_ = config.originLatE7;
   originLonE7_ = config.originLonE7;
@@ -151,16 +150,16 @@ void MapPlaceSearch::offer(Hit& candidate, const char* name) {
   ++hitCount_;
 }
 
-bool MapPlaceSearch::scanPlaces(bool collect, bool& matched) {
+bool MapPlaceSearch::scanPlaces(MapTileReader& tile, bool collect, bool& matched) {
   matched = false;
   // The second pass may skip the sum: it is only ever run on a layer the first
   // pass read to the end and passed.
-  if (!tile_.beginLayer(MapTileReader::Layer::Places, /*skipCrc32=*/collect)) return true;  // no names here
+  if (!tile.beginLayer(MapTileReader::Layer::Places, /*skipCrc32=*/collect)) return true;  // no names here
 
   char name[kReadNameBytes];
   MapTileReader::PlaceHeader header;
-  while (tile_.readPlaceHeader(header)) {
-    if (!tile_.readPlaceName(header, name, sizeof(name))) return false;
+  while (tile.readPlaceHeader(header)) {
+    if (!tile.readPlaceName(header, name, sizeof(name))) return false;
     if (!collect) ++namesRead_;
     const MapNameFold::Match match = matchName(name);
     if (match == MapNameFold::Match::None) continue;
@@ -173,82 +172,97 @@ bool MapPlaceSearch::scanPlaces(bool collect, bool& matched) {
     hit.match = match;
     // Tile-local y grows south from the tile's north edge, Mercator y grows
     // north (MapProjection::projectTileLocal).
-    const int32_t unit = static_cast<int32_t>(1) << tile_.coordShift();
-    hit.mercX = tile_.originX() + header.x * unit;
-    hit.mercY = tile_.originY() - header.y * unit;
+    const int32_t unit = static_cast<int32_t>(1) << tile.coordShift();
+    hit.mercX = tile.originX() + header.x * unit;
+    hit.mercY = tile.originY() - header.y * unit;
     offer(hit, name);
   }
-  return collect || tile_.layerCheck() == MapTileReader::LayerCheck::Passed;
+  return collect || tile.layerCheck() == MapTileReader::LayerCheck::Passed;
 }
 
 bool MapPlaceSearch::scanTile(const char* path) {
   ++filesRead_;
-  if (!tile_.open(file_, path)) {
+  dropFile();
+  auto& tile = use<MapTileReader>();
+  if (!tile.open(file_, path)) {
     ++filesFailed_;
     return false;
   }
   bool matched = false;
-  bool ok = scanPlaces(/*collect=*/false, matched);
-  if (ok && matched) ok = scanPlaces(/*collect=*/true, matched);
-  bytesRead_ += tile_.takeBytesRead();
-  tile_.close();
+  bool ok = scanPlaces(tile, /*collect=*/false, matched);
+  if (ok && matched) ok = scanPlaces(tile, /*collect=*/true, matched);
+  bytesRead_ += tile.takeBytesRead();
+  tile.close();
   if (!ok) ++filesFailed_;
   return ok;
 }
 
 bool MapPlaceSearch::beginShard(const char* path) {
   ++filesRead_;
-  if (!shard_.open(file_, path)) {
+  dropFile();
+  auto& shard = use<Shard>();
+  if (!shard.reader.open(file_, path)) {
     ++filesFailed_;
     return false;
   }
-  if (!shard_.beginBody()) {
-    endShard(false);
+  if (!shard.reader.beginBody()) {
+    endShard(shard, false);
     return false;
   }
-  poolScan_.begin(query_, shard_.namesLen());
-  inBody_ = true;
+  shard.pool.begin(query_, shard.reader.namesLen());
+  shard.inBody = true;
   return true;
 }
 
-MapPlaceSearch::FileStep MapPlaceSearch::endShard(bool ok) {
-  bytesRead_ += shard_.bytesRead();
-  shard_.close();
-  inBody_ = false;
+MapPlaceSearch::FileStep MapPlaceSearch::endShard(Shard& shard, bool ok) {
+  bytesRead_ += shard.reader.bytesRead();
+  shard.reader.close();
+  shard.inBody = false;
   if (ok) return FileStep::Done;
   ++filesFailed_;
   return FileStep::Failed;
 }
 
 MapPlaceSearch::FileStep MapPlaceSearch::step() {
-  if (list_.isOpen()) return stepList();
-  if (shard_.isOpen()) return stepShard();
+  if (List* list = std::get_if<List>(&reader_); list != nullptr && list->reader.isOpen()) return stepList(*list);
+  if (Shard* shard = std::get_if<Shard>(&reader_); shard != nullptr && shard->reader.isOpen()) return stepShard(*shard);
   return FileStep::Failed;
 }
 
-MapPlaceSearch::FileStep MapPlaceSearch::stepShard() {
-  if (!inBody_) return stepRecords();
+void MapPlaceSearch::dropFile() {
+  // Half a list is as unproven as a corrupt one.
+  if (List* list = std::get_if<List>(&reader_); list != nullptr && list->reader.isOpen()) endList(*list, false);
+  if (Shard* shard = std::get_if<Shard>(&reader_); shard != nullptr && shard->reader.isOpen()) endShard(*shard, false);
+}
+
+bool MapPlaceSearch::listCell(uint32_t& col, uint32_t& row) const {
+  const List* list = std::get_if<List>(&reader_);
+  return list != nullptr && list->reader.cell(col, row);
+}
+
+MapPlaceSearch::FileStep MapPlaceSearch::stepShard(Shard& shard) {
+  if (!shard.inBody) return stepRecords(shard);
 
   MapPointReader::PoolBytes pool;
-  const MapPointReader::BodyStep step = shard_.nextBody(pool);
-  if (pool.len > 0) poolScan_.feed(pool.bytes, pool.len, pool.offset);
+  const MapPointReader::BodyStep step = shard.reader.nextBody(pool);
+  if (pool.len > 0) shard.pool.feed(pool.bytes, pool.len, pool.offset);
   switch (step) {
     case MapPointReader::BodyStep::More:
       return FileStep::More;
     case MapPointReader::BodyStep::Failed:
-      return endShard(false);
+      return endShard(shard, false);
     case MapPointReader::BodyStep::Passed:
       break;
   }
   // The checksum holds, so what the records say from here on may be offered.
-  inBody_ = false;
-  poolScan_.finish();
-  if (!poolScan_.any()) return endShard(true);
-  if (!shard_.beginRecords()) return endShard(false);
+  shard.inBody = false;
+  shard.pool.finish();
+  if (!shard.pool.any()) return endShard(shard, true);
+  if (!shard.reader.beginRecords()) return endShard(shard, false);
   return FileStep::More;
 }
 
-MapPlaceSearch::FileStep MapPlaceSearch::stepRecords() {
+MapPlaceSearch::FileStep MapPlaceSearch::stepRecords(Shard& shard) {
   // Records first, their names after: readName() drops the record buffer, so a
   // name read in the middle of it would cost the buffer once per name.
   MapPointReader::Record wanted[kStepNames];
@@ -256,14 +270,14 @@ MapPlaceSearch::FileStep MapPlaceSearch::stepRecords() {
   bool more = true;
   for (size_t i = 0; more && i < kStepRecords && count < kStepNames; ++i) {
     MapPointReader::Record& record = wanted[count];
-    more = shard_.nextRecord(record);
-    if (more && searchable(record) && poolScan_.mayMatch(record.nameOffset, record.nameLen)) ++count;
+    more = shard.reader.nextRecord(record);
+    if (more && searchable(record) && shard.pool.mayMatch(record.nameOffset, record.nameLen)) ++count;
   }
 
   char name[kReadNameBytes];
   for (size_t i = 0; i < count; ++i) {
     const MapPointReader::Record& record = wanted[i];
-    if (!shard_.readName(record, name, sizeof(name))) return endShard(false);
+    if (!shard.reader.readName(record, name, sizeof(name))) return endShard(shard, false);
     ++namesRead_;
     const MapNameFold::Match match = matchName(name);
     if (match == MapNameFold::Match::None) continue;
@@ -278,7 +292,7 @@ MapPlaceSearch::FileStep MapPlaceSearch::stepRecords() {
     offer(hit, name);
   }
   if (more) return FileStep::More;
-  return endShard(shard_.recordsRead() == shard_.pointCount());
+  return endShard(shard, shard.reader.recordsRead() == shard.reader.pointCount());
 }
 
 bool MapPlaceSearch::scanShard(const char* path) {
@@ -290,39 +304,41 @@ bool MapPlaceSearch::scanShard(const char* path) {
 
 bool MapPlaceSearch::beginList(const char* path) {
   ++filesRead_;
-  if (!list_.open(file_, path)) {
+  dropFile();
+  auto& list = use<List>();
+  if (!list.reader.open(file_, path)) {
     ++filesFailed_;
     return false;
   }
-  for (size_t i = 0; i < hitCount_; ++i) hitsBefore_[i] = hits_[i];
-  hitCountBefore_ = hitCount_;
-  truncatedBefore_ = truncated_;
+  for (size_t i = 0; i < hitCount_; ++i) list.hitsBefore[i] = hits_[i];
+  list.hitCountBefore = hitCount_;
+  list.truncatedBefore = truncated_;
   return true;
 }
 
-MapPlaceSearch::FileStep MapPlaceSearch::endList(bool ok) {
-  bytesRead_ += list_.bytesRead();
-  list_.close();
+MapPlaceSearch::FileStep MapPlaceSearch::endList(List& list, bool ok) {
+  bytesRead_ += list.reader.bytesRead();
+  list.reader.close();
   if (ok) return FileStep::Done;
-  for (size_t i = 0; i < hitCountBefore_; ++i) hits_[i] = hitsBefore_[i];
-  hitCount_ = hitCountBefore_;
-  truncated_ = truncatedBefore_;
+  for (size_t i = 0; i < list.hitCountBefore; ++i) hits_[i] = list.hitsBefore[i];
+  hitCount_ = list.hitCountBefore;
+  truncated_ = list.truncatedBefore;
   ++filesFailed_;
   return FileStep::Failed;
 }
 
 // One read of the card and the names in it, about fifty.
-MapPlaceSearch::FileStep MapPlaceSearch::stepList() {
+MapPlaceSearch::FileStep MapPlaceSearch::stepList(List& list) {
   char name[kReadNameBytes];
   MapNameListReader::Record record;
   for (;;) {
-    switch (list_.next(record)) {
+    switch (list.reader.next(record)) {
       case MapNameListReader::Step::Refill:
         return FileStep::More;
       case MapNameListReader::Step::Passed:
-        return endList(true);
+        return endList(list, true);
       case MapNameListReader::Step::Failed:
-        return endList(false);
+        return endList(list, false);
       case MapNameListReader::Step::Record:
         break;
     }

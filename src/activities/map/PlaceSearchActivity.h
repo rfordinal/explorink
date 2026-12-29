@@ -48,7 +48,7 @@ class PlaceSearchActivity final : public Activity {
   bool preventAutoSleep() override { return state_ == State::Searching; }
 
  private:
-  // The files, the walk and the search: about 12 KB, held only while this screen
+  // The files, the walk and the search: about 7.5 KB, held only while this screen
   // is up. Defined in the .cpp.
   struct Engine;
 

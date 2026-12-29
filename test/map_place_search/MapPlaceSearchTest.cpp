@@ -658,3 +658,91 @@ TEST(MapPlaceSearch, AVillageMovedBetweenTwoBuildsIsOneRow) {
   ASSERT_EQ(rig.search.hitCount(), 1u);
   EXPECT_NEAR(rig.search.hit(0).latE7, 491727000, 200);
 }
+
+// The three readers share one place in RAM, so the next file takes it from the last
+// one. What a half-read list had put on the result must go with it.
+TEST(MapPlaceSearch, TheNextFileTakesOverFromAHalfReadOne) {
+  const std::string list = fixture("names.tin");
+  const std::string shard = fixture("big.tip");
+  const std::string tile = fixture("z11.tib");
+  uint32_t col = 0;
+  uint32_t row = 0;
+
+  Rig clean;
+  ASSERT_TRUE(clean.begin("za"));
+  ASSERT_TRUE(clean.search.scanTile(tile.c_str()));
+
+  Rig rig;
+  ASSERT_TRUE(rig.begin("za"));
+  ASSERT_TRUE(rig.search.beginList(list.c_str()));
+  while (rig.search.hitCount() < 3) ASSERT_EQ(rig.search.step(), MapPlaceSearch::FileStep::More);
+  ASSERT_TRUE(rig.search.scanTile(tile.c_str()));
+  EXPECT_EQ(rig.found(), clean.found());
+  EXPECT_EQ(rig.search.filesFailed(), 1u) << "the list nobody finished";
+  EXPECT_FALSE(rig.search.listCell(col, row));
+  EXPECT_EQ(rig.search.step(), MapPlaceSearch::FileStep::Failed) << "nothing is open";
+
+  // A shard after half a list, and a list after half a shard.
+  ASSERT_TRUE(rig.search.beginList(list.c_str()));
+  EXPECT_EQ(rig.search.step(), MapPlaceSearch::FileStep::More);
+  ASSERT_TRUE(rig.search.beginShard(shard.c_str()));
+  EXPECT_EQ(rig.found(), clean.found());
+  EXPECT_EQ(rig.search.step(), MapPlaceSearch::FileStep::More);
+  EXPECT_FALSE(rig.search.listCell(col, row));
+  ASSERT_TRUE(rig.search.scanList(list.c_str()));
+  EXPECT_TRUE(rig.search.listCell(col, row));
+  EXPECT_EQ(rig.search.filesFailed(), 3u);
+}
+
+// A reader is used again for the next file of its kind, which is the usual case: all
+// lists, then all tiles, then all shards. Each file must cost and give what it does
+// in a search of its own.
+TEST(MapPlaceSearch, AFileReadsTheSameAfterAnotherOfItsKind) {
+  struct File {
+    const char* name;
+    bool (MapPlaceSearch::*scan)(const char*);
+  };
+  const File files[] = {
+      {"names.tin", &MapPlaceSearch::scanList},   {"names-exact.tin", &MapPlaceSearch::scanList},
+      {"names.tin", &MapPlaceSearch::scanList},   {"z11.tib", &MapPlaceSearch::scanTile},
+      {"z12.tib", &MapPlaceSearch::scanTile},     {"z11.tib", &MapPlaceSearch::scanTile},
+      {"big.tip", &MapPlaceSearch::scanShard},    {"points.tip", &MapPlaceSearch::scanShard},
+      {"big.tip", &MapPlaceSearch::scanShard},    {"names-exact.tin", &MapPlaceSearch::scanList},
+      {"points.tip", &MapPlaceSearch::scanShard}, {"z12.tib", &MapPlaceSearch::scanTile},
+  };
+  for (const char* query : {"za", "ob", "chata", "qqq"}) {
+    Rig rig;
+    ASSERT_TRUE(rig.begin(query));
+    uint32_t bytes = 0;
+    uint32_t names = 0;
+    for (const File& file : files) {
+      Rig alone;
+      ASSERT_TRUE(alone.begin(query));
+      ASSERT_TRUE((alone.search.*file.scan)(fixture(file.name).c_str()));
+      ASSERT_TRUE((rig.search.*file.scan)(fixture(file.name).c_str()));
+      bytes += alone.search.bytesRead();
+      names += alone.search.namesRead();
+      EXPECT_EQ(rig.search.bytesRead(), bytes) << query << " after " << file.name;
+      EXPECT_EQ(rig.search.namesRead(), names) << query << " after " << file.name;
+    }
+    EXPECT_EQ(rig.search.filesFailed(), 0u);
+  }
+}
+
+// The byte count is what the log line reports, so it has to be the card's. A list and
+// a shard with no match are read once, whole.
+TEST(MapPlaceSearch, BytesReadAreTheBytesOfTheFile) {
+  const auto sizeOf = [](const char* name) {
+    std::FILE* f = std::fopen(fixture(name).c_str(), "rb");
+    std::fseek(f, 0, SEEK_END);
+    const long size = std::ftell(f);
+    std::fclose(f);
+    return static_cast<uint32_t>(size);
+  };
+  Rig rig;
+  ASSERT_TRUE(rig.begin("qqq"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  EXPECT_EQ(rig.search.bytesRead(), sizeOf("names.tin"));
+  ASSERT_TRUE(rig.search.scanShard(fixture("big.tip").c_str()));
+  EXPECT_EQ(rig.search.bytesRead(), sizeOf("names.tin") + sizeOf("big.tip"));
+}

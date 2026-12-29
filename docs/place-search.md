@@ -164,7 +164,14 @@ the waiting screen, because there is no rider to go back to.
 `env:default` built twice on one machine, 2026-12-28: this branch at `eed668f3`
 against its fork point `bd40ee97`. **+14,026 bytes of flash, 0 bytes of static
 RAM.** That was before the name lists. The search holds one block on the heap while
-its screen is up: 8.9 kB then, 11.6 kB with the lists, by the compiler's sizes.
+its screen is up: 8.9 kB then, 11.6 kB with the lists, and about 7.5 kB since the
+readers share one place, by the compiler's sizes.
+
+**One reader at a time.** A tile, a shard and a list each have a reader with its own
+buffer, 5.4, 1.1 and 1.3 kB, and only one file is ever open. So they sit in one
+`std::variant`, and the copy of the hits that a list needs for its way back sits with
+the list reader, under the tile reader's size. A `static_assert` says when that stops
+being true.
 
 ## Try it without a board
 
@@ -297,18 +304,17 @@ Finding the files takes 0.8 to 1.0 s of that.
 | lowest, search with lists | 12.1 kB |
 | lowest, search with lists and a transfer running | **6.3 kB** (was 9.8 kB) |
 
-**The low mark is the weak point now.** The search block grew by 2.7 kB with the
-lists. Three readers sit in it side by side, each with its own buffer, and only one
-is ever in use `[read]`. Sharing one place for them, and finding a cheaper way back
-than a second copy of the 16 hits (`hitsBefore_`), are the two savings to try. How
-much they give is not measured.
+**The low mark was the weak point.** The search block had grown by 2.7 kB with the
+lists. It is 4 kB smaller since the readers share one place ("What it costs"). The
+low mark after that is not measured yet.
 
 A `3003 ms (activity: 1 ms)` loop in the log is the bench, not the search:
 `CMD:SCREENSHOT` came up short and its write waited out its 3 s limit.
 
 ## What is still open
 
-1. **The heap under a transfer.** 6.3 kB at the lowest on an X3, see above.
+1. **The heap under a transfer.** 6.3 kB at the lowest on an X3, before the search
+   block lost 4 kB. Measure it again.
 2. **Keys during a search on a C3, by thumb.** The long step is gone by the log; an
    injected `CMD:BUTTON` cannot show a lost press.
 3. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
