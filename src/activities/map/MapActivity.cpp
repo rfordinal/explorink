@@ -167,6 +167,15 @@ constexpr uint32_t kAutoSyncQuietMs = 45 * 1000;
 // when the rider moves. Ten minutes is already generous against that.
 constexpr uint32_t kFreshnessIntervalMs = 10 * 60 * 1000;
 
+// How long the no-data notice gives the radio and the phone to find each other after
+// a jump or a zoom at a found place. An X3 and an S10 took 1.5 s, 2026-12-29.
+constexpr uint32_t kPlaceLinkGraceMs = 15 * 1000;
+
+bool sameTiles(const MapTileRangeSnapshot& a, const MapTileRangeSnapshot& b) {
+  return a.valid == b.valid && a.z == b.z && a.col0 == b.col0 && a.row0 == b.row0 && a.col1 == b.col1 &&
+         a.row1 == b.row1;
+}
+
 // How long a `CHECK_TILES` may go unanswered before the device stops waiting.
 // A check is one `have` reply and a handful of kB of HTTP; a phone that has not
 // finished in this long is not going to.
@@ -1070,9 +1079,10 @@ void MapActivity::refreshNoDataState() {
   //
   // Variant changes only, never the ticking minutes: a redraw a minute on
   // e-ink is not worth a number nobody is watching.
-  const NoDataVariant variant =
-      noDataVariantFor(Storage.ready(), bleInUse_ && freeink::BlePositionServer::getInstance().connIntervalMs() != 0,
-                       radioKeptOff(), SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, noDataRetryMs_);
+  const NoDataVariant variant = noDataVariantFor(
+      Storage.ready(),
+      placeFetchStarting() || (bleInUse_ && freeink::BlePositionServer::getInstance().connIntervalMs() != 0),
+      radioKeptOff(), SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, noDataRetryMs_);
   if (variant != noDataVariant_) {
     LOG_DBG(kLogTag, "no-data notice: line changed (%u -> %u), asking for a frame",
             static_cast<unsigned>(noDataVariant_), static_cast<unsigned>(variant));
@@ -1104,7 +1114,7 @@ void MapActivity::drawNoDataNotice(uint32_t missingMask, const MapViewport::Tile
   noDataNoticeShown_ = true;
 
   auto& ble = freeink::BlePositionServer::getInstance();
-  const bool linkUp = bleInUse_ && ble.connIntervalMs() != 0;
+  const bool linkUp = placeFetchStarting() || (bleInUse_ && ble.connIntervalMs() != 0);
   // A card that never mounted says so, and is told apart from unbuilt ground.
   // A card pulled MID-RIDE is not -- see the limit below.
   //
@@ -1930,12 +1940,77 @@ void MapActivity::maybeSyncPointsLive() {
           static_cast<unsigned long>(range.count()));
 }
 
+bool MapActivity::placeMayFetch() const {
+  // Auto sync off means the phone's data is not spent unasked, and a jump is not an
+  // ask: the notice names the screen that does it (NoDataVariant::RadioOff).
+  return placeView_ && bleInUse_ && SETTINGS.mapAutoSyncTiles != 0;
+}
+
+bool MapActivity::placeFetchStarting() const {
+  if (!placeMayFetch() || placeGaveUp_) return false;
+  return !placeFetch_.active() || millis() - placeFetch_.beganMs() < kPlaceLinkGraceMs;
+}
+
+uint8_t MapActivity::stepForPlace(int32_t latE7, int32_t lonE7) const {
+  constexpr uint8_t kOverview = MapViewport::firstStepOfLod(11);
+  const uint8_t own = zoomStep();
+  if (own >= kOverview) return own;
+  const uint8_t z = MapViewport::kZoomLadder[own].z;
+  double mercX = 0.0;
+  double mercY = 0.0;
+  MapProjection::lonLatToMerc(latE7 / 1e7, lonE7 / 1e7, mercX, mercY);
+  uint32_t col = 0;
+  uint32_t row = 0;
+  MapTileGrid::mercToTileColRow(mercX, mercY, z, col, row);
+  char path[64];
+  snprintf(path, sizeof(path), "%s/base/%u/%lu/%lu.tib", kTileRoot, static_cast<unsigned>(z),
+           static_cast<unsigned long>(col), static_cast<unsigned long>(row));
+  // Measured on an X3 with an S10, 2026-12-29: a place at 3 m/px was four tiles of
+  // half a megabyte and stood empty for 4 min 48 s, at 12 m/px it took 13 s.
+  return Storage.exists(path) ? own : kOverview;
+}
+
+void MapActivity::beginPlaceFetch() {
+  const MapTransferReceiver::Status transfer = transfer_.status();
+  placeFetch_.begin(millis(), transfer.completedBytes + transfer.received);
+  placeGaveUp_ = false;
+  // The cap is against hatching that repeats while riding. This is one press.
+  autoSyncNextAskMs_ = 0;
+}
+
+void MapActivity::endPlaceView() {
+  endPlaceFetch();
+  placeView_ = false;
+  placeGaveUp_ = false;
+  placePointsAsked_ = false;
+  placeRange_ = MapTileRangeSnapshot{};
+  if (placeZoomStep_ == kNoPlaceStep) return;
+  RenderLock lock;
+  placeZoomStep_ = kNoPlaceStep;
+  publishLadders();
+}
+
 void MapActivity::endPlaceFetch() {
   placeFetch_.end();
   consoleState_.clearPointsCentre();
 }
 
 void MapActivity::servicePlaceFetch() {
+  if (placeMayFetch() && !overviewShown_ && lastTileRange_.valid && !sameTiles(lastTileRange_, placeRange_)) {
+    // A zoom or a pan at the place, or its first frame.
+    const bool newLod = placeRange_.valid && placeRange_.z != lastTileRange_.z;
+    placeRange_ = lastTileRange_;
+    placeGaveUp_ = false;
+    if (lastTileRange_.unavailableMask != 0) {
+      beginPlaceFetch();
+      if (newLod) {
+        // What is on the wire is for the rung the rider has left, and it can be
+        // minutes of it. A pan keeps its ask: most of those tiles are still wanted.
+        autoSyncPending_ = 0;
+        autoSyncDeadlineMs_ = 0;
+      }
+    }
+  }
   if (!placeFetch_.active()) return;
   const MapTransferReceiver::Status transfer = transfer_.status();
   if (!placeFetch_.judged() || transfer.completed != placeShardsFiles_) {
@@ -1956,13 +2031,15 @@ void MapActivity::servicePlaceFetch() {
   now.missing = lastTileRange_.valid && lastTileRange_.unavailableMask != 0;
   now.busy = transfer.active || autoSyncPending_ > 0;
   now.bytes = transfer.completedBytes + transfer.received;
-  now.absentShards = placeShardsAbsent_;
+  // Once per place. What the phone refused then it would refuse at every zoom.
+  now.absentShards = placePointsAsked_ && !placeFetch_.waitingForPoints() ? 0 : placeShardsAbsent_;
   switch (placeFetch_.step(now)) {
     case MapPlaceFetch::Step::Wait:
       return;
     case MapPlaceFetch::Step::Over:
       LOG_INF(kLogTag, "place: over, %s, %lu point shard(s) absent",
               now.missing ? "tiles still missing" : "map is here", static_cast<unsigned long>(now.absentShards));
+      placeGaveUp_ = now.missing;
       endPlaceFetch();
       // Not over the whole-route picture: renderCurrent() would replace it.
       if (placeFetch_.pointsLanded() && !overviewShown_) {
@@ -1989,6 +2066,7 @@ void MapActivity::servicePlaceFetch() {
     return;
   }
   placeFetch_.pointsAsked(now.ms, now.absentShards);
+  placePointsAsked_ = true;
   LOG_INF(kLogTag, "place: asked for %lu point shard(s)", static_cast<unsigned long>(now.absentShards));
 }
 
@@ -3531,7 +3609,7 @@ void MapActivity::onEnter() {
   markerPatchValid_ = false;
   partialMoves_ = 0;
   screenMode_ = MapScreenMode::Follow;
-  endPlaceFetch();
+  endPlaceView();
   pendingEntryCleanRefresh_ = true;
   observeHoldZoomed_ = false;
 
@@ -5793,6 +5871,7 @@ void MapActivity::viewNearbyPointOnMap(uint8_t hitIndex) {
   nearbyViewedFlags_ = hit.flags;
   nearbyViewedValid_ = true;
 
+  endPlaceView();
   // Observation mode wholesale, exactly as a pin's `Show` does: it already
   // stops the next fix yanking the frame back, and the menu's `Follow mode` row
   // already knows how to return to the rider.
@@ -5874,19 +5953,26 @@ void MapActivity::showFoundPlace(const PlaceResult& place) {
     observeReturnSeq_ = lastDrawnSeq_;
   }
 
-  // Auto sync off means the phone's data is not spent unasked, and a jump is not an
-  // ask: the notice names the screen that does it (NoDataVariant::RadioOff).
-  if (bleInUse_ && SETTINGS.mapAutoSyncTiles != 0) {
-    const MapTransferReceiver::Status transfer = transfer_.status();
-    placeFetch_.begin(millis(), transfer.completedBytes + transfer.received);
-    placeLatE7_ = place.latE7;
-    placeLonE7_ = place.lonE7;
+  endPlaceView();
+  placeView_ = true;
+  placeLatE7_ = place.latE7;
+  placeLonE7_ = place.lonE7;
+  const uint8_t step = stepForPlace(place.latE7, place.lonE7);
+  if (step != zoomStep()) {
+    // Not under a frame still being composed: it reads the rung all the way through.
+    RenderLock lock;
+    placeZoomStep_ = step;
+    publishLadders();
+  }
+
+  if (placeMayFetch()) {
     double mercX = 0.0;
     double mercY = 0.0;
     MapProjection::lonLatToMerc(place.latE7 / 1e7, place.lonE7 / 1e7, mercX, mercY);
     placeShards_ = MapPointShards::rangeForRadius(mercX, mercY, MapPointShards::kSearchRadiusM);
-    // The cap is against hatching that repeats while riding. This is one press.
-    autoSyncNextAskMs_ = 0;
+    // Before the first frame, which is what says whether anything is missing: the
+    // radio goes down in this very tick otherwise.
+    beginPlaceFetch();
     // An ask still open is for the screen the rider left, and it would hold this one
     // back until it settles or goes 45 s unanswered. The phone takes a second ask as
     // a fresh start (TileFetcher.kt, startListing()).
@@ -6820,6 +6906,7 @@ void MapActivity::showPinOnMap(size_t slot) {
   const PinEntry entry = pins_.store().at(slot);
   if (!entry.present) return;
 
+  endPlaceView();
   // Observation mode wholesale (docs/map-observation-mode.md), rather than a
   // fourth kind of frame: it already stops the next fix yanking the viewport
   // back, and the menu's "Follow mode" row already knows how to return to the
@@ -6972,7 +7059,7 @@ void MapActivity::toggleObserveMode() {
   }
 
   screenMode_ = MapScreenMode::Follow;
-  endPlaceFetch();
+  endPlaceView();
   // Back to following the rider: the ring around whatever POI they went to look
   // at is stale decoration now (drawViewedNearbyPoint()).
   nearbyViewedValid_ = false;
@@ -7075,12 +7162,17 @@ void MapActivity::stepZoom(int delta) {
   // Ends of the ladder are hard stops, not wraps. A press that changes
   // nothing must also cost nothing: no redraw, no SD write.
   if (next < 0 || next >= MapViewport::kZoomStepCount) return;
-  zoomStep_[static_cast<uint8_t>(mode_)] = static_cast<uint8_t>(next);
+  const bool placeStep = placeZoomStep_ != kNoPlaceStep;
+  if (placeStep) {
+    placeZoomStep_ = static_cast<uint8_t>(next);
+  } else {
+    zoomStep_[static_cast<uint8_t>(mode_)] = static_cast<uint8_t>(next);
+  }
   LOG_DBG(kLogTag, "zoom step %u (%.1f m/px, LOD z%u)", static_cast<unsigned>(zoomStep()),
           MapViewport::kZoomLadder[zoomStep()].mpp, static_cast<unsigned>(MapViewport::kZoomLadder[zoomStep()].z));
   publishLadders();
   armRedraw();
-  armSave();
+  if (!placeStep) armSave();
 }
 
 void MapActivity::stepMarker(int delta) {
@@ -7253,7 +7345,9 @@ void MapActivity::syncLaddersFromConsole() {
             static_cast<unsigned long>(modeMasks_.forMode(mode_, zoomStep())));
   } else {
     const uint8_t index = static_cast<uint8_t>(mode_);
-    if (consoleState_.zoomStep() < MapViewport::kZoomStepCount) zoomStep_[index] = consoleState_.zoomStep();
+    if (consoleState_.zoomStep() < MapViewport::kZoomStepCount) {
+      (placeZoomStep_ != kNoPlaceStep ? placeZoomStep_ : zoomStep_[index]) = consoleState_.zoomStep();
+    }
     if (consoleState_.markerStep() < MapViewport::kMarkerStepCount) markerStep_[index] = consoleState_.markerStep();
   }
   // Push the resolved values back: after a mode switch the console's own
@@ -8361,6 +8455,8 @@ void MapActivity::composeRouteOverview() {
   routeFrameHeading_ = fit.heading;
   routeFrameHeadingValid_ = true;
   if (fit.zoomStep < MapViewport::kZoomStepCount) {
+    // The whole route is the picture now, a place's own rung has no say in it.
+    placeZoomStep_ = kNoPlaceStep;
     zoomStep_[static_cast<uint8_t>(mode_)] = fit.zoomStep;
     publishLadders();
   }
@@ -9468,6 +9564,7 @@ void MapActivity::showGroupMemberOnMap(size_t slot) {
   const GroupFix& fix = group_.store().at(slot);
   if (!fix.present) return;
 
+  endPlaceView();
   // Observation mode wholesale, exactly as showPinOnMap() does it and for the
   // same reasons -- the next fix must not yank the frame back, and "Follow mode"
   // already knows the way home.

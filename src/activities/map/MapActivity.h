@@ -691,7 +691,13 @@ class MapActivity final : public Activity,
   };
   static NoDataVariant noDataVariantFor(bool cardReady, bool linkUp, bool radioOff, bool autoSyncOn, uint32_t pending,
                                         uint32_t retryMs);
-  bool radioKeptOff() const { return bleInUse_ && screenMode_ == MapScreenMode::Observe && !placeFetch_.active(); }
+  bool radioKeptOff() const {
+    return bleInUse_ && screenMode_ == MapScreenMode::Observe && !placeFetch_.active() && !placeFetchStarting();
+  }
+  // A found place is about to ask, and the radio is on its way up or the phone on
+  // its way back. "Connect the phone" would be on the panel for two seconds, at the
+  // price of a full redraw.
+  bool placeFetchStarting() const;
   NoDataVariant noDataVariant_ = NoDataVariant::None;
 
   // Set by the frame that draws the no-data notice, read by the main task to
@@ -796,6 +802,12 @@ class MapActivity final : public Activity,
   // (MapPlaceFetch.h). From loop(), with no frame in flight.
   void servicePlaceFetch();
   void endPlaceFetch();
+  void beginPlaceFetch();
+  void endPlaceView();
+  bool placeMayFetch() const;
+  // The rung a place is first shown at: the rider's own when the card has its map
+  // there, else an overview, whose tile is a tenth of the bytes.
+  uint8_t stepForPlace(int32_t latE7, int32_t lonE7) const;
   // `NEED_TILES <count> fmt <version> view` -- the `view` word is what tells
   // the phone to answer from `tiles` (this screen) rather than page `missing`
   // (the tile sync screen). docs/ble-map-transfer-protocol.md.
@@ -1686,7 +1698,9 @@ class MapActivity final : public Activity,
   uint8_t markerStep_[kMapRideModeCount] = {kDefaultMarkerStepForMode[0], kDefaultMarkerStepForMode[1],
                                             kDefaultMarkerStepForMode[2]};
   // The current mode's rungs. Everything on the render path reads these.
-  uint8_t zoomStep() const { return zoomStep_[static_cast<uint8_t>(mode_)]; }
+  uint8_t zoomStep() const {
+    return placeZoomStep_ != kNoPlaceStep ? placeZoomStep_ : zoomStep_[static_cast<uint8_t>(mode_)];
+  }
   uint8_t markerStep() const { return markerStep_[static_cast<uint8_t>(mode_)]; }
   // Class mask per mode, compiled in from style.json's `modes` block
   // (MapModeMaskDefaults.h, MapModeMask.h). No runtime source overrides it.
@@ -1722,6 +1736,17 @@ class MapActivity final : public Activity,
   // Running from a jump to a found place until its tiles and points came.
   MapPlaceFetch placeFetch_;
   MapPointShards::Range placeShards_;
+  // Showing a place the name search went to: from the jump until `Follow mode` or
+  // another thing to look at.
+  bool placeView_ = false;
+  // The rung of that view when it is not the rider's own, else kNoPlaceStep. Never
+  // saved: the rider did not choose it.
+  static constexpr uint8_t kNoPlaceStep = 0xFF;
+  uint8_t placeZoomStep_ = kNoPlaceStep;
+  // The tiles the last fetch was for, and whether the phone failed to bring them.
+  MapTileRangeSnapshot placeRange_;
+  bool placeGaveUp_ = false;
+  bool placePointsAsked_ = false;
   // Of placeShards_, not on the card. Counted when a file lands and not on every
   // tick: each one is a directory lookup.
   uint32_t placeShardsAbsent_ = 0;

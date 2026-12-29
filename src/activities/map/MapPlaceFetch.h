@@ -2,7 +2,8 @@
 
 #include <cstdint>
 
-// How long the radio stays up after a jump to a found place.
+// How long the radio stays up for the map of a found place: after the jump, and
+// again when the rider zooms or pans there onto ground the card does not hold.
 //
 // The place is often outside the maps on the card, and it is shown in Observe,
 // where MapActivity takes the radio down because nothing on that screen needs it
@@ -54,6 +55,8 @@ class MapPlaceFetch {
   }
   void end() { phase_ = Phase::Off; }
   bool active() const { return phase_ != Phase::Off; }
+  bool waitingForPoints() const { return phase_ == Phase::Points; }
+  uint32_t beganMs() const { return beganMs_; }
   // Whether step() has seen the place's own frame and found something to wait for.
   bool judged() const { return judged_; }
 

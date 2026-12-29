@@ -91,6 +91,15 @@ inline constexpr ZoomStep kZoomLadder[kZoomStepCount] = {
     {45.0, 11, 5, 2},   // step 6, overview -- 24 x 40 km on the panel
 };
 
+// The closest rung that reads tiles of zoom `z`; the last rung when none does.
+constexpr uint8_t firstStepOfLod(uint8_t z) {
+  for (uint8_t step = 0; step < kZoomStepCount; ++step) {
+    if (kZoomLadder[step].z == z) return step;
+  }
+  return kZoomStepCount - 1;
+}
+static_assert(kZoomLadder[firstStepOfLod(11)].z == 11 && kZoomLadder[firstStepOfLod(11) - 1].z != 11);
+
 // The ladder rung for a step, clamped -- same contract as markerYForStep(): a
 // step arrives as a persisted byte or off a console command, and must not index
 // past the table.
