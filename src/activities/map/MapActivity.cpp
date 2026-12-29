@@ -6003,9 +6003,11 @@ void MapActivity::showFoundPlace(const PlaceResult& place) {
   placeLatE7_ = place.latE7;
   placeLonE7_ = place.lonE7;
   const uint8_t step = stepForPlace(place.latE7, place.lonE7);
-  if (step != zoomStep()) {
+  {
     // Not under a frame still being composed: it reads the rung all the way through.
     RenderLock lock;
+    // Set even when it is the rider's own rung: with none set, a zoom at the place
+    // moves and saves theirs, and `Follow mode` comes back at the place's rung.
     placeZoomStep_ = step;
     publishLadders();
   }
