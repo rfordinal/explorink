@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
@@ -17,7 +18,9 @@ using Step = MapCardWalk::Step;
 class MapCardWalkTest : public testing::Test {
  protected:
   void SetUp() override {
-    root_ = fs::path(testing::TempDir()) / "t2160-walk";
+    // One folder a process, because ctest runs the tests side by side. A short name:
+    // the walk has 64 bytes for a path, twice what "/explorink" needs.
+    root_ = fs::path(testing::TempDir()) / ("walk" + std::to_string(getpid()));
     fs::remove_all(root_);
     fs::create_directories(root_);
   }
