@@ -136,9 +136,9 @@ void MapCardWalk::loadCoveredRows(uint32_t col12) {
   dir.close();
 }
 
-void MapCardWalk::listWasGood() {
-  if (phase_ != Phase::Lists || listedCount_ == kMaxListed || col_ > 127 || row_ > 127) return;
-  listed_[listedCount_++] = Cell{static_cast<uint8_t>(col_), static_cast<uint8_t>(row_)};
+void MapCardWalk::cellIsListed(uint32_t col7, uint32_t row7) {
+  if (listedCount_ == kMaxListed || col7 >= (1u << kListZoom) || row7 >= (1u << kListZoom)) return;
+  listed_[listedCount_++] = Cell{static_cast<uint8_t>(col7), static_cast<uint8_t>(row7)};
 }
 
 bool MapCardWalk::listed(uint32_t col11, uint32_t row11) const {
@@ -179,14 +179,15 @@ MapCardWalk::Step MapCardWalk::next() {
     return Step::Skipped;
   }
   const char* suffix = phase_ == Phase::Lists ? ".tin" : phase_ == Phase::Points ? ".tip" : ".tib";
-  if (file_.isDirectory() || !nameOf(file_, suffix, row_)) return Step::Skipped;
-  if (phase_ == Phase::Z11 && listed(col_, row_)) return Step::Skipped;
+  uint32_t row = 0;
+  if (file_.isDirectory() || !nameOf(file_, suffix, row)) return Step::Skipped;
+  if (phase_ == Phase::Z11 && listed(col_, row)) return Step::Skipped;
   if (phase_ == Phase::Z13) {
-    const uint32_t row12 = row_ >> 1;
+    const uint32_t row12 = row >> 1;
     if (row12 < kRows12 && (coveredRows_[row12 / 8] & (1u << (row12 % 8))) != 0) return Step::Skipped;
   }
   snprintf(path_, sizeof(path_), "%s/%s/%u/%lu/%lu%s", rootDir_, folder(), static_cast<unsigned>(zoom()),
-           static_cast<unsigned long>(col_), static_cast<unsigned long>(row_), suffix);
+           static_cast<unsigned long>(col_), static_cast<unsigned long>(row), suffix);
   if (phase_ == Phase::Lists) return Step::List;
   return phase_ == Phase::Points ? Step::Shard : Step::Tile;
 }

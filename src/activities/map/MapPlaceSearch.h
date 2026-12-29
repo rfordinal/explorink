@@ -36,7 +36,7 @@
 //
 // ## RAM
 //
-// About 8 KB with its two readers. Heap only, for as long as the search screen
+// About 11 KB with its three readers. Heap only, for as long as the search screen
 // is up.
 class MapPlaceSearch {
  public:
@@ -76,6 +76,8 @@ class MapPlaceSearch {
     // Landmark / Useful: the category id of that kind. Otherwise 0.
     uint8_t category = 0;
     uint8_t flags = 0;
+    // Settlement: from a name list and not from a tile.
+    bool listed = false;
     MapNameFold::Match match = MapNameFold::Match::None;
     char name[kNameBytes] = {};
   };
@@ -100,6 +102,8 @@ class MapPlaceSearch {
   enum class FileStep : uint8_t { More, Done, Failed };
   bool beginShard(const char* path);
   bool beginList(const char* path);
+  // The cell the last list was for, once it is Done. False: it was for none.
+  bool listCell(uint32_t& col, uint32_t& row) const { return list_.cell(col, row); }
   FileStep step();
 
   size_t hitCount() const { return hitCount_; }

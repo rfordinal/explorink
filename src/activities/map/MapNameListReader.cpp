@@ -9,12 +9,18 @@ namespace {
 // name_file.py's "<4sHBBHHIIII", 16 bytes of zero, header_crc32.
 constexpr uint8_t kMagic[4] = {'T', 'I', 'N', '1'};
 constexpr size_t kOffVersion = 4;
+constexpr size_t kOffZoom = 6;
 constexpr size_t kOffReserved = 7;
+constexpr size_t kOffCol = 8;
+constexpr size_t kOffRow = 10;
 constexpr size_t kOffCount = 12;
 constexpr size_t kOffBodyLen = 16;
 constexpr size_t kOffBodyCrc32 = 24;
 constexpr size_t kOffPad = 28;
 constexpr size_t kOffHeaderCrc32 = 44;
+
+// name_file.py's CELL_ZOOM.
+constexpr uint8_t kCellZoom = 7;
 
 }  // namespace
 
@@ -37,6 +43,12 @@ void MapNameListReader::close() {
   file_ = nullptr;
 }
 
+bool MapNameListReader::cell(uint32_t& col, uint32_t& row) const {
+  col = col_;
+  row = row_;
+  return zoom_ == kCellZoom;
+}
+
 bool MapNameListReader::parseHeader() {
   uint8_t header[kHeaderBytes];
   if (!file_->seek(0)) return false;
@@ -55,6 +67,9 @@ bool MapNameListReader::parseHeader() {
   for (size_t i = kOffPad; i < kOffHeaderCrc32; ++i) {
     if (header[i] != 0) return false;
   }
+  zoom_ = header[kOffZoom];
+  std::memcpy(&col_, &header[kOffCol], sizeof(col_));
+  std::memcpy(&row_, &header[kOffRow], sizeof(row_));
   std::memcpy(&count_, &header[kOffCount], sizeof(count_));
   std::memcpy(&bodyLen_, &header[kOffBodyLen], sizeof(bodyLen_));
   std::memcpy(&bodyCrc32_, &header[kOffBodyCrc32], sizeof(bodyCrc32_));

@@ -13,9 +13,10 @@ namespace {
 // under one name is that settlement again and not a second one.
 constexpr int32_t kSamePlaceMercM = 100;
 
-// A mapper moves a village node now and then, and the tile and the name list were
-// not made on one day: 160 m for Žlkovce on 2026-12-29. Two villages of one name
-// are never this close.
+// Between a tile and a name list the reach is longer: a mapper moves a village node
+// now and then, and the two were not made on one day (160 m for Žlkovce on
+// 2026-12-29). Never inside one kind of file: the lists around Bratislava hold nine
+// pairs of one name less than 1,000 m apart, some of them two villages.
 constexpr int32_t kSameSettlementMercM = 1000;
 
 // Importance across the three sources, one scale: settlements in their own order,
@@ -58,8 +59,8 @@ bool betterThan(const MapPlaceSearch::Hit& a, const MapPlaceSearch::Hit& b) {
 
 bool samePlace(const MapPlaceSearch::Hit& a, const MapPlaceSearch::Hit& b) {
   if (a.source != b.source || a.category != b.category) return false;
-  const int64_t near =
-      a.source == MapPlaceSearch::Source::Settlement && a.rank == b.rank ? kSameSettlementMercM : kSamePlaceMercM;
+  const bool twoBuilds = a.source == MapPlaceSearch::Source::Settlement && a.rank == b.rank && a.listed != b.listed;
+  const int64_t near = twoBuilds ? kSameSettlementMercM : kSamePlaceMercM;
   const int64_t dx = static_cast<int64_t>(a.mercX) - b.mercX;
   const int64_t dy = static_cast<int64_t>(a.mercY) - b.mercY;
   if (dx > near || dx < -near || dy > near || dy < -near) return false;
@@ -334,7 +335,9 @@ MapPlaceSearch::FileStep MapPlaceSearch::stepList() {
 
     Hit hit;
     hit.source = Source::Settlement;
-    hit.rank = record.kind;
+    // 4 is a place of no rank, and so is every kind this build does not know.
+    hit.rank = record.kind < 4 ? record.kind : 4;
+    hit.listed = true;
     hit.match = match;
     hit.mercX = record.x;
     hit.mercY = record.y;

@@ -40,3 +40,19 @@ target_include_directories(place_search PRIVATE
   ${REPO_ROOT}/src/activities/map
   ${REPO_ROOT}/test/map_preview
 )
+
+add_executable(MapCardWalkTest
+  MapCardWalkTest.cpp
+  ${REPO_ROOT}/src/activities/map/HalFileSource.cpp
+  ${REPO_ROOT}/src/activities/map/MapCardWalk.cpp
+)
+# The stub stands in for lib/hal's HalStorage.h.
+target_include_directories(MapCardWalkTest BEFORE PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/stub
+  ${REPO_ROOT}/src/activities/map
+)
+target_link_libraries(MapCardWalkTest PRIVATE
+  crosspoint_test_common
+  GTest::gtest_main
+)
+gtest_discover_tests(MapCardWalkTest)

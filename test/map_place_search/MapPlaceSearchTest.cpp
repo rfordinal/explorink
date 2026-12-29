@@ -1,15 +1,24 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "MapCrc32.h"
 #include "MapNameFold.h"
+#include "MapNameListReader.h"
 #include "MapNamePoolScan.h"
 #include "MapPlaceSearch.h"
+#include "MapProjection.h"
+#include "PinGeo.h"
 #include "StdioFileSource.h"
 
 namespace {
@@ -463,7 +472,15 @@ TEST(MapPlaceSearch, ACorruptListTakesItsNamesBack) {
   EXPECT_FALSE(rig.search.scanList(fixture("points.tip").c_str()));
   EXPECT_EQ(rig.search.filesFailed(), 3u);
 
-  // And with a list so full that the bad file pushed names out of it.
+  // With a full result, where the three towns of the bad file pushed villages out.
+  ASSERT_TRUE(rig.begin("ves"));
+  ASSERT_TRUE(rig.search.scanTile(fixture("many.tib").c_str()));
+  const std::vector<std::string> villages = rig.found();
+  ASSERT_EQ(villages.size(), MapPlaceSearch::kMaxHits);
+  EXPECT_FALSE(rig.search.scanList(fixture("corrupt.tin").c_str()));
+  EXPECT_EQ(rig.found(), villages);
+
+  // And from nothing, where the bad file alone overflowed it.
   ASSERT_TRUE(rig.begin("sk"));
   EXPECT_FALSE(rig.search.scanList(fixture("corrupt.tin").c_str()));
   EXPECT_EQ(rig.search.hitCount(), 0u);
@@ -471,18 +488,165 @@ TEST(MapPlaceSearch, ACorruptListTakesItsNamesBack) {
 }
 
 // A full list drops a name before it works out where it is. That may not change
-// which sixteen are left.
-TEST(MapPlaceSearch, TheShortcutKeepsTheSameSixteen) {
-  Rig lists;
-  ASSERT_TRUE(lists.begin("za"));
-  ASSERT_TRUE(lists.search.scanList(fixture("names.tin").c_str()));
-  ASSERT_EQ(lists.search.hitCount(), MapPlaceSearch::kMaxHits);
-  EXPECT_TRUE(lists.search.truncated());
-  // The rider is in Žilina, 49.22 N; the villages run from 47.0 to 48.6 N, so the
-  // nearest sixteen are the last sixteen.
-  std::vector<std::string> want;
-  for (int i = 399; i > 383; --i) want.push_back("Kiskunfélegyháza " + std::to_string(i));
-  EXPECT_EQ(lists.found(), want);
+// which sixteen are left, nor whether the header says there were more.
+TEST(MapPlaceSearch, TheListKeepsTheBestOfAllItsNames) {
+  struct Row {
+    Match match;
+    uint8_t rank;
+    uint32_t metres;
+    std::string name;
+  };
+  for (const char* query : {"za", "un", "li", "ves", "kuz", "ku", "12", "hor", "il"}) {
+    Rig rig;
+    ASSERT_TRUE(rig.begin(query));
+    // Sixteen villages first, so the list meets a full result.
+    ASSERT_TRUE(rig.search.scanTile(fixture("many.tib").c_str()));
+    const std::vector<std::string> villages = rig.found();
+    const bool before = rig.search.truncated();
+    ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+
+    std::vector<Row> rows;
+    if (std::string(query) == "ves" || std::string(query) == "12") {
+      for (int i = 0; i < 40; ++i) {
+        const std::string name = "Ves " + std::to_string(i);
+        const Match match = MapNameFold::match(folded(name.c_str()).c_str(), query);
+        const auto lat = static_cast<int32_t>(kLatE7 - 10000 * i);
+        if (match != Match::None) rows.push_back({match, 2, PinGeo::distanceM(kLatE7, kLonE7, lat, kLonE7), name});
+      }
+    }
+    StdioFileSource file;
+    MapNameListReader reader;
+    ASSERT_TRUE(reader.open(file, fixture("names.tin").c_str()));
+    MapNameListReader::Record record;
+    for (auto step = reader.next(record); step != MapNameListReader::Step::Passed; step = reader.next(record)) {
+      ASSERT_NE(step, MapNameListReader::Step::Failed);
+      if (step != MapNameListReader::Step::Record) continue;
+      const std::string name(record.name, record.nameLen);
+      const Match match = MapNameFold::match(folded(name.c_str()).c_str(), query);
+      if (match == Match::None) continue;
+      double lat = 0;
+      double lon = 0;
+      MapProjection::mercToLonLat(record.x, record.y, lat, lon);
+      rows.push_back({match, record.kind,
+                      PinGeo::distanceM(kLatE7, kLonE7, static_cast<int32_t>(std::lround(lat * 1e7)),
+                                        static_cast<int32_t>(std::lround(lon * 1e7))),
+                      name});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+      return std::tie(a.match, a.rank, a.metres, a.name) < std::tie(b.match, b.rank, b.metres, b.name);
+    });
+    EXPECT_EQ(rig.search.truncated(), rows.size() > MapPlaceSearch::kMaxHits) << query << before;
+    if (rows.size() > MapPlaceSearch::kMaxHits) rows.resize(MapPlaceSearch::kMaxHits);
+    std::vector<std::string> want;
+    for (const Row& row : rows) want.push_back(row.name);
+    EXPECT_EQ(rig.found(), want) << query;
+  }
+}
+
+TEST(MapPlaceSearch, AFullResultStillSeesWhatComesAfter) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("stolna"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  EXPECT_EQ(rig.search.hitCount(), MapPlaceSearch::kMaxHits);
+  EXPECT_STREQ(rig.search.hit(15).name, "Štôlňa P");
+  EXPECT_TRUE(rig.search.truncated());
+
+  ASSERT_TRUE(rig.begin("stolna"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names-exact.tin").c_str()));
+  EXPECT_STREQ(rig.search.hit(0).name, "Štôlňa");
+}
+
+TEST(MapPlaceSearch, TwoVillagesOfOneNameStayTwo) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("kuzelj"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  EXPECT_EQ(rig.search.hitCount(), 2u);
+  // 2 km between the tile's and the list's: not one village that was moved.
+  ASSERT_TRUE(rig.begin("horky"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  ASSERT_TRUE(rig.search.scanTile(fixture("z11.tib").c_str()));
+  EXPECT_EQ(rig.search.hitCount(), 2u);
+  // A village and a district.
+  ASSERT_TRUE(rig.begin("hajik"));
+  ASSERT_TRUE(rig.search.scanList(fixture("names.tin").c_str()));
+  ASSERT_TRUE(rig.search.scanTile(fixture("z12.tib").c_str()));
+  EXPECT_EQ(rig.search.hitCount(), 2u);
+}
+
+// Every way a list can be wrong while its header checksum holds, and that one too.
+TEST(MapPlaceSearch, AListThatIsNotWhatItSaysIsRefused) {
+  std::ifstream in(fixture("names.tin"), std::ios::binary);
+  const std::string good((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const std::string path = testing::TempDir() + "t2160-bad.tin";
+  const auto scan = [&path](std::string bytes, bool mendHeader) {
+    if (mendHeader) {
+      std::fill(bytes.begin() + 44, bytes.begin() + 48, '\0');
+      const uint32_t crc = MapCrc32::of(reinterpret_cast<const uint8_t*>(bytes.data()), 48);
+      std::memcpy(&bytes[44], &crc, sizeof(crc));
+    }
+    std::ofstream(path, std::ios::binary) << bytes;
+    Rig rig;
+    EXPECT_TRUE(rig.begin("wien"));
+    return rig.search.scanList(path.c_str());
+  };
+  EXPECT_TRUE(scan(good, true));
+  std::string bad = good;
+  bad[45] = static_cast<char>(bad[45] ^ 1);
+  EXPECT_FALSE(scan(bad, false)) << "header checksum";
+  bad = good;
+  bad[4] = 2;
+  EXPECT_FALSE(scan(bad, true)) << "a newer version";
+  bad = good;
+  bad[30] = 1;
+  EXPECT_FALSE(scan(bad, true)) << "reserved bytes";
+  bad = good;
+  bad[12] = static_cast<char>(bad[12] - 1);
+  EXPECT_FALSE(scan(bad, true)) << "one record too few";
+  bad = good;
+  bad[12] = static_cast<char>(bad[12] + 1);
+  EXPECT_FALSE(scan(bad, true)) << "one record too many";
+  EXPECT_FALSE(scan(good.substr(0, good.size() - 1), true)) << "cut short";
+  std::remove(path.c_str());
+}
+
+TEST(MapPlaceSearch, AListIsReadInSmallStepsAndCanBeDropped) {
+  struct Counting : StdioFileSource {
+    int reads = 0;
+    int read(void* buf, size_t len) override {
+      ++reads;
+      return StdioFileSource::read(buf, len);
+    }
+  };
+  Counting file;
+  MapPlaceSearch search{file};
+  MapPlaceSearch::Config config;
+  config.query = "za";
+  ASSERT_TRUE(search.begin(config));
+  ASSERT_TRUE(search.beginList(fixture("names.tin").c_str()));
+  int steps = 0;
+  int before = file.reads;
+  MapPlaceSearch::FileStep step = MapPlaceSearch::FileStep::More;
+  while (step == MapPlaceSearch::FileStep::More) {
+    step = search.step();
+    ++steps;
+    EXPECT_LE(file.reads - before, 1) << "step " << steps;
+    before = file.reads;
+  }
+  EXPECT_EQ(step, MapPlaceSearch::FileStep::Done);
+  EXPECT_GT(steps, 10);
+  uint32_t col = 0;
+  uint32_t row = 0;
+  EXPECT_TRUE(search.listCell(col, row));
+  EXPECT_EQ(col, 70u);
+  EXPECT_EQ(row, 43u);
+
+  ASSERT_TRUE(search.beginList(fixture("names.tin").c_str()));
+  EXPECT_EQ(search.step(), MapPlaceSearch::FileStep::More);
+  EXPECT_EQ(search.step(), MapPlaceSearch::FileStep::More);
+  ASSERT_TRUE(search.begin(config));
+  EXPECT_EQ(search.step(), MapPlaceSearch::FileStep::Failed);
+  EXPECT_EQ(search.hitCount(), 0u);
+  EXPECT_EQ(search.filesFailed(), 0u);
 }
 
 // The list's Rosina is 300 m from the tile's: the node was moved between the two.

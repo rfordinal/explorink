@@ -23,6 +23,7 @@ SETTLEMENTS = [
     (49.1700, 18.7300, 2, "Rosina"),
     (49.1800, 18.7000, 2, "Lietavská Lúčka"),
     (49.1650, 18.6800, 2, "Lietava"),
+    (49.2200, 18.7000, 2, "Hôrky"),
 ]
 DISTRICTS = [
     (49.2231, 18.7394, 0, "Žilina"),
@@ -83,11 +84,24 @@ def main():
         return {"x": round(x), "y": round(y)}
 
     listed = [{**at(lat, lon), "kind": rank, "name": name}
-              for lat, lon, rank, name in SETTLEMENTS + DISTRICTS if name != "Rosina"]
+              for lat, lon, rank, name in SETTLEMENTS + DISTRICTS if name not in ("Rosina", "Hôrky", "Hájik")]
     listed.append({**at(49.1727, 18.7300), "kind": 2, "name": "Rosina"})
     listed += [{**at(47.0 + 0.004 * i, 17.0), "kind": 2, "name": f"Kiskunfélegyháza {i}"} for i in range(400)]
     listed.append({**at(48.2082, 16.3738), "kind": 0, "name": "Wien"})
+    # Two villages of one name on two banks of a river, 400 m apart: both stay.
+    listed += [{**at(lat, 14.8098), "kind": 2, "name": "Kuželj"} for lat in (45.4776, 45.4812)]
+    # Neither is the tile's: one is too far away, the other is not of its rank.
+    listed.append({**at(49.2000, 18.7000), "kind": 2, "name": "Hôrky"})
+    listed.append({**at(49.2370, 18.7200), "kind": 2, "name": "Hájik"})
+    # Better than any "Ves <n>" of many.tib.
+    listed += [{**at(48.0, 18.0 + 0.1 * i), "kind": 1, "name": f"Ves {c}"} for i, c in enumerate("ABC")]
+    # Sixteen towns fill the result. Of the villages after them one matches worse and
+    # must only be counted, the other matches better and must come out on top.
+    listed += [{**at(48.5, 18.0 + 0.1 * i), "kind": 1, "name": f"Štôlňa {chr(65 + i)}"} for i in range(16)]
+    listed += [{**at(48.6, 18.0), "kind": 2, "name": "Horná Štôlňa"}]
+    full = [{**at(48.6, 18.5), "kind": 2, "name": "Štôlňa"}]
     data = name_file.pack(listed, BUILD_EPOCH, (70, 43))
+    write("names-exact.tin", name_file.pack(listed + full, BUILD_EPOCH, (70, 43)))
     write("names.tin", data)
     write("corrupt.tin", data[:-1] + b"X")
 

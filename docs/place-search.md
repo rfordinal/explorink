@@ -35,13 +35,16 @@ generator, which holds the format. Read by `MapNameListReader`.
   comes last. The hits from before the file are kept aside and put back when it
   fails.
 - **A good list makes the z11 tiles under it needless**, so the walk skips them.
-  z12 is still read: hamlets are not in a list.
-- **One place in a list and in a tile is one row.** Settlements of one name and one
-  rank within 1,000 Mercator metres count as one: a mapper moves a node between
-  two builds (160 m for Žlkovce).
+  Which tiles, the list's header says and not its path: a list lying under the
+  wrong name would hide the towns of a cell it does not hold. z12 is still read,
+  because hamlets are not in a list.
+- **One place in a list and in a tile is one row.** A tile and a list were not made on
+  one day and a mapper moves a node (160 m for Žlkovce), so between the two a
+  settlement of one name and rank within 1,000 Mercator metres is the same one.
+  Inside one kind of file it is not: the nine lists hold nine such pairs.
 
-The nine cells around Bratislava hold 39,920 names in 811 kB and reach from Brno
-to south of Budapest. **Not yet:** the server does not build them and the app does
+The nine cells around Bratislava hold 39,919 names in 811 kB: 45.1 to 50.7 N,
+14.1 to 22.5 E. **Not yet:** the server does not build them and the app does
 not bring them. Today they get on a card by hand.
 
 A jump to such a place shows hatch and `No map data here yet`.
@@ -160,8 +163,8 @@ the waiting screen, because there is no rider to go back to.
 
 `env:default` built twice on one machine, 2026-12-28: this branch at `eed668f3`
 against its fork point `bd40ee97`. **+14,026 bytes of flash, 0 bytes of static
-RAM.** The search holds one block of about 9 kB on the heap while its screen is
-up.
+RAM.** That was before the name lists. The search holds one block on the heap while
+its screen is up: 8.9 kB then, 11.6 kB with the lists, by the compiler's sizes.
 
 ## Try it without a board
 

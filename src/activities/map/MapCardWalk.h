@@ -31,9 +31,9 @@ class MapCardWalk {
   // `rootDir` is not copied. `points` = walk the point shards too.
   void begin(const char* rootDir, bool points);
   Step next();
-  // The list the walk stands on was read and its checksum held: it has every city,
-  // town and village a z11 tile there could name. Not said, the tiles are read.
-  void listWasGood();
+  // A list for this z7 cell was read and its checksum held: it has every city, town
+  // and village a z11 tile there could name. Not said, the tiles are read.
+  void cellIsListed(uint32_t col7, uint32_t row7);
   const char* path() const { return path_; }
   // The file path() names, still open from the directory it was found in. Valid
   // once per List, Tile or Shard step; the next step closes what nobody took.
@@ -60,10 +60,9 @@ class MapCardWalk {
   HalFile colDir_;
   HalFile file_;
   uint32_t col_ = 0;
-  uint32_t row_ = 0;
   char path_[64] = {};
 
-  // The z7 cells listWasGood() was told about. A card holds the nine around the
+  // The z7 cells cellIsListed() was told about. A card holds the nine around the
   // rider and those of the areas picked by hand; one that does not fit here only
   // has its z11 tiles read for nothing.
   static constexpr size_t kMaxListed = 48;

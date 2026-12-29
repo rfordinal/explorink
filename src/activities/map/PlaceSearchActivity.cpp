@@ -36,10 +36,12 @@ StrId settlementLabel(uint8_t rank) {
       return StrId::STR_PLACE_TOWN;
     case 2:
       return StrId::STR_PLACE_VILLAGE;
-    default:
+    case 3:
       // The tile gives a hamlet and a city district the same rank
       // (build_config.json, place_ranks), so the row cannot say which it is.
       return StrId::STR_PLACE_HAMLET_OR_DISTRICT;
+    default:
+      return StrId::STR_PLACE_OTHER;
   }
 }
 
@@ -99,7 +101,7 @@ void PlaceSearchActivity::openKeyboard() {
   {
     RenderLock lock;
     state_ = State::Typing;
-    // The keyboard opens over the map with 23 kB left on a C3, and this is 9 of
+    // The keyboard opens over the map with 23 kB left on a C3, and this is 12 of
     // them. render() stays off the engine while the state says Typing.
     engine_.reset();
   }
@@ -151,7 +153,9 @@ void PlaceSearchActivity::searchSlice() {
       const MapPlaceSearch::FileStep last = engine_->search.step();
       engine_->inFile = last == MapPlaceSearch::FileStep::More;
       if (engine_->inList && last == MapPlaceSearch::FileStep::Done) {
-        engine_->walk.listWasGood();
+        uint32_t col = 0;
+        uint32_t row = 0;
+        if (engine_->search.listCell(col, row)) engine_->walk.cellIsListed(col, row);
         ++engine_->lists;
       }
       continue;
