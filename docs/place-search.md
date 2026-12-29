@@ -233,6 +233,24 @@ the second ask, four point shards came, no phone ended it after 4 minutes, and
 draws it, the menu offers `Follow mode` as the way out, and Follow then shows
 the waiting screen, because there is no rider to go back to.
 
+**With the overview, the same board, phone and app, the same evening** (`a6c53678`,
+ELF `911abe33`), one run each, from the press to the map on the panel:
+
+| what | tiles | time |
+|---|---|---|
+| jump to Sopron, rider's rung 6 m/px, opened at 12 m/px | 2, 82 kB | **17 s** |
+| zoom in there to 6 m/px, radio start included | 4, 179 kB | **33 s** |
+| jump to Mikulov, first tile only, radio start included | 1 of 2, 33 kB | 12 s |
+| zoom to 6, then 3 m/px while tiles were still coming | 2, 196 kB | 31 s from the last press |
+| pan onto new ground, two times | 2 each | 21 and 25 s |
+
+- The app dropped the tile on the wire at each zoom and sent the first new one 0.2 s
+  after the ask.
+- Six radio starts in eight minutes: 22.8 kB free after each, 75.9 kB after each stop,
+  lowest 10.3 kB. No drift, no reset.
+- `Follow mode` came back at the rider's own rung.
+- Not tried: a place whose detail is half a megabyte a tile, which keeps its minutes.
+
 ## What it costs
 
 `env:default` built twice on one machine, 2026-12-28: this branch at `eed668f3`
@@ -398,4 +416,3 @@ A `3003 ms (activity: 1 ms)` loop in the log is the bench, not the search:
 1. **Keys during a search on a C3, by thumb.** The long step is gone by the log; an
    injected `CMD:BUTTON` cannot show a lost press.
 2. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
-3. **The overview and the fetch on zoom, on a board.** Walked in the simulator only.
