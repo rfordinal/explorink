@@ -172,6 +172,11 @@ constexpr uint32_t kFreshnessIntervalMs = 10 * 60 * 1000;
 // finished in this long is not going to.
 constexpr uint32_t kFreshnessQuietMs = 40 * 1000;
 
+// A tile the server has yet to build is asked for again after one and then two of
+// these. The radio has to live through the second (MapPlaceFetch.h).
+static_assert(MapPlaceFetch::kQuietMs > 2 * MissingTilesStore::kRefusalBaseMs + kAutoSyncIntervalMs / 2,
+              "a place whose map is being built would lose the radio before its second ask");
+
 // True once NEED_POINTS has gone out this power cycle. A file-scope static,
 // not a MapActivity member: the activity is deleted and reconstructed on
 // every map <-> menu round trip (ActivityManager::replaceActivity()), and a
@@ -1028,7 +1033,9 @@ void MapActivity::refreshNoDataState() {
   // Nothing to publish unless the last frame actually drew the notice -- which
   // is almost never: a drawn map, the overview, a popup. It keeps the walk over
   // MISSING_TILES (up to 200 entries) off the ordinary tick.
-  if (!noDataNoticeShown_) {
+  // The whole-route picture leaves the flag set, and the frame asked for below would
+  // replace it with the map.
+  if (!noDataNoticeShown_ || overviewShown_) {
     noDataRetryMs_ = 0;
     return;
   }
@@ -1429,6 +1436,15 @@ void MapActivity::maybeAutoSyncTiles() {
   // there is nothing to remember.
   uint32_t want = autoSyncWantCount_;
   autoSyncWantCount_ = 0;
+  // The last tiles landed and the panel still shows their hatch, for the 5 s that
+  // coalesce a burst. lastTileRange_ is of that old frame, and the phone would be
+  // told to send them all again. Seen in the simulator on a fetch that outlived the
+  // one-minute cap, 2026-12-29. Not while bytes move: then the redraw waits for them
+  // without a bound, and only an ask of ours can time that out (expireAutoSync()).
+  if (arrivalRedrawDueMs_ != 0 && !transfer_.status().active) return;
+  // Nor when the radio is about to go down under the answer.
+  if (radioKeptOff()) return;
+
   if (want == 0) {
     // The common case: MapFollow::Action::MoveMarker slid the marker with no
     // re-render (applyFix()), so nothing hatched this tick. Fall back to the
@@ -1791,9 +1807,10 @@ void MapActivity::seedFakeTiles(uint16_t missing, uint16_t held, uint16_t& seede
 
 void MapActivity::maybeCheckTileFreshness() {
   if (SETTINGS.mapTileFreshnessMode != CrossPointSettings::MAP_TILE_FRESHNESS_LIVE) return;
-  // Not a new question while a found place is being fetched: it would go out in the
-  // same tick as that place's NEED_POINTS. One already asked still times out below.
-  if (placeFetch_.active() && !freshnessPending_) return;
+  // No new question in Observe: the radio goes down in the tick after it, which
+  // spends the ten-minute cap on nothing, or it is up for a found place and has that
+  // conversation to hold. One already asked still times out below.
+  if (screenMode_ == MapScreenMode::Observe && !freshnessPending_) return;
   if (freshnessPending_) {
     if (freshnessDeadlineMs_ != 0 && millis() >= freshnessDeadlineMs_) {
       LOG_INF(kLogTag, "freshness: unanswered, giving up on this check");
@@ -1921,20 +1938,34 @@ void MapActivity::endPlaceFetch() {
 void MapActivity::servicePlaceFetch() {
   if (!placeFetch_.active()) return;
   const MapTransferReceiver::Status transfer = transfer_.status();
+  if (!placeFetch_.judged() || transfer.completed != placeShardsFiles_) {
+    placeShardsFiles_ = transfer.completed;
+    placeShardsAbsent_ = 0;
+    // The same two settings maybeSyncPointsLive() obeys: they are what lets this
+    // screen spend the phone's data on points.
+    if (pointsEnabled() && SETTINGS.mapTileFreshnessMode == CrossPointSettings::MAP_TILE_FRESHNESS_LIVE) {
+      for (uint32_t col = placeShards_.col0; col <= placeShards_.col1; ++col) {
+        for (uint32_t row = placeShards_.row0; row <= placeShards_.row1; ++row) {
+          if (!hasPointShard(col, row)) ++placeShardsAbsent_;
+        }
+      }
+    }
+  }
   MapPlaceFetch::Now now;
   now.ms = millis();
   now.missing = lastTileRange_.valid && lastTileRange_.unavailableMask != 0;
   now.busy = transfer.active || autoSyncPending_ > 0;
   now.bytes = transfer.completedBytes + transfer.received;
-  now.files = transfer.completed;
+  now.absentShards = placeShardsAbsent_;
   switch (placeFetch_.step(now)) {
     case MapPlaceFetch::Step::Wait:
       return;
     case MapPlaceFetch::Step::Over:
-      LOG_INF(kLogTag, "place: %s, radio no longer needed",
-              now.missing ? "phone sent nothing for too long" : "everything is here");
+      LOG_INF(kLogTag, "place: over, %s, %lu point shard(s) absent",
+              now.missing ? "tiles still missing" : "map is here", static_cast<unsigned long>(now.absentShards));
       endPlaceFetch();
-      if (placeFetch_.pointsLanded()) {
+      // Not over the whole-route picture: renderCurrent() would replace it.
+      if (placeFetch_.pointsLanded() && !overviewShown_) {
         showBusy();
         renderCurrent();
       }
@@ -1943,36 +1974,22 @@ void MapActivity::servicePlaceFetch() {
       break;
   }
 
-  // The same two settings maybeSyncPointsLive() obeys: they are what lets this
-  // screen spend the phone's data on points.
-  uint32_t absent = 0;
-  MapPointShards::Range range;
-  if (pointsEnabled() && SETTINGS.mapTileFreshnessMode == CrossPointSettings::MAP_TILE_FRESHNESS_LIVE &&
-      consoleState_.pointShardRange(range)) {
-    for (uint32_t col = range.col0; col <= range.col1; ++col) {
-      for (uint32_t row = range.row0; row <= range.row1; ++row) {
-        if (!hasPointShard(col, row)) ++absent;
-      }
-    }
-  }
-  if (absent == 0) {
-    LOG_INF(kLogTag, "place: map is here, radio no longer needed");
-    endPlaceFetch();
-    return;
-  }
   // One conversation at a time on this channel, and nobody to ask is not the end:
   // the phone may still be on its way back. The quiet bound counts meanwhile.
   if (freshnessPending_ || !freeink::BlePositionServer::getInstance().isCommandSubscribed()) return;
+  // Only now, not at the jump: an ask for the rider's own points may still wait on
+  // the phone, and its list has to stay the rider's.
+  consoleState_.setPointsCentre(placeLatE7_, placeLonE7_);
   char line[48];
-  snprintf(line, sizeof(line), "NEED_POINTS %lu fmt %u", static_cast<unsigned long>(range.count()),
+  snprintf(line, sizeof(line), "NEED_POINTS %lu fmt %u", static_cast<unsigned long>(placeShards_.count()),
            static_cast<unsigned>(MapPointReader::kFormatVersion));
   if (!freeink::BlePositionServer::getInstance().sendCommandReply(line)) {
     LOG_ERR(kLogTag, "place: NEED_POINTS not delivered");
     endPlaceFetch();
     return;
   }
-  placeFetch_.pointsAsked(now.ms, absent, now.files);
-  LOG_INF(kLogTag, "place: asked for %lu point shard(s)", static_cast<unsigned long>(absent));
+  placeFetch_.pointsAsked(now.ms, now.absentShards);
+  LOG_INF(kLogTag, "place: asked for %lu point shard(s)", static_cast<unsigned long>(now.absentShards));
 }
 
 bool MapActivity::hasPointShard(uint32_t col, uint32_t row) const {
@@ -1981,13 +1998,13 @@ bool MapActivity::hasPointShard(uint32_t col, uint32_t row) const {
 
 void MapActivity::onPointShardGone(uint32_t col, uint32_t row) {
   MapPointShardStorage::deleteIfPresent(kLogTag, kTileRoot, col, row);
-  placeFetch_.refused(millis());
+  placeFetch_.shardRefused(millis());
 }
 
 void MapActivity::onPointShardSkipped(uint32_t col, uint32_t row, const char* reason) {
   LOG_INF(kLogTag, "points: phone could not supply %lu/%lu (%s)", static_cast<unsigned long>(col),
           static_cast<unsigned long>(row), reason);
-  placeFetch_.refused(millis());
+  placeFetch_.shardRefused(millis());
 }
 
 void MapActivity::expireAutoSync() {
@@ -4381,7 +4398,7 @@ void MapActivity::loop() {
     auto& ble = freeink::BlePositionServer::getInstance();
     // A radio that is down waits for the place's first frame: only that says
     // whether anything is missing, and a start costs some 59 kB of heap.
-    const bool forPlace = placeFetch_.active() && (ble.isRunning() || !frameInFlight());
+    const bool forPlace = placeFetch_.active() && (ble.isRunning() || placeFetch_.judged());
     const bool needBle = screenMode_ == MapScreenMode::Follow || transferActive || forPlace;
     if (needBle) {
       if (!ble.isRunning() && !bleStartFailed_) {
@@ -5862,7 +5879,12 @@ void MapActivity::showFoundPlace(const PlaceResult& place) {
   if (bleInUse_ && SETTINGS.mapAutoSyncTiles != 0) {
     const MapTransferReceiver::Status transfer = transfer_.status();
     placeFetch_.begin(millis(), transfer.completedBytes + transfer.received);
-    consoleState_.setPointsCentre(place.latE7, place.lonE7);
+    placeLatE7_ = place.latE7;
+    placeLonE7_ = place.lonE7;
+    double mercX = 0.0;
+    double mercY = 0.0;
+    MapProjection::lonLatToMerc(place.latE7 / 1e7, place.lonE7 / 1e7, mercX, mercY);
+    placeShards_ = MapPointShards::rangeForRadius(mercX, mercY, MapPointShards::kSearchRadiusM);
     // The cap is against hatching that repeats while riding. This is one press.
     autoSyncNextAskMs_ = 0;
     // An ask still open is for the screen the rider left, and it would hold this one

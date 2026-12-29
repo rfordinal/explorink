@@ -1721,6 +1721,13 @@ class MapActivity final : public Activity,
   MapTileRangeSnapshot lastTileRange_;
   // Running from a jump to a found place until its tiles and points came.
   MapPlaceFetch placeFetch_;
+  MapPointShards::Range placeShards_;
+  // Of placeShards_, not on the card. Counted when a file lands and not on every
+  // tick: each one is a directory lookup.
+  uint32_t placeShardsAbsent_ = 0;
+  uint32_t placeShardsFiles_ = 0;
+  int32_t placeLatE7_ = 0;
+  int32_t placeLonE7_ = 0;
   // Tiles asked for and not yet settled by an arrival or a `skip`. Non-zero is
   // exactly the condition the transfer icon shows.
   uint32_t autoSyncPending_ = 0;

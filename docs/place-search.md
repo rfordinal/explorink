@@ -160,7 +160,8 @@ With `Auto sync` on, the radio stays up after a jump until the place has its map
 (`MapPlaceFetch.h`, and `servicePlaceFetch()` in `MapActivity.cpp`):
 
 1. The first frame says which tiles are missing. The device asks for them at once: a
-   jump clears the one-minute cap and drops an ask still open for the old screen.
+   jump clears the one-minute cap and drops an ask still open for the old screen. A
+   tile the phone has already refused keeps its waiting time.
 2. When they are all here it asks for the points around the **place** (`NEED_POINTS`
    with `MapConsoleState::setPointsCentre()`). Only with `Useful places` on and the
    freshness mode at `Live`, the two settings that already govern points.
@@ -170,7 +171,13 @@ With `Auto sync` on, the radio stays up after a jump until the place has its map
 device's own repeated ask does not, or it would never end. Four minutes is long enough
 for a tile nobody has built: the first refusal queues the build on the server, and the
 device asks again after 90 s and after another 180 s. It is short enough for the
-battery, since a map with the radio up does not sleep.
+battery, since a map with the radio up does not sleep. The points get 45 s of
+silence, and the whole of it ends after 20 minutes whatever the phone does. **The
+bounds stand still while a menu is open**, because the map's `loop()` does: a device
+put down with a menu open after a jump stays awake, as it does in Follow.
+
+**Points are counted by what is on the card**, not by files that landed. The phone may
+be sending tiles for the old screen at the same time.
 
 **With `Auto sync` off nothing is fetched**, because that setting says whether this
 screen may spend the phone's data. It is off by default.

@@ -63,7 +63,7 @@ when the whole range is missing.
 the rider can see where the data stops -- and a box over it would cover the map
 they do have. The guard is the full-range mask, not a count threshold.
 
-**Six variants, each from a state the device already knows:**
+**Each variant comes from a state the device already knows:**
 
 | State | Line under the title |
 |---|---|
@@ -72,6 +72,7 @@ they do have. The guard is the full-range mask, not a count threshold.
 | link up, autosync on, a refusal pending under 60 s | `Not built yet, auto retry shortly` |
 | link up, autosync on, a refusal pending over 60 s | `Not built yet, auto retry in N min` |
 | link up, autosync off (the default) | `Auto sync is off` + `Get it from Home > Sync` |
+| Observe keeps the radio down itself, autosync on | `Get it from Home > Sync` |
 | no link | `Connect the phone app to get it` |
 | the card never mounted | `Map card not readable` + `Check the SD card` |
 
