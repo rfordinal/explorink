@@ -46,6 +46,10 @@ condition flips: returning to Follow, or a transfer starting while still
 observing (autosync itself is Follow-only, `recheckHatchedTiles()`, but a
 transfer already in flight when Observe was entered is not interrupted).
 
+**One exception since 2026-12-29: a place the name search went to.** Its map is what
+the rider waits for, so the radio stays until the tiles came, 4 minutes of silence at
+most (`place-search.md`, "The map of the place comes at once").
+
 Why Observe specifically: a fix received while observing does not redraw at
 all -- `applyFix()` just records it into `observeReturnLatE7_`/`Lon_` and
 returns ("Two coordinates, not one", `map-observation-mode.md`) -- so there is

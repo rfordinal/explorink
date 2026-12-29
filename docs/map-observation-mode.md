@@ -70,7 +70,8 @@ renders around `observeReturnLatE7_` etc. when leaving Observe.
 The same "no fix reaches the screen while observing" fact is also why
 `MapActivity::loop()` stops BLE advertising (and drops any connection) while
 Observe is active and no transfer is moving bytes -- `ble-advertising.md`,
-"Observe mode: no radio when there is nothing to send or receive".
+"Observe mode: no radio when there is nothing to send or receive". A place the name
+search went to keeps it up until its map came (`place-search.md`).
 
 The live position marker is not drawn on the pan anchor while observing
 (`renderViewport()`'s `if (screenMode_ != MapScreenMode::Observe)` guard

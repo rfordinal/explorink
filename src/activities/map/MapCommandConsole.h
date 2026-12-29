@@ -359,6 +359,15 @@ class MapConsoleState {
   // <count> should quote, computed the same way writePoints() does, so the
   // two can never disagree. False (range left untouched) with no position.
   bool pointShardRange(MapPointShards::Range& outRange) const;
+  // Centres that range on a place instead of the rider, while the map fetches a
+  // place the rider jumped to (MapPlaceFetch.h). The phone reads the list with a
+  // `points` of its own, so the centre has to stand until the answers are in.
+  void setPointsCentre(int32_t latE7, int32_t lonE7) {
+    hasPointsCentre_ = true;
+    pointsCentreLatE7_ = latE7;
+    pointsCentreLonE7_ = lonE7;
+  }
+  void clearPointsCentre() { hasPointsCentre_ = false; }
   uint8_t heading() const { return heading_; }  // 0-15, see MapHeading.h
   uint16_t speedKmh() const { return speedKmh_; }
   // Metres above sea level, valid only if hasAltitude() -- feeds Hike mode's
@@ -616,6 +625,9 @@ class MapConsoleState {
   // see setLastKnownPosition()'s doc for why. Cleared by execute()'s Pos
   // case, the same place a live fix would overwrite it anyway.
   bool positionIsFromPersistedFix_ = false;
+  bool hasPointsCentre_ = false;
+  int32_t pointsCentreLatE7_ = 0;
+  int32_t pointsCentreLonE7_ = 0;
   uint8_t heading_ = 0;
   uint16_t speedKmh_ = 0;
   bool hasAltitude_ = false;

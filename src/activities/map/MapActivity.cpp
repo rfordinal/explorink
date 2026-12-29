@@ -1013,10 +1013,12 @@ Rect MapActivity::mapScaleRect() const {
 // panel is out of date. Two copies of this ladder would drift the first time
 // one of them moved, and the drift would be invisible -- the panel would simply
 // stop being asked to redraw.
-MapActivity::NoDataVariant MapActivity::noDataVariantFor(bool cardReady, bool linkUp, bool autoSyncOn, uint32_t pending,
-                                                         uint32_t retryMs) {
+MapActivity::NoDataVariant MapActivity::noDataVariantFor(bool cardReady, bool linkUp, bool radioOff, bool autoSyncOn,
+                                                         uint32_t pending, uint32_t retryMs) {
   if (!cardReady) return NoDataVariant::NoCard;
   if (linkUp && pending > 0) return NoDataVariant::Fetching;
+  // Before linkUp: the link is still there for the tick in which the radio goes.
+  if (radioOff) return autoSyncOn ? NoDataVariant::RadioOff : NoDataVariant::AutoSyncOff;
   if (linkUp && autoSyncOn) return retryMs != 0 ? NoDataVariant::RetryPending : NoDataVariant::AutoSyncOn;
   if (linkUp) return NoDataVariant::AutoSyncOff;
   return NoDataVariant::NoLink;
@@ -1063,7 +1065,7 @@ void MapActivity::refreshNoDataState() {
   // e-ink is not worth a number nobody is watching.
   const NoDataVariant variant =
       noDataVariantFor(Storage.ready(), bleInUse_ && freeink::BlePositionServer::getInstance().connIntervalMs() != 0,
-                       SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, noDataRetryMs_);
+                       radioKeptOff(), SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, noDataRetryMs_);
   if (variant != noDataVariant_) {
     LOG_DBG(kLogTag, "no-data notice: line changed (%u -> %u), asking for a frame",
             static_cast<unsigned>(noDataVariant_), static_cast<unsigned>(variant));
@@ -1141,7 +1143,8 @@ void MapActivity::drawNoDataNotice(uint32_t missingMask, const MapViewport::Tile
                                    lastTileRange_.col0 == range.col0 && lastTileRange_.row0 == range.row0 &&
                                    lastTileRange_.col1 == range.col1 && lastTileRange_.row1 == range.row1;
   const uint32_t waitMs = retryIsForThisRange ? noDataRetryMs_ : 0;
-  switch (noDataVariantFor(cardReady, linkUp, SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, waitMs)) {
+  switch (
+      noDataVariantFor(cardReady, linkUp, radioKeptOff(), SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, waitMs)) {
     case NoDataVariant::NoCard:
       action = tr(STR_MAP_NO_DATA_NO_CARD);
       extra = tr(STR_MAP_NO_DATA_CHECK_CARD);
@@ -1175,6 +1178,11 @@ void MapActivity::drawNoDataNotice(uint32_t missingMask, const MapViewport::Tile
       break;
     case NoDataVariant::NoLink:
       action = tr(STR_MAP_NO_DATA_CONNECT);
+      break;
+    case NoDataVariant::RadioOff:
+      // The tiles are on the missing list already, which is what that screen works
+      // through.
+      action = tr(STR_MAP_NO_DATA_ASK_PHONE);
       break;
     case NoDataVariant::None:
       return;
@@ -1459,8 +1467,9 @@ uint32_t MapActivity::recheckHatchedTiles() const {
   // Same scope as a fresh hatch: an overview or the observation screen has no
   // autosync, and lastTileRange_ is left stale rather than cleared while
   // either is up (only renderViewport() writes it), so it must not be trusted
-  // here just because valid is still true.
-  if (screenMode_ != MapScreenMode::Follow || overviewShown_) return 0;
+  // here just because valid is still true. A place being fetched is the exception:
+  // its tiles may need a second ask, once the server has built them.
+  if ((screenMode_ != MapScreenMode::Follow && !placeFetch_.active()) || overviewShown_) return 0;
   if (!lastTileRange_.valid || lastTileRange_.unavailableMask == 0) return 0;
 
   const MapViewport::TileRange range{lastTileRange_.z, lastTileRange_.col0, lastTileRange_.row0, lastTileRange_.col1,
@@ -1613,6 +1622,7 @@ void MapActivity::onTileSkipped(uint8_t z, uint32_t col, uint32_t row) {
   // millis() here, not inside the store: the refusal schedule is the store's
   // (MissingTilesStore::refusalDelayMs), the clock is the firmware's.
   MISSING_TILES.markRefused(z, col, row, millis());
+  placeFetch_.refused(millis());
   LOG_DBG(kLogTag, "autosync: z%u %lu/%lu refused, not asking again", static_cast<unsigned>(z),
           static_cast<unsigned long>(col), static_cast<unsigned long>(row));
 
@@ -1781,6 +1791,9 @@ void MapActivity::seedFakeTiles(uint16_t missing, uint16_t held, uint16_t& seede
 
 void MapActivity::maybeCheckTileFreshness() {
   if (SETTINGS.mapTileFreshnessMode != CrossPointSettings::MAP_TILE_FRESHNESS_LIVE) return;
+  // Not a new question while a found place is being fetched: it would go out in the
+  // same tick as that place's NEED_POINTS. One already asked still times out below.
+  if (placeFetch_.active() && !freshnessPending_) return;
   if (freshnessPending_) {
     if (freshnessDeadlineMs_ != 0 && millis() >= freshnessDeadlineMs_) {
       LOG_INF(kLogTag, "freshness: unanswered, giving up on this check");
@@ -1867,6 +1880,8 @@ void MapActivity::maybeCheckTileFreshness() {
 
 void MapActivity::maybeSyncPointsLive() {
   if (g_pointsAskedThisPowerCycle) return;
+  // The list would be the place's and not the rider's, and this ask is spent once.
+  if (placeFetch_.active()) return;
   if (SETTINGS.mapPointsEnabled == 0) return;
   if (SETTINGS.mapTileFreshnessMode != CrossPointSettings::MAP_TILE_FRESHNESS_LIVE) return;
   // No fix this session yet -- consoleState_ only gains one through a real
@@ -1898,17 +1913,81 @@ void MapActivity::maybeSyncPointsLive() {
           static_cast<unsigned long>(range.count()));
 }
 
+void MapActivity::endPlaceFetch() {
+  placeFetch_.end();
+  consoleState_.clearPointsCentre();
+}
+
+void MapActivity::servicePlaceFetch() {
+  if (!placeFetch_.active()) return;
+  const MapTransferReceiver::Status transfer = transfer_.status();
+  MapPlaceFetch::Now now;
+  now.ms = millis();
+  now.missing = lastTileRange_.valid && lastTileRange_.unavailableMask != 0;
+  now.busy = transfer.active || autoSyncPending_ > 0;
+  now.bytes = transfer.completedBytes + transfer.received;
+  now.files = transfer.completed;
+  switch (placeFetch_.step(now)) {
+    case MapPlaceFetch::Step::Wait:
+      return;
+    case MapPlaceFetch::Step::Over:
+      LOG_INF(kLogTag, "place: %s, radio no longer needed",
+              now.missing ? "phone sent nothing for too long" : "everything is here");
+      endPlaceFetch();
+      if (placeFetch_.pointsLanded()) {
+        showBusy();
+        renderCurrent();
+      }
+      return;
+    case MapPlaceFetch::Step::AskPoints:
+      break;
+  }
+
+  // The same two settings maybeSyncPointsLive() obeys: they are what lets this
+  // screen spend the phone's data on points.
+  uint32_t absent = 0;
+  MapPointShards::Range range;
+  if (pointsEnabled() && SETTINGS.mapTileFreshnessMode == CrossPointSettings::MAP_TILE_FRESHNESS_LIVE &&
+      consoleState_.pointShardRange(range)) {
+    for (uint32_t col = range.col0; col <= range.col1; ++col) {
+      for (uint32_t row = range.row0; row <= range.row1; ++row) {
+        if (!hasPointShard(col, row)) ++absent;
+      }
+    }
+  }
+  if (absent == 0) {
+    LOG_INF(kLogTag, "place: map is here, radio no longer needed");
+    endPlaceFetch();
+    return;
+  }
+  // One conversation at a time on this channel, and nobody to ask is not the end:
+  // the phone may still be on its way back. The quiet bound counts meanwhile.
+  if (freshnessPending_ || !freeink::BlePositionServer::getInstance().isCommandSubscribed()) return;
+  char line[48];
+  snprintf(line, sizeof(line), "NEED_POINTS %lu fmt %u", static_cast<unsigned long>(range.count()),
+           static_cast<unsigned>(MapPointReader::kFormatVersion));
+  if (!freeink::BlePositionServer::getInstance().sendCommandReply(line)) {
+    LOG_ERR(kLogTag, "place: NEED_POINTS not delivered");
+    endPlaceFetch();
+    return;
+  }
+  placeFetch_.pointsAsked(now.ms, absent, now.files);
+  LOG_INF(kLogTag, "place: asked for %lu point shard(s)", static_cast<unsigned long>(absent));
+}
+
 bool MapActivity::hasPointShard(uint32_t col, uint32_t row) const {
   return MapPointShardStorage::exists(kTileRoot, col, row);
 }
 
 void MapActivity::onPointShardGone(uint32_t col, uint32_t row) {
   MapPointShardStorage::deleteIfPresent(kLogTag, kTileRoot, col, row);
+  placeFetch_.refused(millis());
 }
 
 void MapActivity::onPointShardSkipped(uint32_t col, uint32_t row, const char* reason) {
   LOG_INF(kLogTag, "points: phone could not supply %lu/%lu (%s)", static_cast<unsigned long>(col),
           static_cast<unsigned long>(row), reason);
+  placeFetch_.refused(millis());
 }
 
 void MapActivity::expireAutoSync() {
@@ -3435,6 +3514,7 @@ void MapActivity::onEnter() {
   markerPatchValid_ = false;
   partialMoves_ = 0;
   screenMode_ = MapScreenMode::Follow;
+  endPlaceFetch();
   pendingEntryCleanRefresh_ = true;
   observeHoldZoomed_ = false;
 
@@ -4249,6 +4329,7 @@ void MapActivity::loop() {
     // the range, so the guard in drawNoDataNotice() waves the stale number
     // through. The window is only open while a frame is in flight, so standing
     // aside closes it completely.
+    servicePlaceFetch();
     refreshNoDataState();
   }
   maybeCheckTileFreshness();
@@ -4282,7 +4363,9 @@ void MapActivity::loop() {
   // received while observing does not redraw (applyFix() just records
   // observeReturnLatE7_ -- "Two coordinates, not one",
   // docs/map-observation-mode.md), and autosync is already Follow-only
-  // (recheckHatchedTiles()). So Observe with nothing moving has no use for
+  // (recheckHatchedTiles()). The exception is a place the name search went to: its
+  // map is what the rider is waiting for (MapPlaceFetch.h). Otherwise Observe with
+  // nothing moving has no use for
   // advertising or a live connection -- stop it exactly like onExit() would,
   // and bring it back the moment either condition changes. Never touches
   // bleStartFailed_ here except to set it on a fresh begin(): a genuinely
@@ -4295,8 +4378,11 @@ void MapActivity::loop() {
   // rider would get an advertising device the moment they entered Follow.
   if (bleInUse_) {
     const bool transferActive = transfer_.status().active;
-    const bool needBle = screenMode_ == MapScreenMode::Follow || transferActive;
     auto& ble = freeink::BlePositionServer::getInstance();
+    // A radio that is down waits for the place's first frame: only that says
+    // whether anything is missing, and a start costs some 59 kB of heap.
+    const bool forPlace = placeFetch_.active() && (ble.isRunning() || !frameInFlight());
+    const bool needBle = screenMode_ == MapScreenMode::Follow || transferActive || forPlace;
     if (needBle) {
       if (!ble.isRunning() && !bleStartFailed_) {
         // The same window onEnter() closes, and here it is not a rare case but
@@ -5770,6 +5856,21 @@ void MapActivity::showFoundPlace(const PlaceResult& place) {
     observeReturnHeading_ = lastHeading_;
     observeReturnSeq_ = lastDrawnSeq_;
   }
+
+  // Auto sync off means the phone's data is not spent unasked, and a jump is not an
+  // ask: the notice names the screen that does it (NoDataVariant::RadioOff).
+  if (bleInUse_ && SETTINGS.mapAutoSyncTiles != 0) {
+    const MapTransferReceiver::Status transfer = transfer_.status();
+    placeFetch_.begin(millis(), transfer.completedBytes + transfer.received);
+    consoleState_.setPointsCentre(place.latE7, place.lonE7);
+    // The cap is against hatching that repeats while riding. This is one press.
+    autoSyncNextAskMs_ = 0;
+    // An ask still open is for the screen the rider left, and it would hold this one
+    // back until it settles or goes 45 s unanswered. The phone takes a second ask as
+    // a fresh start (TileFetcher.kt, startListing()).
+    autoSyncPending_ = 0;
+    autoSyncDeadlineMs_ = 0;
+  }
   renderViewport(place.latE7, place.lonE7, anchorHeading_, lastDrawnSeq_);
 }
 
@@ -6849,6 +6950,7 @@ void MapActivity::toggleObserveMode() {
   }
 
   screenMode_ = MapScreenMode::Follow;
+  endPlaceFetch();
   // Back to following the rider: the ring around whatever POI they went to look
   // at is stale decoration now (drawViewedNearbyPoint()).
   nearbyViewedValid_ = false;

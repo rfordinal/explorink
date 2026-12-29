@@ -151,9 +151,38 @@ Back from the list goes to the keyboard with the name still in it. Back from the
 keyboard goes to the map.
 
 A pick enters Observe, the same as `View on map`, and rings the place. The
-existing Observe rule comes with it: **the phone link goes down until `Follow
-mode`** (`map-observation-mode.md`). Tiles missing at the new place are written
-on the missing list and come with the next Sync, not at once.
+existing Observe rule comes with it, the phone link goes down until `Follow mode`
+(`map-observation-mode.md`), with the exception below.
+
+### The map of the place comes at once
+
+With `Auto sync` on, the radio stays up after a jump until the place has its map
+(`MapPlaceFetch.h`, and `servicePlaceFetch()` in `MapActivity.cpp`):
+
+1. The first frame says which tiles are missing. The device asks for them at once: a
+   jump clears the one-minute cap and drops an ask still open for the old screen.
+2. When they are all here it asks for the points around the **place** (`NEED_POINTS`
+   with `MapConsoleState::setPointsCentre()`). Only with `Useful places` on and the
+   freshness mode at `Live`, the two settings that already govern points.
+3. The radio goes down.
+
+**It gives up after 4 minutes of silence.** Bytes and refusals count as life. The
+device's own repeated ask does not, or it would never end. Four minutes is long enough
+for a tile nobody has built: the first refusal queues the build on the server, and the
+device asks again after 90 s and after another 180 s. It is short enough for the
+battery, since a map with the radio up does not sleep.
+
+**With `Auto sync` off nothing is fetched**, because that setting says whether this
+screen may spend the phone's data. It is off by default.
+
+The notice over an empty map no longer says `Connect the phone app` when the screen
+itself keeps the radio down. It says `Get it from Home > Sync`, which works: the
+missing tiles are on the list that screen reads.
+
+Walked in the simulator 2026-12-29 with a stand-in phone and our CDN: Brno appeared
+some seconds after the jump, a tile the server did not have was built and came with
+the second ask, four point shards came, no phone ended it after 4 minutes, and
+`Follow mode` brought the radio back. **Not on a board yet**, and not with the app.
 
 **Observe without any fix** became possible with this feature. `composeCurrent()`
 draws it, the menu offers `Follow mode` as the way out, and Follow then shows
@@ -324,3 +353,5 @@ A `3003 ms (activity: 1 ms)` loop in the log is the bench, not the search:
 1. **Keys during a search on a C3, by thumb.** The long step is gone by the log; an
    injected `CMD:BUTTON` cannot show a lost press.
 2. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
+3. **The fetch after a jump, on a board with the app.** Time, heap with the radio up in
+   Observe, and whether the header drops its signal bars when the radio goes.

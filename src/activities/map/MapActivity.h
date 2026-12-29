@@ -23,6 +23,7 @@ struct PinShapeFrame;
 #include "MapMarkerMetrics.h"
 #include "MapModeMask.h"
 #include "MapPins.h"
+#include "MapPlaceFetch.h"
 #if defined(ENABLE_GROUP_MARKERS) && ENABLE_GROUP_MARKERS
 #include "MapGroup.h"
 #endif
@@ -676,9 +677,21 @@ class MapActivity final : public Activity,
   // (noDataVariantFor()) so the frame and the main task cannot disagree about
   // it: the frame draws it, the main task watches it, and a change is the only
   // thing worth spending a full-panel redraw on.
-  enum class NoDataVariant : uint8_t { None, NoCard, Fetching, RetryPending, AutoSyncOn, AutoSyncOff, NoLink };
-  static NoDataVariant noDataVariantFor(bool cardReady, bool linkUp, bool autoSyncOn, uint32_t pending,
+  // RadioOff: this screen keeps the radio down itself, so "connect the phone" would
+  // be advice that cannot work.
+  enum class NoDataVariant : uint8_t {
+    None,
+    NoCard,
+    Fetching,
+    RetryPending,
+    AutoSyncOn,
+    AutoSyncOff,
+    NoLink,
+    RadioOff
+  };
+  static NoDataVariant noDataVariantFor(bool cardReady, bool linkUp, bool radioOff, bool autoSyncOn, uint32_t pending,
                                         uint32_t retryMs);
+  bool radioKeptOff() const { return bleInUse_ && screenMode_ == MapScreenMode::Observe && !placeFetch_.active(); }
   NoDataVariant noDataVariant_ = NoDataVariant::None;
 
   // Set by the frame that draws the no-data notice, read by the main task to
@@ -779,6 +792,10 @@ class MapActivity final : public Activity,
   // code review, 2026-09-13, before a member version of this flag ever
   // shipped).
   void maybeSyncPointsLive();
+  // Keeps the radio for a place the name search went to, until its map came
+  // (MapPlaceFetch.h). From loop(), with no frame in flight.
+  void servicePlaceFetch();
+  void endPlaceFetch();
   // `NEED_TILES <count> fmt <version> view` -- the `view` word is what tells
   // the phone to answer from `tiles` (this screen) rather than page `missing`
   // (the tile sync screen). docs/ble-map-transfer-protocol.md.
@@ -1164,8 +1181,8 @@ class MapActivity final : public Activity,
   //
   // The search is a screen of its own pushed over this one, so this activity
   // stays alive and its loop() stops: no fix is drawn and no console command is
-  // answered until it returns. loopWhileCovered() keeps the transfers going. Recorded by the menu row and opened from loop(),
-  // the same deferral PinPopup and NearbyPopup use.
+  // answered until it returns. loopWhileCovered() keeps the transfers going. Recorded by the menu row and opened from
+  // loop(), the same deferral PinPopup and NearbyPopup use.
   bool pendingPlaceSearch_ = false;
   void openPlaceSearch();
   void showFoundPlace(const PlaceResult& place);
@@ -1702,6 +1719,8 @@ class MapActivity final : public Activity,
   // of what renderViewport() already builds for consoleState_.setTileRange()
   // (MapCommandConsole.h, MapTileRangeSnapshot), not a second convention.
   MapTileRangeSnapshot lastTileRange_;
+  // Running from a jump to a found place until its tiles and points came.
+  MapPlaceFetch placeFetch_;
   // Tiles asked for and not yet settled by an arrival or a `skip`. Non-zero is
   // exactly the condition the transfer icon shows.
   uint32_t autoSyncPending_ = 0;

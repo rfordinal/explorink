@@ -705,10 +705,12 @@ void MapConsoleState::writeTiles(IMapReplyWriter& out) const {
 }
 
 bool MapConsoleState::pointShardRange(MapPointShards::Range& outRange) const {
-  if (!hasPosition_) return false;
+  if (!hasPosition_ && !hasPointsCentre_) return false;
+  const int32_t latE7 = hasPointsCentre_ ? pointsCentreLatE7_ : latE7_;
+  const int32_t lonE7 = hasPointsCentre_ ? pointsCentreLonE7_ : lonE7_;
   double mercX = 0.0;
   double mercY = 0.0;
-  MapProjection::lonLatToMerc(latE7_ / 1e7, lonE7_ / 1e7, mercX, mercY);
+  MapProjection::lonLatToMerc(latE7 / 1e7, lonE7 / 1e7, mercX, mercY);
   outRange = MapPointShards::rangeForRadius(mercX, mercY, MapPointShards::kSearchRadiusM);
   return true;
 }

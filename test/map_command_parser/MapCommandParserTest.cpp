@@ -1972,6 +1972,27 @@ TEST(MapCommandConsole, InfoReportsThePanelOnlyWhenSet) {
   EXPECT_EQ(panelLines(), 0);
 }
 
+// After a jump to a found place the phone asks for points around the place, and the
+// rider's own position must neither move nor be needed for it.
+TEST(MapCommandConsole, PointsCanBeCentredOnAPlace) {
+  MapConsoleState state;
+  MapPointShards::Range range;
+  state.setPointsCentre(491950000, 166080000);
+  ASSERT_TRUE(state.pointShardRange(range));
+  const MapPointShards::Range atPlace = range;
+  EXPECT_FALSE(state.hasPosition());
+
+  state.setLastKnownPosition(483330000, 173070000);
+  ASSERT_TRUE(state.pointShardRange(range));
+  EXPECT_EQ(range.col0, atPlace.col0);
+  EXPECT_EQ(range.row0, atPlace.row0);
+  EXPECT_EQ(state.latE7(), 483330000);
+
+  state.clearPointsCentre();
+  ASSERT_TRUE(state.pointShardRange(range));
+  EXPECT_TRUE(range.col0 != atPlace.col0 || range.row0 != atPlace.row0);
+}
+
 // Regression for the code review finding, 2026-09-13: setLastKnownPosition()
 // (TileSyncActivity's askAboutPoints(), seeding from the rider's persisted
 // fix) must not make `info` hand out that coordinate over an unauthenticated
