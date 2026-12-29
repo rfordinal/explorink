@@ -77,11 +77,11 @@ class MapPlaceSearch {
     char name[kNameBytes] = {};
   };
 
-  // Two sources because a point shard keeps its names in a pool behind the
-  // records: with one handle every name would be a seek away and a seek back.
-  // `nameFile` is opened only for a shard that has something to offer. Both must
-  // outlive this object.
-  MapPlaceSearch(IFileSource& file, IFileSource& nameFile);
+  // `file` must outlive this object. One source for a shard's records and its
+  // names, on purpose: a shard the phone replaces in the middle of a search stays
+  // the old one on an open handle, and a second handle opened later would read
+  // the new file at the old file's offsets -- a right name on a wrong place.
+  explicit MapPlaceSearch(IFileSource& file);
 
   // False when the query is too short to search for; nothing is reset then.
   bool begin(const Config& config);
@@ -92,8 +92,7 @@ class MapPlaceSearch {
   bool scanShard(const char* path);
 
   // scanShard() in pieces, each a few card reads long. beginShard() is false
-  // when the shard is already over: unreadable, and counted as such. `path` must
-  // stay as it is until a step says anything but More.
+  // when the shard is already over: unreadable, and counted as such.
   enum class ShardStep : uint8_t { More, Done, Failed };
   bool beginShard(const char* path);
   ShardStep stepShard();
@@ -114,9 +113,8 @@ class MapPlaceSearch {
   // A shard name is at most kPointNameMaxBytes (63); a tile's may be 255 on the
   // wire. A match past this many bytes of a name is not found.
   static constexpr size_t kReadNameBytes = 96;
-  static constexpr size_t kPoolWindowBytes = 512;
   // One step over a shard's records ends at whichever comes first. The records
-  // of one read are in RAM; a name is usually a trip to the card.
+  // of one read are in RAM; a name is a trip to the card.
   static constexpr size_t kStepRecords = 50;
   static constexpr size_t kStepNames = 4;
   static_assert(MapNamePoolScan::kMaxQuery >= kMaxQueryBytes, "the pool scan follows a whole query");
@@ -126,24 +124,15 @@ class MapPlaceSearch {
   bool scanPlaces(bool collect, bool& matched);
   ShardStep stepRecords();
   ShardStep endShard(bool ok);
-  bool readPoolName(const MapPointReader::Record& record, char* out, size_t cap);
 
   IFileSource& file_;
-  IFileSource& nameFile_;
   MapTileReader tile_;
   MapPointReader shard_;
 
   // Where the open shard's pass stands: first its body, front to back, then the
   // records whose names may match.
   bool inBody_ = false;
-  const char* shardPath_ = nullptr;
   MapNamePoolScan poolScan_;
-
-  // The slice of the open shard's name pool held in RAM. The writer lays names
-  // down in record order, so the names worth reading are often neighbours.
-  uint8_t poolWindow_[kPoolWindowBytes];
-  uint32_t poolWindowStart_ = 0;
-  size_t poolWindowFill_ = 0;
 
   char query_[kMaxQueryBytes] = {};
   char folded_[kReadNameBytes] = {};

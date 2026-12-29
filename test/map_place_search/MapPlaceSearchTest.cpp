@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <filesystem>
 #include <random>
 #include <string>
 #include <vector>
@@ -29,8 +31,7 @@ constexpr int32_t kLonE7 = 187394000;
 
 struct Rig {
   StdioFileSource file;
-  StdioFileSource names;
-  MapPlaceSearch search{file, names};
+  MapPlaceSearch search{file};
 
   bool begin(const char* query, bool origin = true) {
     MapPlaceSearch::Config config;
@@ -213,14 +214,34 @@ TEST(MapPlaceSearch, AFullListKeepsTheBest) {
 // the read size cuts through. Letters of one to four bytes, runs of separators
 // and joints between names are all in here.
 TEST(MapNamePoolScan, NeverMissesANameThatMatches) {
-  const std::vector<std::string> kPieces = {"a", "b", "A",   "ab", "aab", "ž",         "Ž", "æ",
-                                            " ", "-", " - ", "’",  "ế",   "Z\xCC\x8C", "б", "\xF0\x9F\x8F\x94",
-                                            "s", "ß", "z"};
+  const std::vector<std::string> kPieces = {"a",
+                                            "b",
+                                            "A",
+                                            "ab",
+                                            "aab",
+                                            "ž",
+                                            "Ž",
+                                            "æ",
+                                            " ",
+                                            "-",
+                                            " - ",
+                                            "’",
+                                            "ế",
+                                            "Z\xCC\x8C",
+                                            "б",
+                                            "\xF0",
+                                            "\xC5",
+                                            "\xE2\x80",
+                                            "\xF0\x9F\x8F\x94",
+                                            "s",
+                                            "ß",
+                                            "z"};
   std::mt19937 rng(2160);
   const auto pick = [&rng](size_t n) { return static_cast<size_t>(rng() % n); };
   size_t matching = 0;
   size_t letThrough = 0;
   size_t names = 0;
+  size_t biggest = 0;
   for (int round = 0; round < 400; ++round) {
     std::string pool;
     struct Entry {
@@ -228,7 +249,7 @@ TEST(MapNamePoolScan, NeverMissesANameThatMatches) {
       std::string name;
     };
     std::vector<Entry> entries;
-    const size_t count = 1 + pick(round % 10 == 0 ? 3000 : 40);
+    const size_t count = 1 + pick(round % 20 == 0 ? 9000 : 40);
     for (size_t i = 0; i < count; ++i) {
       std::string name;
       for (size_t k = 1 + pick(9); k > 0; --k) name += kPieces[pick(kPieces.size())];
@@ -249,6 +270,8 @@ TEST(MapNamePoolScan, NeverMissesANameThatMatches) {
       const size_t len = std::min(chunk, pool.size() - at);
       scan.feed(reinterpret_cast<const uint8_t*>(pool.data()) + at, len, static_cast<uint32_t>(at));
     }
+    scan.finish();
+    biggest = std::max(biggest, pool.size());
     for (const Entry& entry : entries) {
       ++names;
       const bool may = scan.mayMatch(entry.offset, entry.name.size());
@@ -259,6 +282,8 @@ TEST(MapNamePoolScan, NeverMissesANameThatMatches) {
       ASSERT_TRUE(scan.any());
     }
   }
+  // Past 32 kB one mark covers more than 16 bytes, which is its own code path.
+  EXPECT_GT(biggest, 60000u);
   // A scan that lets everything through would pass the loop above.
   EXPECT_GT(matching, 1000u);
   EXPECT_LT(letThrough, names * 3 / 4);
@@ -297,21 +322,21 @@ TEST(MapPlaceSearch, AShardIsReadInSmallSteps) {
     }
   };
   Counting file;
-  Counting names;
-  MapPlaceSearch search{file, names};
+  MapPlaceSearch search{file};
   MapPlaceSearch::Config config;
   config.query = "ob";
   ASSERT_TRUE(search.begin(config));
   const std::string path = fixture("big.tip");
   ASSERT_TRUE(search.beginShard(path.c_str()));
   int steps = 0;
-  int before = file.reads + names.reads;
+  int before = file.reads;
   MapPlaceSearch::ShardStep step = MapPlaceSearch::ShardStep::More;
   while (step == MapPlaceSearch::ShardStep::More) {
     step = search.stepShard();
     ++steps;
-    EXPECT_LE(file.reads + names.reads - before, 6) << "step " << steps;
-    before = file.reads + names.reads;
+    // Two buffers of records at most, and four names.
+    EXPECT_LE(file.reads - before, 6) << "step " << steps;
+    before = file.reads;
   }
   EXPECT_EQ(step, MapPlaceSearch::ShardStep::Done);
   EXPECT_GT(steps, 20);
@@ -325,10 +350,59 @@ TEST(MapPlaceSearch, ASearchDroppedInsideAShardStartsClean) {
   const std::string big = fixture("big.tip");
   ASSERT_TRUE(rig.search.beginShard(big.c_str()));
   EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::More);
+  // And once more from among its records, where hits are already on the list.
+  ASSERT_TRUE(rig.begin("ob"));
+  ASSERT_TRUE(rig.search.beginShard(big.c_str()));
+  while (rig.search.hitCount() == 0) ASSERT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::More);
   ASSERT_TRUE(rig.begin("chata"));
   EXPECT_EQ(rig.search.filesRead(), 0u);
+  EXPECT_EQ(rig.search.hitCount(), 0u);
   EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::Failed);
   ASSERT_TRUE(rig.search.scanShard(fixture("points.tip").c_str()));
   EXPECT_EQ(rig.search.hitCount(), 1u);
   EXPECT_EQ(rig.search.filesFailed(), 0u);
+}
+
+// A name far into the pool, and one that a later record shares with an earlier
+// one. The first read of the pool alone finds neither.
+TEST(MapPlaceSearch, NamesDeepInABigShardAreFoundWhereTheyAre) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("cislo 898"));
+  ASSERT_TRUE(rig.search.scanShard(fixture("big.tip").c_str()));
+  ASSERT_EQ(rig.search.hitCount(), 1u);
+  EXPECT_STREQ(rig.search.hit(0).name, "Prameň číslo 898");
+  EXPECT_NEAR(rig.search.hit(0).latE7, 490000000 + 2000 * 898, 100);
+  // The scan let a neighbour or two through, not the other 899.
+  EXPECT_LE(rig.search.namesRead(), 4u);
+
+  // Records 39, 159, 279 ... carry one name, stored once.
+  ASSERT_TRUE(rig.begin("obora 39"));
+  ASSERT_TRUE(rig.search.scanShard(fixture("big.tip").c_str()));
+  ASSERT_EQ(rig.search.hitCount(), 8u);
+  std::vector<int32_t> lats;
+  for (size_t i = 0; i < 8; ++i) lats.push_back(rig.search.hit(i).latE7);
+  std::sort(lats.begin(), lats.end());
+  for (int i = 0; i < 8; ++i) EXPECT_NEAR(lats[i], 490000000 + 2000 * (39 + 120 * i), 100);
+}
+
+// The phone may replace a shard while it is being read. The open handle still
+// holds the old one, so every name and position must come from there.
+TEST(MapPlaceSearch, AShardReplacedWhileItIsReadDoesNotMixTheTwo) {
+  namespace fs = std::filesystem;
+  const fs::path path = fs::path(testing::TempDir()) / "t2160-swap.tip";
+  const fs::path next = fs::path(testing::TempDir()) / "t2160-swap.part";
+  fs::copy_file(fixture("big.tip"), path, fs::copy_options::overwrite_existing);
+  fs::copy_file(fixture("points.tip"), next, fs::copy_options::overwrite_existing);
+  Rig rig;
+  ASSERT_TRUE(rig.begin("cislo 898"));
+  const std::string name = path.string();
+  ASSERT_TRUE(rig.search.beginShard(name.c_str()));
+  EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::More);
+  fs::rename(next, path);
+  MapPlaceSearch::ShardStep step = MapPlaceSearch::ShardStep::More;
+  while (step == MapPlaceSearch::ShardStep::More) step = rig.search.stepShard();
+  EXPECT_EQ(step, MapPlaceSearch::ShardStep::Done);
+  ASSERT_EQ(rig.search.hitCount(), 1u);
+  EXPECT_STREQ(rig.search.hit(0).name, "Prameň číslo 898");
+  fs::remove(path);
 }

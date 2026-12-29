@@ -73,7 +73,7 @@ void copyName(char* out, size_t cap, const char* in) {
 
 }  // namespace
 
-MapPlaceSearch::MapPlaceSearch(IFileSource& file, IFileSource& nameFile) : file_(file), nameFile_(nameFile) {}
+MapPlaceSearch::MapPlaceSearch(IFileSource& file) : file_(file) {}
 
 bool MapPlaceSearch::begin(const Config& config) {
   char folded[kMaxQueryBytes];
@@ -176,30 +176,8 @@ bool MapPlaceSearch::scanTile(const char* path) {
   return ok;
 }
 
-bool MapPlaceSearch::readPoolName(const MapPointReader::Record& record, char* out, size_t cap) {
-  // nextRecord() already refused an offset or a length past the pool.
-  const uint32_t want = record.nameOffset;
-  const size_t len = record.nameLen < cap - 1 ? record.nameLen : cap - 1;
-  if (want < poolWindowStart_ || want + len > poolWindowStart_ + poolWindowFill_) {
-    const uint32_t poolStart = static_cast<uint32_t>(MapPointReader::kHeaderBytes) +
-                               shard_.pointCount() * static_cast<uint32_t>(shard_.recordBytes());
-    poolWindowFill_ = 0;
-    if (!nameFile_.seek(poolStart + want)) return false;
-    const int got = nameFile_.read(poolWindow_, sizeof(poolWindow_));
-    if (got < static_cast<int>(len)) return false;
-    bytesRead_ += static_cast<uint32_t>(got);
-    poolWindowStart_ = want;
-    poolWindowFill_ = static_cast<size_t>(got);
-  }
-  std::memcpy(out, &poolWindow_[want - poolWindowStart_], len);
-  out[len] = '\0';
-  return true;
-}
-
 bool MapPlaceSearch::beginShard(const char* path) {
   ++filesRead_;
-  poolWindowStart_ = 0;
-  poolWindowFill_ = 0;
   if (!shard_.open(file_, path)) {
     ++filesFailed_;
     return false;
@@ -210,12 +188,10 @@ bool MapPlaceSearch::beginShard(const char* path) {
   }
   poolScan_.begin(query_, shard_.namesLen());
   inBody_ = true;
-  shardPath_ = path;
   return true;
 }
 
 MapPlaceSearch::ShardStep MapPlaceSearch::endShard(bool ok) {
-  nameFile_.close();
   bytesRead_ += shard_.bytesRead();
   shard_.close();
   inBody_ = false;
@@ -241,20 +217,28 @@ MapPlaceSearch::ShardStep MapPlaceSearch::stepShard() {
   }
   // The checksum holds, so what the records say from here on may be offered.
   inBody_ = false;
+  poolScan_.finish();
   if (!poolScan_.any()) return endShard(true);
-  if (!nameFile_.open(shardPath_) || !shard_.beginRecords()) return endShard(false);
+  if (!shard_.beginRecords()) return endShard(false);
   return ShardStep::More;
 }
 
 MapPlaceSearch::ShardStep MapPlaceSearch::stepRecords() {
+  // Records first, their names after: readName() drops the record buffer, so a
+  // name read in the middle of it would cost the buffer once per name.
+  MapPointReader::Record wanted[kStepNames];
+  size_t count = 0;
+  bool more = true;
+  for (size_t i = 0; more && i < kStepRecords && count < kStepNames; ++i) {
+    MapPointReader::Record& record = wanted[count];
+    more = shard_.nextRecord(record);
+    if (more && searchable(record) && poolScan_.mayMatch(record.nameOffset, record.nameLen)) ++count;
+  }
+
   char name[kReadNameBytes];
-  MapPointReader::Record record;
-  size_t names = 0;
-  for (size_t i = 0; i < kStepRecords && names < kStepNames; ++i) {
-    if (!shard_.nextRecord(record)) return endShard(shard_.recordsRead() == shard_.pointCount());
-    if (!searchable(record) || !poolScan_.mayMatch(record.nameOffset, record.nameLen)) continue;
-    if (!readPoolName(record, name, sizeof(name))) return endShard(false);
-    ++names;
+  for (size_t i = 0; i < count; ++i) {
+    const MapPointReader::Record& record = wanted[i];
+    if (!shard_.readName(record, name, sizeof(name))) return endShard(false);
     ++namesRead_;
     const MapNameFold::Match match = matchName(name);
     if (match == MapNameFold::Match::None) continue;
@@ -268,7 +252,8 @@ MapPlaceSearch::ShardStep MapPlaceSearch::stepRecords() {
     hit.mercY = record.y;
     offer(hit, name);
   }
-  return ShardStep::More;
+  if (more) return ShardStep::More;
+  return endShard(shard_.recordsRead() == shard_.pointCount());
 }
 
 bool MapPlaceSearch::scanShard(const char* path) {

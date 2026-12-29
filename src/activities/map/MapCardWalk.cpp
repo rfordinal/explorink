@@ -41,8 +41,8 @@ void MapCardWalk::begin(const char* rootDir, bool points) {
   coveredCol_ = kNoCol;
 }
 
-// Explicit, never left to the destructor: HalFile takes the card's mutex in
-// close() and not on the way out.
+// The entry nobody took. Closed at the next step and not when a later file is
+// assigned over it, so the walk never holds two.
 void MapCardWalk::closeFile() {
   if (file_.isOpen()) file_.close();
 }

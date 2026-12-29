@@ -69,8 +69,7 @@ StrId hitLabel(const MapPlaceSearch::Hit& hit) {
 struct PlaceSearchActivity::Engine {
   MapCardWalk walk;
   WalkFileSource file{walk};
-  HalFileSource names;
-  MapPlaceSearch search{file, names};
+  MapPlaceSearch search{file};
   bool inShard = false;
   // Where the time went, for the log line: finding files against reading them.
   uint32_t walkUs = 0;

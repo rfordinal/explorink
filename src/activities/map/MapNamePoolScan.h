@@ -60,11 +60,16 @@ class MapNamePoolScan {
       }
       // A letter may be cut by the end of a read, so it is put together here.
       carry_[carryLen_++] = static_cast<char>(bytes[i]);
-      drain(at);
+      lastAt_ = at;
+      drain(at, /*all=*/false);
     }
   }
 
-  // Whether any name could match. Ask only after the whole pool went by.
+  // After the last bytes. A pool our writer made ends on a whole letter; one that
+  // does not still has its last name followed to the end.
+  void finish() { drain(lastAt_, /*all=*/true); }
+
+  // Whether any name could match. Ask only after finish().
   bool any() const { return any_; }
 
   bool mayMatch(uint32_t nameOffset, size_t nameLen) const {
@@ -87,8 +92,10 @@ class MapNamePoolScan {
     return 1;
   }
 
-  void drain(uint32_t lastByteAt) {
-    while (carryLen_ > 0 && carryLen_ >= lengthOf(carry_[0])) {
+  // Takes the whole letters off the front of the carry; `all` takes the cut one
+  // at the end too, which nextCodePoint() reads as a separator.
+  void drain(uint32_t lastByteAt, bool all) {
+    while (carryLen_ > 0 && (all || carryLen_ >= lengthOf(carry_[0]))) {
       carry_[carryLen_] = '\0';
       const char* p = carry_;
       const uint32_t cp = MapNameFold::nextCodePoint(p);
@@ -134,6 +141,7 @@ class MapNamePoolScan {
   bool any_ = false;
   char carry_[5] = {};
   size_t carryLen_ = 0;
+  uint32_t lastAt_ = 0;
   // One bit per stretch of the pool, so a query that hits everywhere still
   // needs no more room than one that hits once.
   uint32_t blockShift_ = 4;

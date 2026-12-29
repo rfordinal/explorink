@@ -79,6 +79,22 @@ that offered names on the way would list a town out of a corrupt tile, at a
 corrupt position. So the first pass only asks whether anything matches, and the
 few files that say yes are read a second time, after they passed.
 
+A point shard is big, so it works the same way with less reading
+(`MapNamePoolScan`, since 2026-12-29):
+
+1. The whole file goes by once, front to back, one buffer a step. That gives the
+   checksum, and the name pool is searched as one text while it passes. The pool
+   has no separators, so this may report too much. It never misses a name.
+2. Only the names it let through are read one by one and compared properly.
+
+**The pool is not read in record order.** A repeated name is stored once and later
+records point back at it, so record order jumps over the card.
+
+**Records and names come from one handle.** The phone may replace a shard in the
+middle of a search. The open handle keeps the old file; a second handle, opened by
+path later, would read the new file at old offsets and put a right name on a wrong
+place. `AShardReplacedWhileItIsReadDoesNotMixTheTwo` holds it.
+
 ## The screen sits on top of the map
 
 `PlaceSearchActivity` is pushed over `MapActivity`, not put in its place, so the
@@ -92,7 +108,11 @@ missing list. The device also does not go to sleep over an open list while the
 map's radio runs: `ActivityManager::preventAutoSleep()` asks the covered screens
 too.
 
-The search runs in 40 ms slices from `loop()`, so Back works while it reads. The
+The search runs in 40 ms slices from `loop()`, so Back works while it reads. A
+shard is walked in steps of one read or four names, so it cannot overrun a slice.
+The longest single step left is the list of one z12 column, up to 19 files on our
+mirror, not measured on a board. The search block is freed before the keyboard
+opens. The
 loop task outranks the render task, so the pause after each slice is the only
 time the `Searching` frame gets.
 Back from the list goes to the keyboard with the name still in it. Back from the
@@ -201,12 +221,12 @@ Where the time goes:
   opens it again by path.
 - **Point shards: 4.1 s for ten files, 7.6 s when something matches.** A match
   pays for the checksum over the whole file and a second pass.
-- **The name window does not work as its comment says.** Names are not laid down
-  in record order. On the local mirror (47 shards, 572 kB) a no-match search
+- **The name window does not work as its comment says.** A repeated name points
+  back into the pool. On the local mirror (47 shards, 572 kB) a no-match search
   refills the window 1,565 times for 10,341 names and reads 1,170 kB. A bigger
   window is worse: at 4 kB it is 913 refills and 3,537 kB.
 
-**One shard is one step, and that breaks the 40 ms slice.** One `loop()` took
+**One shard was one step, and that broke the 40 ms slice.** One `loop()` took
 2.4 s. Meanwhile no key is read. A press of Back that starts and ends inside it is
 lost `[read]`, because buttons are sampled from the loop. An injected
 `CMD:BUTTON` waits in the serial buffer, so it cannot show this.
@@ -217,10 +237,9 @@ search running, no reset.
 
 ## What is still open
 
-1. **12 s is too long, and a key can get lost.** Three changes are ready to try,
-   none built: read the tile through the handle the walk already has, scan a shard
-   in slices, read the name pool front to back. No promise of a number before it
-   runs on the X3.
-2. **Free the search block before the keyboard opens again.** Worth about 9 kB at
-   the lowest point.
-3. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
+1. **The new reading on an X3.** The 11.7 s above are from `eed668f3`, before it. On
+   the mirror the new code reads 968 kB instead of 2,302 kB for `mod` and 706 kB
+   instead of 1,304 kB for `qqq`, and 299 queries give the same rows. A laptop says
+   nothing about the seconds. The `[FIND]` line now says how much of the time went
+   into finding the files, which is what is left if it is still slow.
+2. **`Searching the card...` on the glass.** Seen in a framebuffer read only.

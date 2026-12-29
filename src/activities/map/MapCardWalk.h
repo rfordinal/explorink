@@ -25,11 +25,6 @@ class MapCardWalk {
     Done,
   };
 
-  MapCardWalk() = default;
-  ~MapCardWalk() { end(); }
-  MapCardWalk(const MapCardWalk&) = delete;
-  MapCardWalk& operator=(const MapCardWalk&) = delete;
-
   // `rootDir` is not copied. `points` = walk the point shards too.
   void begin(const char* rootDir, bool points);
   Step next();

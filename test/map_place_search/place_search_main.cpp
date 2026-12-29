@@ -18,8 +18,7 @@ int main(int argc, char** argv) {
   namespace fs = std::filesystem;
   const fs::path root = argv[1];
   StdioFileSource file;
-  StdioFileSource names;
-  auto search = std::make_unique<MapPlaceSearch>(file, names);
+  auto search = std::make_unique<MapPlaceSearch>(file);
   MapPlaceSearch::Config config;
   config.query = argv[2];
   if (argc >= 5) {
