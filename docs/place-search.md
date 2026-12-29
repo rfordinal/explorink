@@ -189,7 +189,27 @@ missing tiles are on the list that screen reads.
 Walked in the simulator 2026-12-29 with a stand-in phone and our CDN: Brno appeared
 some seconds after the jump, a tile the server did not have was built and came with
 the second ask, four point shards came, no phone ended it after 4 minutes, and
-`Follow mode` brought the radio back. **Not on a board yet**, and not with the app.
+`Follow mode` brought the radio back.
+
+**On an X3 with the app on an S10, 2026-12-29** (`env:default` at `2852baab`, ELF
+`475293d5`, app 0.3.15), one run each:
+
+| jump to | rung | tiles | map on the panel after |
+|---|---|---|---|
+| Brno | 3 m/px, z13 | 4, together 2,068 kB | **4 min 48 s** |
+| Znojmo | 12 m/px, z11 | 1 of 41 kB, a second one refused | **13 s**, radio start and reconnect included |
+
+- **Nothing is drawn until the last tile is in.** The redraw waits while a transfer
+  runs, and the next tile begins 60 ms after the last. Brno's first tile was on the
+  card after 70 s, behind hatch.
+- **Zooming at the place fetches nothing.** The fetch ends with the first frame that
+  has its tiles, the radio goes, and the next rung is hatch with `Get it from Home >
+  Sync`.
+- The points came after the tiles: two shards in 17 s, two refused.
+- A tile the server had to build was refused again after 90 s. Another one was ready
+  some 2 minutes after it was asked for, so the third ask is the one that counts.
+- Lowest free heap 11.0 kB, no reset. The header dropped its signal bars with the
+  radio.
 
 **Observe without any fix** became possible with this feature. `composeCurrent()`
 draws it, the menu offers `Follow mode` as the way out, and Follow then shows
@@ -360,5 +380,5 @@ A `3003 ms (activity: 1 ms)` loop in the log is the bench, not the search:
 1. **Keys during a search on a C3, by thumb.** The long step is gone by the log; an
    injected `CMD:BUTTON` cannot show a lost press.
 2. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
-3. **The fetch after a jump, on a board with the app.** Time, heap with the radio up in
-   Observe, and whether the header drops its signal bars when the radio goes.
+3. **The first map at a close rung takes minutes**, and another rung at the place takes
+   a Sync. See "The map of the place comes at once".
