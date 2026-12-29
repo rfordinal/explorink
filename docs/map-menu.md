@@ -10,9 +10,9 @@ Follow mode also shows with no fix at all, when a name search moved the map
 Zoom in / Zoom out are conditional too: observation mode only, and each hides at
 its end of the ladder (`docs/map-observation-mode.md`, "Zoom while observing").
 Two rows exist only in some builds: Group with `ENABLE_GROUP_MARKERS`
-(`env:x4pro`, `env:t5s3pro`, `env:simulator`) and LoRa radio with
+(`env:t5s3pro`, `env:simulator`) and LoRa radio with
 `ENABLE_LORA_MESH` (`env:t5s3pro` only). So the list is fifteen rows at most on
-a T5 S3 Pro, fourteen on an X4 Pro, thirteen on an X3. This file covers three things
+a T5 S3 Pro, thirteen on an X4 Pro and an X3. This file covers three things
 changed 2026-08-12: how the rows are laid out, how closing the menu got
 cheap, and why the button hint says "Options".
 

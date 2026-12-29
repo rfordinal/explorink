@@ -47,7 +47,8 @@ The nine cells around Bratislava hold 39,919 names in 811 kB: 45.1 to 50.7 N,
 14.1 to 22.5 E. **Not yet:** the server does not build them and the app does
 not bring them. Today they get on a card by hand.
 
-A jump to such a place shows hatch and `No map data here yet`.
+A jump to such a place shows hatch and `No map data here yet`, until the phone has
+brought the map ("The map of the place comes at once").
 
 ## Names in tiles
 
@@ -157,9 +158,9 @@ existing Observe rule comes with it, the phone link goes down until `Follow mode
 ### The map of the place comes at once
 
 **An overview first.** The place opens at the rider's rung, or at the next one out
-whose tile the card has (`MapActivity::stepForPlace()`). A name found in a tile always
-has one, so it shows at once. With none on the card, a place out of a name list, it
-opens at the closest z11 rung, 12 m/px.
+whose tile the card has, or at the next one in (`MapActivity::stepForPlace()`). So a
+place whose name came from a tile shows at once. With no tile on the card, which is
+what a place out of a name list can be, it opens at the closest z11 rung, 12 m/px.
 That is one to four tiles of some 40 to 90 kB, where a close rung is four of half a
 megabyte. The rung belongs to this view only: it is never saved, the rider's own is
 back with `Follow mode`, and with any other thing to look at (a pin, a `View on map`).
@@ -180,6 +181,11 @@ With `Auto sync` on, the radio stays up after a jump until the place has its map
    with `MapConsoleState::setPointsCentre()`). Only with `Useful places` on and the
    freshness mode at `Live`, the two settings that already govern points.
 3. The radio goes down.
+
+**What it tells a stranger.** While the radio is up, whoever is connected can ask which
+tiles and point shards are on the screen, and here that is the place the rider looked
+up, to a few kilometres. The same reach as in Follow, where it is the rider's own
+position (T-222 in the parent repo).
 
 **It gives up after 4 minutes of silence.** Bytes and refusals count as life. The
 device's own repeated ask does not, or it would never end. Four minutes is long enough

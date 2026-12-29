@@ -396,11 +396,12 @@ void ActivityManager::popActivity() {
   pendingAction = PendingAction::Pop;
 }
 
-// The covered ones too, like isReaderActivity(): a map with a live radio under a
-// keyboard is still a ride, and deep sleep would end it.
+// A covered map too: with a live radio under a keyboard it is still a ride, and deep
+// sleep would end it. Only a map, because other screens say yes while they wait for
+// nothing: the OPDS catalogue does always, and would hold a Wi-Fi list awake.
 bool ActivityManager::preventAutoSleep() const {
   return std::any_of(stackActivities.begin(), stackActivities.end(),
-                     [](const auto& activity) { return activity->preventAutoSleep(); }) ||
+                     [](const auto& activity) { return activity->isMapActivity() && activity->preventAutoSleep(); }) ||
          (currentActivity && currentActivity->preventAutoSleep());
 }
 

@@ -98,6 +98,13 @@ constexpr uint8_t firstStepOfLod(uint8_t z) {
   }
   return kZoomStepCount - 1;
 }
+// The rung furthest out that still reads them; rung 0 when none does.
+constexpr uint8_t lastStepOfLod(uint8_t z) {
+  uint8_t step = kZoomStepCount - 1;
+  while (step > 0 && kZoomLadder[step].z != z) --step;
+  return step;
+}
+static_assert(kZoomLadder[lastStepOfLod(13)].z == 13 && kZoomLadder[lastStepOfLod(13) + 1].z == 12);
 static_assert(kZoomLadder[firstStepOfLod(11)].z == 11 && kZoomLadder[firstStepOfLod(11) - 1].z != 11);
 
 // The ladder rung for a step, clamped -- same contract as markerYForStep(): a

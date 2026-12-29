@@ -1964,20 +1964,28 @@ bool MapActivity::placeFetchStarting() const {
 
 uint8_t MapActivity::stepForPlace(int32_t latE7, int32_t lonE7) const {
   constexpr uint8_t kOverviewZ = 11;
+  constexpr uint8_t kClosestZ = MapViewport::kZoomLadder[0].z;
   const uint8_t own = zoomStep();
+  const uint8_t ownZ = MapViewport::kZoomLadder[own].z;
   double mercX = 0.0;
   double mercY = 0.0;
   MapProjection::lonLatToMerc(latE7 / 1e7, lonE7 / 1e7, mercX, mercY);
-  // The closest map of the place that is on the card, from the rider's own rung out.
-  // A name found in a tile always has one: that tile.
-  for (uint8_t z = MapViewport::kZoomLadder[own].z; z > kOverviewZ; --z) {
+  const auto onCard = [mercX, mercY](uint8_t z) {
     uint32_t col = 0;
     uint32_t row = 0;
     MapTileGrid::mercToTileColRow(mercX, mercY, z, col, row);
     char path[64];
     snprintf(path, sizeof(path), "%s/base/%u/%lu/%lu.tib", kTileRoot, static_cast<unsigned>(z),
              static_cast<unsigned long>(col), static_cast<unsigned long>(row));
-    if (Storage.exists(path)) return std::max(own, MapViewport::firstStepOfLod(z));
+    return Storage.exists(path);
+  };
+  // The nearest map of the place that is on the card: from the rider's own rung out,
+  // then closer in. A card filled at the closest zoom alone has nothing further out.
+  for (uint8_t z = ownZ; z >= kOverviewZ; --z) {
+    if (onCard(z)) return std::max(own, MapViewport::firstStepOfLod(z));
+  }
+  for (uint8_t z = ownZ + 1; z <= kClosestZ; ++z) {
+    if (onCard(z)) return MapViewport::lastStepOfLod(z);
   }
   // None. Measured on an X3 with an S10, 2026-12-29: a place at 3 m/px was four tiles
   // of half a megabyte and stood empty for 4 min 48 s, at 12 m/px it took 13 s.
