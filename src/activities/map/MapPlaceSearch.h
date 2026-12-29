@@ -5,6 +5,7 @@
 
 #include "IFileSource.h"
 #include "MapNameFold.h"
+#include "MapNamePoolScan.h"
 #include "MapPointReader.h"
 #include "MapPointTypes.h"
 #include "MapTileReader.h"
@@ -26,7 +27,9 @@
 // (MapTileReader::layerCheck()). Offering hits on the way would put a name from
 // a corrupt tile on the list, at a corrupt position. So the first pass only asks
 // "does anything here match", and the few files that say yes are read again,
-// verified, for real.
+// verified, for real. A point shard is a big file and works the same way, except
+// that its first pass reads straight through (MapNamePoolScan) and that it can be
+// walked in steps: one shard took an X3 2.4 s, and no key is read meanwhile.
 //
 // ## RAM
 //
@@ -76,7 +79,8 @@ class MapPlaceSearch {
 
   // Two sources because a point shard keeps its names in a pool behind the
   // records: with one handle every name would be a seek away and a seek back.
-  // Both must outlive this object.
+  // `nameFile` is opened only for a shard that has something to offer. Both must
+  // outlive this object.
   MapPlaceSearch(IFileSource& file, IFileSource& nameFile);
 
   // False when the query is too short to search for; nothing is reset then.
@@ -87,6 +91,13 @@ class MapPlaceSearch {
   bool scanTile(const char* path);
   bool scanShard(const char* path);
 
+  // scanShard() in pieces, each a few card reads long. beginShard() is false
+  // when the shard is already over: unreadable, and counted as such. `path` must
+  // stay as it is until a step says anything but More.
+  enum class ShardStep : uint8_t { More, Done, Failed };
+  bool beginShard(const char* path);
+  ShardStep stepShard();
+
   size_t hitCount() const { return hitCount_; }
   const Hit& hit(size_t index) const { return hits_[index]; }
   // True when something matched and there was no room for it.
@@ -94,6 +105,8 @@ class MapPlaceSearch {
 
   uint32_t filesRead() const { return filesRead_; }
   uint32_t filesFailed() const { return filesFailed_; }
+  // Names compared one by one: all of a tile's, and of a shard only those the
+  // pool scan let through.
   uint32_t namesRead() const { return namesRead_; }
   uint32_t bytesRead() const { return bytesRead_; }
 
@@ -102,11 +115,17 @@ class MapPlaceSearch {
   // wire. A match past this many bytes of a name is not found.
   static constexpr size_t kReadNameBytes = 96;
   static constexpr size_t kPoolWindowBytes = 512;
+  // One step over a shard's records ends at whichever comes first. The records
+  // of one read are in RAM; a name is usually a trip to the card.
+  static constexpr size_t kStepRecords = 50;
+  static constexpr size_t kStepNames = 4;
+  static_assert(MapNamePoolScan::kMaxQuery >= kMaxQueryBytes, "the pool scan follows a whole query");
 
   MapNameFold::Match matchName(const char* name);
   void offer(Hit& candidate, const char* name);
   bool scanPlaces(bool collect, bool& matched);
-  bool scanPoints(bool collect, bool& matched);
+  ShardStep stepRecords();
+  ShardStep endShard(bool ok);
   bool readPoolName(const MapPointReader::Record& record, char* out, size_t cap);
 
   IFileSource& file_;
@@ -114,9 +133,14 @@ class MapPlaceSearch {
   MapTileReader tile_;
   MapPointReader shard_;
 
+  // Where the open shard's pass stands: first its body, front to back, then the
+  // records whose names may match.
+  bool inBody_ = false;
+  const char* shardPath_ = nullptr;
+  MapNamePoolScan poolScan_;
+
   // The slice of the open shard's name pool held in RAM. The writer lays names
-  // down in record order, so a walk over the records is a walk over the pool and
-  // most names cost no card access at all.
+  // down in record order, so the names worth reading are often neighbours.
   uint8_t poolWindow_[kPoolWindowBytes];
   uint32_t poolWindowStart_ = 0;
   size_t poolWindowFill_ = 0;

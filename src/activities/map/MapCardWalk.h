@@ -4,6 +4,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
+
+#include "HalFileSource.h"
 
 // Walks the card's map files for a name search, one file per step, so the caller
 // can stop between any two of them (docs/place-search.md).
@@ -22,11 +25,19 @@ class MapCardWalk {
     Done,
   };
 
+  MapCardWalk() = default;
+  ~MapCardWalk() { end(); }
+  MapCardWalk(const MapCardWalk&) = delete;
+  MapCardWalk& operator=(const MapCardWalk&) = delete;
+
   // `rootDir` is not copied. `points` = walk the point shards too.
   void begin(const char* rootDir, bool points);
   Step next();
   const char* path() const { return path_; }
-  // Closes both directories. begin() may follow.
+  // The file path() names, still open from the directory it was found in. Valid
+  // once per Tile or Shard step; the next step closes what nobody took.
+  HalFile takeFile() { return std::move(file_); }
+  // Closes everything it holds. begin() may follow.
   void end();
 
  private:
@@ -35,6 +46,7 @@ class MapCardWalk {
   uint8_t zoom() const;
   bool openPhase();
   void nextPhase();
+  void closeFile();
   void loadCoveredRows(uint32_t col12);
 
   const char* rootDir_ = nullptr;
@@ -44,6 +56,7 @@ class MapCardWalk {
   bool colOpen_ = false;
   HalFile zoomDir_;
   HalFile colDir_;
+  HalFile file_;
   uint32_t col_ = 0;
   char path_[64] = {};
 
@@ -54,4 +67,21 @@ class MapCardWalk {
   static constexpr uint32_t kNoCol = 0xFFFFFFFFu;
   uint32_t coveredCol_ = kNoCol;
   uint8_t coveredRows_[kRows12 / 8] = {};
+};
+
+// Reads the file the walk stands on through the handle the walk already has.
+//
+// Why: opening by path looks up every directory from the root again, and the
+// walk opened the file to learn its name. On an X3 a tile cost 15 ms, for 300
+// bytes of names (docs/place-search.md, 2026-12-29).
+class WalkFileSource : public HalFileSource {
+ public:
+  explicit WalkFileSource(MapCardWalk& walk) : walk_(walk) {}
+  bool open(const char* path) override {
+    if (path != walk_.path()) return HalFileSource::open(path);
+    return adopt(walk_.takeFile());
+  }
+
+ private:
+  MapCardWalk& walk_;
 };

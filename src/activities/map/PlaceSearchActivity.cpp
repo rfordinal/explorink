@@ -45,9 +45,9 @@ StrId settlementLabel(uint8_t rank) {
 
 // Indexed by MapLandmarkCategory.
 constexpr StrId kLandmarkLabels[] = {
-    StrId::STR_PLACE_LANDMARK, StrId::STR_PLACE_CASTLE,    StrId::STR_PLACE_MANOR,     StrId::STR_PLACE_CHURCH,
-    StrId::STR_PLACE_MUSEUM,   StrId::STR_PLACE_VIEWPOINT, StrId::STR_PLACE_PEAK,      StrId::STR_PLACE_PASS,
-    StrId::STR_PLACE_ROCK,     StrId::STR_PLACE_CAVE,      StrId::STR_PLACE_WATERFALL, StrId::STR_PLACE_TOWER,
+    StrId::STR_PLACE_LANDMARK,  StrId::STR_PLACE_CASTLE,    StrId::STR_PLACE_MANOR,     StrId::STR_PLACE_CHURCH,
+    StrId::STR_PLACE_MUSEUM,    StrId::STR_PLACE_VIEWPOINT, StrId::STR_PLACE_PEAK,      StrId::STR_PLACE_PASS,
+    StrId::STR_PLACE_ROCK,      StrId::STR_PLACE_CAVE,      StrId::STR_PLACE_WATERFALL, StrId::STR_PLACE_TOWER,
     StrId::STR_PLACE_GUIDEPOST, StrId::STR_PLACE_LOCALITY,
 };
 static_assert(std::size(kLandmarkLabels) == kLandmarkCategoryCount, "one label per landmark category");
@@ -67,10 +67,14 @@ StrId hitLabel(const MapPlaceSearch::Hit& hit) {
 }  // namespace
 
 struct PlaceSearchActivity::Engine {
-  HalFileSource file;
+  MapCardWalk walk;
+  WalkFileSource file{walk};
   HalFileSource names;
   MapPlaceSearch search{file, names};
-  MapCardWalk walk;
+  bool inShard = false;
+  // Where the time went, for the log line: finding files against reading them.
+  uint32_t walkUs = 0;
+  uint32_t walkSteps = 0;
 };
 
 PlaceSearchActivity::PlaceSearchActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* rootDir,
@@ -93,18 +97,20 @@ void PlaceSearchActivity::openKeyboard() {
   {
     RenderLock lock;
     state_ = State::Typing;
+    // The keyboard opens over the map with 23 kB left on a C3, and this is 9 of
+    // them. render() stays off the engine while the state says Typing.
+    engine_.reset();
   }
-  startActivityForResult(
-      std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_MAP_FIND_PLACE), query_,
-                                              MapPlaceSearch::kMaxQueryBytes - 1, InputType::Text),
-      [this](const ActivityResult& result) {
-        if (result.isCancelled) {
-          cancel();
-          return;
-        }
-        query_ = std::get<KeyboardResult>(result.data).text;
-        startSearch();
-      });
+  startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_MAP_FIND_PLACE), query_,
+                                                                 MapPlaceSearch::kMaxQueryBytes - 1, InputType::Text),
+                         [this](const ActivityResult& result) {
+                           if (result.isCancelled) {
+                             cancel();
+                             return;
+                           }
+                           query_ = std::get<KeyboardResult>(result.data).text;
+                           startSearch();
+                         });
 }
 
 void PlaceSearchActivity::startSearch() {
@@ -114,7 +120,7 @@ void PlaceSearchActivity::startSearch() {
   RenderLock lock;
   selected_ = 0;
   state_ = State::Results;
-  if (!engine_) engine_ = makeUniqueNoThrow<Engine>();
+  engine_ = makeUniqueNoThrow<Engine>();
   if (!engine_) {
     LOG_ERR(kLogTag, "OOM: search engine (%u bytes)", static_cast<unsigned>(sizeof(Engine)));
     empty_ = Empty::NoMemory;
@@ -139,12 +145,20 @@ void PlaceSearchActivity::startSearch() {
 void PlaceSearchActivity::searchSlice() {
   const uint32_t sliceStart = millis();
   while (millis() - sliceStart < kSliceMs) {
-    switch (engine_->walk.next()) {
+    if (engine_->inShard) {
+      engine_->inShard = engine_->search.stepShard() == MapPlaceSearch::ShardStep::More;
+      continue;
+    }
+    const uint32_t walkStart = micros();
+    const MapCardWalk::Step step = engine_->walk.next();
+    engine_->walkUs += micros() - walkStart;
+    ++engine_->walkSteps;
+    switch (step) {
       case MapCardWalk::Step::Tile:
         engine_->search.scanTile(engine_->walk.path());
         break;
       case MapCardWalk::Step::Shard:
-        engine_->search.scanShard(engine_->walk.path());
+        engine_->inShard = engine_->search.beginShard(engine_->walk.path());
         break;
       case MapCardWalk::Step::Skipped:
         break;
@@ -153,11 +167,13 @@ void PlaceSearchActivity::searchSlice() {
         const MapPlaceSearch& search = engine_->search;
         // Counts and time, never the query: this line goes out on USB to
         // whoever holds the cable.
-        LOG_INF(kLogTag, "%u hits%s in %lu ms: %lu files (%lu failed), %lu names, %lu bytes",
+        LOG_INF(kLogTag,
+                "%u hits%s in %lu ms: %lu files (%lu failed), %lu names, %lu bytes, walk %lu ms over %lu entries",
                 static_cast<unsigned>(search.hitCount()), search.truncated() ? " and more" : "",
                 static_cast<unsigned long>(millis() - startedMs_), static_cast<unsigned long>(search.filesRead()),
                 static_cast<unsigned long>(search.filesFailed()), static_cast<unsigned long>(search.namesRead()),
-                static_cast<unsigned long>(search.bytesRead()));
+                static_cast<unsigned long>(search.bytesRead()), static_cast<unsigned long>(engine_->walkUs / 1000),
+                static_cast<unsigned long>(engine_->walkSteps));
         {
           RenderLock lock;
           state_ = State::Results;
@@ -198,7 +214,6 @@ void PlaceSearchActivity::loop() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     // To the keyboard, with the name still in it: fixing one letter on four keys
     // beats typing the word again. Back from there is the way out.
-    if (state_ == State::Searching) engine_->walk.end();
     openKeyboard();
     return;
   }

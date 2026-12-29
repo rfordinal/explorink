@@ -31,6 +31,9 @@ class HalFileSource : public IFileSource {
   ~HalFileSource() override;
 
   bool open(const char* path) override;
+  // Takes over a file somebody else already opened, read-only. False when it is
+  // not open.
+  bool adopt(HalFile&& file);
   int read(void* buf, size_t len) override;
   bool seek(uint32_t offset) override;
   void close() override;

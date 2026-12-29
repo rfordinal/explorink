@@ -1,11 +1,13 @@
-#include "MapPlaceSearch.h"
-
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <random>
 #include <string>
 #include <vector>
 
 #include "MapNameFold.h"
+#include "MapNamePoolScan.h"
+#include "MapPlaceSearch.h"
 #include "StdioFileSource.h"
 
 namespace {
@@ -205,4 +207,128 @@ TEST(MapPlaceSearch, AFullListKeepsTheBest) {
   EXPECT_STREQ(rig.search.hit(0).name, "Ves 0");
   EXPECT_STREQ(rig.search.hit(15).name, "Ves 15");
   for (size_t i = 1; i < rig.search.hitCount(); ++i) EXPECT_GT(rig.search.hit(i).metres, rig.search.hit(i - 1).metres);
+}
+
+// The one promise the scan makes: a name that matches is never missed, whatever
+// the read size cuts through. Letters of one to four bytes, runs of separators
+// and joints between names are all in here.
+TEST(MapNamePoolScan, NeverMissesANameThatMatches) {
+  const std::vector<std::string> kPieces = {"a", "b", "A",   "ab", "aab", "ž",         "Ž", "æ",
+                                            " ", "-", " - ", "’",  "ế",   "Z\xCC\x8C", "б", "\xF0\x9F\x8F\x94",
+                                            "s", "ß", "z"};
+  std::mt19937 rng(2160);
+  const auto pick = [&rng](size_t n) { return static_cast<size_t>(rng() % n); };
+  size_t matching = 0;
+  size_t letThrough = 0;
+  size_t names = 0;
+  for (int round = 0; round < 400; ++round) {
+    std::string pool;
+    struct Entry {
+      uint32_t offset;
+      std::string name;
+    };
+    std::vector<Entry> entries;
+    const size_t count = 1 + pick(round % 10 == 0 ? 3000 : 40);
+    for (size_t i = 0; i < count; ++i) {
+      std::string name;
+      for (size_t k = 1 + pick(9); k > 0; --k) name += kPieces[pick(kPieces.size())];
+      entries.push_back({static_cast<uint32_t>(pool.size()), name});
+      pool += name;
+    }
+    // Half the queries are cut out of a real name, so most rounds have a hit.
+    std::string query;
+    while (query.size() < 2) {
+      query = folded(entries[pick(entries.size())].name.c_str());
+      if (query.size() > 3) query = folded(query.substr(pick(query.size() - 2), 2 + pick(4)).c_str());
+      if (query.empty()) query = "ab";
+    }
+    MapNamePoolScan scan;
+    scan.begin(query.c_str(), static_cast<uint32_t>(pool.size()));
+    const size_t chunk = 1 + pick(17);
+    for (size_t at = 0; at < pool.size(); at += chunk) {
+      const size_t len = std::min(chunk, pool.size() - at);
+      scan.feed(reinterpret_cast<const uint8_t*>(pool.data()) + at, len, static_cast<uint32_t>(at));
+    }
+    for (const Entry& entry : entries) {
+      ++names;
+      const bool may = scan.mayMatch(entry.offset, entry.name.size());
+      if (may) ++letThrough;
+      if (MapNameFold::match(folded(entry.name.c_str()).c_str(), query.c_str()) == Match::None) continue;
+      ++matching;
+      ASSERT_TRUE(may) << "round " << round << " chunk " << chunk << " query '" << query << "' name '" << entry.name;
+      ASSERT_TRUE(scan.any());
+    }
+  }
+  // A scan that lets everything through would pass the loop above.
+  EXPECT_GT(matching, 1000u);
+  EXPECT_LT(letThrough, names * 3 / 4);
+}
+
+TEST(MapNamePoolScan, LetsNothingThroughWithoutAMatch) {
+  // Long names: a match marks a stretch of 16 bytes, not one name.
+  const std::string pool = "Svätý Jur pri BratislavePezinok, CajlaTrnava";
+  const auto feed = [&pool](const char* query) {
+    MapNamePoolScan scan;
+    scan.begin(query, static_cast<uint32_t>(pool.size()));
+    scan.feed(reinterpret_cast<const uint8_t*>(pool.data()), pool.size(), 0);
+    return scan;
+  };
+  EXPECT_FALSE(feed("brno").any());
+  const MapNamePoolScan scan = feed("trn");
+  EXPECT_TRUE(scan.any());
+  EXPECT_FALSE(scan.mayMatch(0, 26));
+  EXPECT_TRUE(scan.mayMatch(static_cast<uint32_t>(pool.size() - 6), 6));
+  // Self-overlapping, so the scan has to fall back and not start over.
+  const std::string repeated = "aaab";
+  MapNamePoolScan overlap;
+  overlap.begin("aab", static_cast<uint32_t>(repeated.size()));
+  overlap.feed(reinterpret_cast<const uint8_t*>(repeated.data()), repeated.size(), 0);
+  EXPECT_TRUE(overlap.any());
+}
+
+// What keeps the keys alive on a board: no step reads more than a buffer of the
+// body, or a handful of names.
+TEST(MapPlaceSearch, AShardIsReadInSmallSteps) {
+  struct Counting : StdioFileSource {
+    int reads = 0;
+    int read(void* buf, size_t len) override {
+      ++reads;
+      return StdioFileSource::read(buf, len);
+    }
+  };
+  Counting file;
+  Counting names;
+  MapPlaceSearch search{file, names};
+  MapPlaceSearch::Config config;
+  config.query = "ob";
+  ASSERT_TRUE(search.begin(config));
+  const std::string path = fixture("big.tip");
+  ASSERT_TRUE(search.beginShard(path.c_str()));
+  int steps = 0;
+  int before = file.reads + names.reads;
+  MapPlaceSearch::ShardStep step = MapPlaceSearch::ShardStep::More;
+  while (step == MapPlaceSearch::ShardStep::More) {
+    step = search.stepShard();
+    ++steps;
+    EXPECT_LE(file.reads + names.reads - before, 6) << "step " << steps;
+    before = file.reads + names.reads;
+  }
+  EXPECT_EQ(step, MapPlaceSearch::ShardStep::Done);
+  EXPECT_GT(steps, 20);
+  EXPECT_EQ(search.hitCount(), MapPlaceSearch::kMaxHits);
+  EXPECT_TRUE(search.truncated());
+}
+
+TEST(MapPlaceSearch, ASearchDroppedInsideAShardStartsClean) {
+  Rig rig;
+  ASSERT_TRUE(rig.begin("ob"));
+  const std::string big = fixture("big.tip");
+  ASSERT_TRUE(rig.search.beginShard(big.c_str()));
+  EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::More);
+  ASSERT_TRUE(rig.begin("chata"));
+  EXPECT_EQ(rig.search.filesRead(), 0u);
+  EXPECT_EQ(rig.search.stepShard(), MapPlaceSearch::ShardStep::Failed);
+  ASSERT_TRUE(rig.search.scanShard(fixture("points.tip").c_str()));
+  EXPECT_EQ(rig.search.hitCount(), 1u);
+  EXPECT_EQ(rig.search.filesFailed(), 0u);
 }

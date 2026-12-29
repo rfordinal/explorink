@@ -79,6 +79,8 @@ bool MapPlaceSearch::begin(const Config& config) {
   char folded[kMaxQueryBytes];
   if (MapNameFold::fold(config.query, folded, sizeof(folded)) < kMinQueryBytes) return false;
   std::memcpy(query_, folded, sizeof(query_));
+  // A search may be dropped in the middle of a shard and begun again.
+  if (shard_.isOpen()) endShard(true);
   hasOrigin_ = config.hasOrigin;
   originLatE7_ = config.originLatE7;
   originLonE7_ = config.originLonE7;
@@ -194,19 +196,68 @@ bool MapPlaceSearch::readPoolName(const MapPointReader::Record& record, char* ou
   return true;
 }
 
-bool MapPlaceSearch::scanPoints(bool collect, bool& matched) {
-  matched = false;
-  if (!shard_.beginRecords()) return false;
+bool MapPlaceSearch::beginShard(const char* path) {
+  ++filesRead_;
+  poolWindowStart_ = 0;
+  poolWindowFill_ = 0;
+  if (!shard_.open(file_, path)) {
+    ++filesFailed_;
+    return false;
+  }
+  if (!shard_.beginBody()) {
+    endShard(false);
+    return false;
+  }
+  poolScan_.begin(query_, shard_.namesLen());
+  inBody_ = true;
+  shardPath_ = path;
+  return true;
+}
+
+MapPlaceSearch::ShardStep MapPlaceSearch::endShard(bool ok) {
+  nameFile_.close();
+  bytesRead_ += shard_.bytesRead();
+  shard_.close();
+  inBody_ = false;
+  if (ok) return ShardStep::Done;
+  ++filesFailed_;
+  return ShardStep::Failed;
+}
+
+MapPlaceSearch::ShardStep MapPlaceSearch::stepShard() {
+  if (!shard_.isOpen()) return ShardStep::Failed;
+  if (!inBody_) return stepRecords();
+
+  MapPointReader::PoolBytes pool;
+  const MapPointReader::BodyStep step = shard_.nextBody(pool);
+  if (pool.len > 0) poolScan_.feed(pool.bytes, pool.len, pool.offset);
+  switch (step) {
+    case MapPointReader::BodyStep::More:
+      return ShardStep::More;
+    case MapPointReader::BodyStep::Failed:
+      return endShard(false);
+    case MapPointReader::BodyStep::Passed:
+      break;
+  }
+  // The checksum holds, so what the records say from here on may be offered.
+  inBody_ = false;
+  if (!poolScan_.any()) return endShard(true);
+  if (!nameFile_.open(shardPath_) || !shard_.beginRecords()) return endShard(false);
+  return ShardStep::More;
+}
+
+MapPlaceSearch::ShardStep MapPlaceSearch::stepRecords() {
   char name[kReadNameBytes];
   MapPointReader::Record record;
-  while (shard_.nextRecord(record)) {
-    if (!searchable(record)) continue;
-    if (!readPoolName(record, name, sizeof(name))) return false;
-    if (!collect) ++namesRead_;
+  size_t names = 0;
+  for (size_t i = 0; i < kStepRecords && names < kStepNames; ++i) {
+    if (!shard_.nextRecord(record)) return endShard(shard_.recordsRead() == shard_.pointCount());
+    if (!searchable(record) || !poolScan_.mayMatch(record.nameOffset, record.nameLen)) continue;
+    if (!readPoolName(record, name, sizeof(name))) return endShard(false);
+    ++names;
+    ++namesRead_;
     const MapNameFold::Match match = matchName(name);
     if (match == MapNameFold::Match::None) continue;
-    matched = true;
-    if (!collect) continue;
 
     Hit hit;
     hit.source = record.kind == MapPointKind::Landmark ? Source::Landmark : Source::Useful;
@@ -217,28 +268,12 @@ bool MapPlaceSearch::scanPoints(bool collect, bool& matched) {
     hit.mercY = record.y;
     offer(hit, name);
   }
-  return shard_.recordsRead() == shard_.pointCount();
+  return ShardStep::More;
 }
 
 bool MapPlaceSearch::scanShard(const char* path) {
-  ++filesRead_;
-  poolWindowStart_ = 0;
-  poolWindowFill_ = 0;
-  if (!shard_.open(file_, path)) {
-    ++filesFailed_;
-    return false;
-  }
-  bool ok = nameFile_.open(path);
-  if (ok) {
-    bool matched = false;
-    ok = scanPoints(/*collect=*/false, matched);
-    // The checksum covers the whole file, so it is only paid for a shard that
-    // has something to offer.
-    if (ok && matched) ok = shard_.verifyBody() && scanPoints(/*collect=*/true, matched);
-    nameFile_.close();
-  }
-  bytesRead_ += shard_.bytesRead();
-  shard_.close();
-  if (!ok) ++filesFailed_;
-  return ok;
+  if (!beginShard(path)) return false;
+  ShardStep step = ShardStep::More;
+  while (step == ShardStep::More) step = stepShard();
+  return step == ShardStep::Done;
 }

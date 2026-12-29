@@ -41,7 +41,14 @@ void MapCardWalk::begin(const char* rootDir, bool points) {
   coveredCol_ = kNoCol;
 }
 
+// Explicit, never left to the destructor: HalFile takes the card's mutex in
+// close() and not on the way out.
+void MapCardWalk::closeFile() {
+  if (file_.isOpen()) file_.close();
+}
+
 void MapCardWalk::end() {
+  closeFile();
   if (colOpen_) colDir_.close();
   if (phaseOpen_) zoomDir_.close();
   colOpen_ = false;
@@ -117,6 +124,7 @@ void MapCardWalk::loadCoveredRows(uint32_t col12) {
 }
 
 MapCardWalk::Step MapCardWalk::next() {
+  closeFile();
   if (phase_ == Phase::Done) return Step::Done;
   if (!phaseOpen_ && !openPhase()) {
     nextPhase();
@@ -138,16 +146,15 @@ MapCardWalk::Step MapCardWalk::next() {
     return Step::Skipped;
   }
 
-  HalFile file = colDir_.openNextFile();
-  if (!file) {
+  file_ = colDir_.openNextFile();
+  if (!file_) {
     colDir_.close();
     colOpen_ = false;
     return Step::Skipped;
   }
   const bool shard = phase_ == Phase::Points;
   uint32_t row = 0;
-  const bool ours = !file.isDirectory() && nameOf(file, shard ? ".tip" : ".tib", row);
-  file.close();
+  const bool ours = !file_.isDirectory() && nameOf(file_, shard ? ".tip" : ".tib", row);
   if (!ours) return Step::Skipped;
   if (phase_ == Phase::Z13) {
     const uint32_t row12 = row >> 1;

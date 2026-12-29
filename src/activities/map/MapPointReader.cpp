@@ -144,20 +144,50 @@ bool MapPointReader::parseHeader() {
   return true;
 }
 
-bool MapPointReader::verifyBody() {
+bool MapPointReader::beginBody() {
   if (!file_) return false;
   if (!file_->seek(static_cast<uint32_t>(kHeaderBytes))) return false;
+  bodyPos_ = 0;
+  bodyCrc_ = MapCrc32::kInit;
+  // The stream buffer is about to hold body bytes, not records.
+  bufferPos_ = 0;
+  bufferFill_ = 0;
+  return true;
+}
 
-  uint32_t remaining = pointCount_ * static_cast<uint32_t>(recordBytes_) + namesLen_;
-  uint32_t crc = MapCrc32::kInit;
-  while (remaining > 0) {
-    const size_t toRead = remaining < kStreamBufferSize ? remaining : kStreamBufferSize;
-    const int n = readCounted(streamBuffer_, toRead);
-    if (n <= 0) return false;
-    crc = MapCrc32::update(crc, streamBuffer_, static_cast<size_t>(n));
-    remaining -= static_cast<uint32_t>(n);
+MapPointReader::BodyStep MapPointReader::nextBody(PoolBytes& pool) {
+  pool = PoolBytes{};
+  if (!file_) return BodyStep::Failed;
+  const uint32_t recordsLen = pointCount_ * static_cast<uint32_t>(recordBytes_);
+  const uint32_t bodyLen = recordsLen + namesLen_;
+  if (bodyPos_ < bodyLen) {
+    // The first read is short by the header, so every later one starts on a
+    // sector: SdFat hands whole sectors straight to the caller's buffer and
+    // takes the odd ones through its single cache sector.
+    const size_t room = bodyPos_ == 0 ? kStreamBufferSize - kHeaderBytes : kStreamBufferSize;
+    const uint32_t remaining = bodyLen - bodyPos_;
+    const int n = readCounted(streamBuffer_, remaining < room ? remaining : room);
+    if (n <= 0) return BodyStep::Failed;
+    bodyCrc_ = MapCrc32::update(bodyCrc_, streamBuffer_, static_cast<size_t>(n));
+    const uint32_t end = bodyPos_ + static_cast<uint32_t>(n);
+    if (end > recordsLen) {
+      const uint32_t from = bodyPos_ > recordsLen ? bodyPos_ : recordsLen;
+      pool.bytes = &streamBuffer_[from - bodyPos_];
+      pool.len = end - from;
+      pool.offset = from - recordsLen;
+    }
+    bodyPos_ = end;
+    if (bodyPos_ < bodyLen) return BodyStep::More;
   }
-  return MapCrc32::final(crc) == bodyCrc32_;
+  return MapCrc32::final(bodyCrc_) == bodyCrc32_ ? BodyStep::Passed : BodyStep::Failed;
+}
+
+bool MapPointReader::verifyBody() {
+  if (!beginBody()) return false;
+  PoolBytes pool;
+  BodyStep step = BodyStep::More;
+  while (step == BodyStep::More) step = nextBody(pool);
+  return step == BodyStep::Passed;
 }
 
 bool MapPointReader::beginRecords() {

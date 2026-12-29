@@ -75,6 +75,17 @@ def main():
     at = z11.index(needle)
     write("corrupt.tib", z11[:at + 4] + b"X" + z11[at + 5:])
 
+    # Bigger than a read buffer many times over, and every third name is one an
+    # earlier record already used: the pool holds it once, so the later record
+    # points back.
+    big = []
+    for i in range(900):
+        x, y = tiles.lonlat_to_merc(49.0 + 0.0002 * i, 18.7394)
+        name = f"Obora {i % 40}" if i % 3 == 0 else f"Prameň číslo {i}"
+        big.append({"kind": point_enum.KIND_ID["safety"], "category": point_enum.SAFETY_CATEGORY_ID["water"],
+                    "flags": 0, "x": round(x), "y": round(y), "name": name, "ele": None, "rank": 0})
+    write("big.tip", point_file.pack(big, BUILD_EPOCH))
+
     points = []
     for kind, category, flags, name, lat, lon in POINTS:
         x, y = tiles.lonlat_to_merc(lat, lon)

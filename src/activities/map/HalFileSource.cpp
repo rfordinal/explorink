@@ -1,5 +1,7 @@
 #include "HalFileSource.h"
 
+#include <utility>
+
 HalFileSource::~HalFileSource() { close(); }
 
 bool HalFileSource::open(const char* path) {
@@ -11,6 +13,13 @@ bool HalFileSource::open(const char* path) {
   // openFileForRead LOG_ERRs on every miss, which would turn a normal
   // viewport at the edge of the mapped area into a wall of error lines.
   file_ = Storage.open(path, O_RDONLY);
+  open_ = file_.isOpen();
+  return open_;
+}
+
+bool HalFileSource::adopt(HalFile&& file) {
+  close();
+  file_ = std::move(file);
   open_ = file_.isOpen();
   return open_;
 }

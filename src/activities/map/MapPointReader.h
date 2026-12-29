@@ -131,6 +131,22 @@ class MapPointReader {
   // same honesty rule that hatches a missing tile instead of drawing white.
   bool verifyBody();
 
+  // The same check, one buffer per call, for a caller that may not stay away
+  // that long -- and that wants to look at the name pool while it goes by, so
+  // the file is read once and not twice.
+  enum class BodyStep : uint8_t { More, Passed, Failed };
+  // The part of the name pool this step read: `offset` counts like a record's
+  // nameOffset. Empty while the step was still inside the records. Good until
+  // the next call on this reader, and not yet verified -- only Passed says that.
+  struct PoolBytes {
+    const uint8_t* bytes = nullptr;
+    size_t len = 0;
+    uint32_t offset = 0;
+  };
+  bool beginBody();
+  BodyStep nextBody(PoolBytes& pool);
+  uint32_t namesLen() const { return namesLen_; }
+
   // Rewinds to the first record. Rewindable and cheap: one seek.
   bool beginRecords();
   // Fills the next record; false at the end of the array or on a short read.
@@ -176,4 +192,6 @@ class MapPointReader {
   uint32_t endAbs_ = 0;
   uint32_t recordsRead_ = 0;
   uint32_t bytesRead_ = 0;
+  uint32_t bodyPos_ = 0;
+  uint32_t bodyCrc_ = 0;
 };
