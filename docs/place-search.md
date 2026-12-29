@@ -8,7 +8,7 @@ computed, nothing is followed, and the device still never says whether you are
 going the right way.
 
 **Status 2026-12-29: walked on an X4 Classic and an X3. On the X3 with a
-full card a search takes 12 s.** Results and what is open are at the bottom.
+full card and nine name lists a search takes 6 to 7 s.** Results and what is open are at the bottom.
 
 ## Decided: the search runs on the device, over files on the card
 
@@ -267,13 +267,48 @@ Passed: the right places on top, `Searching the card...` on the panel, Back duri
 the search, the jump and `Follow mode`, a 65 kB file received whole with the
 search running, no reset.
 
+## On a board: X3 with nine name lists, 2026-12-29
+
+`env:default` at `3e6abea5`, ELF `c380f06d`, the same board and card as above, plus
+nine `.tin` files (39,919 names, 811 kB) pushed over Bluetooth at 7.3 to 7.9 kB/s.
+No phone linked. One run each.
+
+| search | time | names | bytes read |
+|---|---|---|---|
+| `mod`, no lists on the card yet | **4.4 s** (was 11.7 s) | 1,915 | 732 kB |
+| `mod`, nine lists | **6.6 s** | 40,825 | 1,513 kB |
+| `qqq`, nine lists, no hit | 5.9 s (was 8.2 s without lists) | 40,794 | 1,268 kB |
+| `brno`, nine lists, 7 hits | 5.8 s | 40,794 | 1,268 kB |
+| `mod`, nine lists, while a file arrives over Bluetooth | 8.4 s (was 13.2 s) | 40,825 | 1,513 kB |
+
+Finding the files takes 0.8 to 1.0 s of that.
+
+- **Brno has no tile on that card and is the first row.** The jump shows the hatch
+  and `No map data here yet`, and `Follow mode` brings back a map frame equal to
+  the first one, pixel for pixel.
+- **No loop over 568 ms.** That is the map opening itself, and the log prints only a
+  new maximum. So the 2.4 s step is gone, and the longest step of a search is
+  somewhere under 568 ms, not known closer.
+- No reset, no failed file. The file sent during the search arrived whole.
+
+| free heap | |
+|---|---|
+| map, no phone, after a boot | 25.5 kB |
+| lowest, search with lists | 12.1 kB |
+| lowest, search with lists and a transfer running | **6.3 kB** (was 9.8 kB) |
+
+**The low mark is the weak point now.** The search block grew by 2.7 kB with the
+lists. Three readers sit in it side by side, each with its own buffer, and only one
+is ever in use `[read]`. Sharing one place for them, and finding a cheaper way back
+than a second copy of the 16 hits (`hitsBefore_`), are the two savings to try. How
+much they give is not measured.
+
+A `3003 ms (activity: 1 ms)` loop in the log is the bench, not the search:
+`CMD:SCREENSHOT` came up short and its write waited out its 3 s limit.
+
 ## What is still open
 
-1. **The name lists on a board.** Only the host and the simulator read them so far.
-   Time and heap on an X3 decide whether nine cells are fine.
-2. **The new reading on an X3.** The 11.7 s above are from `eed668f3`, before it. On
-   the mirror the new code reads 968 kB instead of 2,302 kB for `mod` and 706 kB
-   instead of 1,304 kB for `qqq`, and 299 queries give the same rows. A laptop says
-   nothing about the seconds. The `[FIND]` line now says how much of the time went
-   into finding the files, which is what is left if it is still slow.
+1. **The heap under a transfer.** 6.3 kB at the lowest on an X3, see above.
+2. **Keys during a search on a C3, by thumb.** The long step is gone by the log; an
+   injected `CMD:BUTTON` cannot show a lost press.
 3. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
