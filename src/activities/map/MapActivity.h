@@ -808,8 +808,8 @@ class MapActivity final : public Activity,
   void dropTileAsk();
   void endPlaceView();
   bool placeMayFetch() const;
-  // The rung a place is first shown at: the rider's own when the card has its map
-  // there, else an overview, whose tile is a tenth of the bytes.
+  // The rung a place is first shown at: the rider's own or the next one out that the
+  // card has a map for, else an overview, whose tile is a tenth of the bytes.
   uint8_t stepForPlace(int32_t latE7, int32_t lonE7) const;
   // `NEED_TILES <count> fmt <version> view` -- the `view` word is what tells
   // the phone to answer from `tiles` (this screen) rather than page `missing`

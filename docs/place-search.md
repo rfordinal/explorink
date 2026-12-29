@@ -156,8 +156,10 @@ existing Observe rule comes with it, the phone link goes down until `Follow mode
 
 ### The map of the place comes at once
 
-**An overview first.** When the card has no tile under the place at the rider's rung,
-the jump shows it at the closest z11 rung, 12 m/px (`MapActivity::stepForPlace()`).
+**An overview first.** The place opens at the rider's rung, or at the next one out
+whose tile the card has (`MapActivity::stepForPlace()`). A name found in a tile always
+has one, so it shows at once. With none on the card, a place out of a name list, it
+opens at the closest z11 rung, 12 m/px.
 That is one to four tiles of some 40 to 90 kB, where a close rung is four of half a
 megabyte. The rung belongs to this view only: it is never saved, the rider's own is
 back with `Follow mode`, and with any other thing to look at (a pin, a `View on map`).
