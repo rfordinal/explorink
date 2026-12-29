@@ -7,8 +7,9 @@ a board with keys only, with no phone and with no fix (T-2160).
 computed, nothing is followed, and the device still never says whether you are
 going the right way.
 
-**Status 2026-12-29: walked on an X4 Classic and an X3. On the X3 with a
-full card and nine name lists a search takes 6 to 7 s.** Results and what is open are at the bottom.
+**Status 2026-12-29: walked on an X4 Classic, an X3 and a T5 S3 Pro. The X4 Pro
+build was never run. On the X3 with a full card and nine name lists a search takes
+6 to 7 s.** Results and what is open are at the bottom.
 
 ## Decided: the search runs on the device, over files on the card
 
@@ -418,6 +419,34 @@ The times did not move: `mod` 6.6 s, `qqq` and `brno` 5.9 s, `mod` with a transf
 
 A `3003 ms (activity: 1 ms)` loop in the log is the bench, not the search:
 `CMD:SCREENSHOT` came up short and its write waited out its 3 s limit.
+
+## On a board: X4 Classic and T5 S3 Pro, 2026-12-29
+
+**X4 Classic with the app on an S10** (`env:x4c`, app 0.3.15, `Auto sync` switched on
+for the test, no name lists on the card), one run each:
+
+| build | what | result |
+|---|---|---|
+| `a6c53678` | search | 78 ms |
+| `a6c53678` | jump with `Auto sync` off | hatch, and the notice names `Home > Sync` |
+| `a6c53678` | jump, overview at z11 | 4 tiles, map after **20 s** |
+| `a6c53678` | zoom in there | map after **18 s** |
+| `6c43b0b3` | search | 96 ms, 16 files |
+| `6c43b0b3` | jump to a place with two of its four z13 tiles on the card | those two drawn after 2 s, the other two after **23 s** |
+
+**A zoom at the place moved the rider's own rung**, found on this board. It happened
+only when the place opened at that very rung: no temporary one was set then, so the
+zoom went into the ride's, was saved, and `Follow mode` came back at 12 m/px instead
+of 3. Every walk before it had opened at another rung. Fixed in `df932600`.
+
+**T5 S3 Pro at 540x960** (`env:t5s3pro` at `6c43b0b3`, ELF `ef874c75`, no name lists,
+position from its own GNSS mode): 16 hits in 6.6 s over 181 files. A jump by keys and a
+jump by a finger both landed. The finger went to the `Down` and `Select` boxes.
+
+**A tap on a result row does nothing with Settings > `Controls` on buttons only**, which is what
+that board had. That is the mode's rule, and every list but the wallet's keeps it
+(`touch-modes.md`, `src/util/ContentTap.h`). With touch anywhere the rows go through
+`handleListTouch()` like the other lists. **Not tried on a board.**
 
 ## What is still open
 
