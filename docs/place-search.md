@@ -158,14 +158,15 @@ existing Observe rule comes with it, the phone link goes down until `Follow mode
 
 **An overview first.** When the card has no tile under the place at the rider's rung,
 the jump shows it at the closest z11 rung, 12 m/px (`MapActivity::stepForPlace()`).
-That is one or two tiles of some 40 to 90 kB, where a close rung is four of half a
+That is one to four tiles of some 40 to 90 kB, where a close rung is four of half a
 megabyte. The rung belongs to this view only: it is never saved, the rider's own is
 back with `Follow mode`, and with any other thing to look at (a pin, a `View on map`).
 Decided by the maintainer, 2026-12-29, on the numbers in the table below.
 
 **Detail comes when the rider zooms in.** A zoom or a pan at the place onto tiles the
-card lacks starts the same fetch again. Another zoom level drops the ask for the one
-before. A detailed rung still takes minutes over Bluetooth.
+card lacks starts the same fetch again, bounds included. A zoom onto a level with
+gaps drops the ask for the one before; onto a level the card has, the phone goes on
+sending the other. A detailed rung still takes minutes over Bluetooth.
 
 With `Auto sync` on, the radio stays up after a jump until the place has its map
 (`MapPlaceFetch.h`, and `servicePlaceFetch()` in `MapActivity.cpp`):
@@ -186,6 +187,13 @@ battery, since a map with the radio up does not sleep. The points get 45 s of
 silence, and the whole of it ends after 20 minutes whatever the phone does. **The
 bounds stand still while a menu is open**, because the map's `loop()` does: a device
 put down with a menu open after a jump stays awake, as it does in Follow.
+
+**A tile already refused does not settle an ask.** The phone answers from every
+missing tile on the screen, and the device counted only those it had not been refused.
+So one old refusal closed the ask with a slow tile still on the wire, and a minute
+later the next ask made the phone start that tile over, again and again. Seen in the
+simulator with a stand-in phone, 2026-12-29: the tile never landed within the four
+minutes of the run, and lands since. It was so in Follow too.
 
 **Points are counted by what is on the card**, not by files that landed. The phone may
 be sending tiles for the old screen at the same time.

@@ -803,6 +803,9 @@ class MapActivity final : public Activity,
   void servicePlaceFetch();
   void endPlaceFetch();
   void beginPlaceFetch();
+  // Starts it again when the frame on the panel is of other tiles than the last one.
+  void noticePlaceTiles();
+  void dropTileAsk();
   void endPlaceView();
   bool placeMayFetch() const;
   // The rung a place is first shown at: the rider's own when the card has its map
@@ -1743,8 +1746,10 @@ class MapActivity final : public Activity,
   // saved: the rider did not choose it.
   static constexpr uint8_t kNoPlaceStep = 0xFF;
   uint8_t placeZoomStep_ = kNoPlaceStep;
-  // The tiles the last fetch was for, and whether the phone failed to bring them.
+  // The tiles of the last frame there, those of the last one with gaps, and whether
+  // the phone failed to bring them.
   MapTileRangeSnapshot placeRange_;
+  MapTileRangeSnapshot placeAsked_;
   bool placeGaveUp_ = false;
   bool placePointsAsked_ = false;
   // Of placeShards_, not on the card. Counted when a file lands and not on every

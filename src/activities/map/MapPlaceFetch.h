@@ -25,7 +25,7 @@ class MapPlaceFetch {
   static constexpr uint32_t kQuietMs = 4u * 60u * 1000u;
   // The points are extra, on a map that is already there.
   static constexpr uint32_t kPointsQuietMs = 45u * 1000u;
-  // The whole of it, whatever the phone does. Silence alone is no bound: a tile that
+  // The whole of one begin(), whatever the phone does. Silence alone is no bound: a tile that
   // arrives and does not open is sent again every minute (docs/missing-tiles.md),
   // and so is one whose link drops half way. A dense screen is some nine tiles of
   // 400 kB, 8 minutes at 8 kB/s.

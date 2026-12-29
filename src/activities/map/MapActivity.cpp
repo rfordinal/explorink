@@ -1087,6 +1087,9 @@ void MapActivity::refreshNoDataState() {
     LOG_DBG(kLogTag, "no-data notice: line changed (%u -> %u), asking for a frame",
             static_cast<unsigned>(noDataVariant_), static_cast<unsigned>(variant));
     noDataVariant_ = variant;
+    // This frame reads the card, so it shows every tile that has landed. The redraw
+    // they are owed would be the same picture a few seconds later.
+    if (!transfer_.status().active) arrivalRedrawDueMs_ = 0;
     requestFrame(FrameRequest::Current);
   }
 }
@@ -1160,8 +1163,12 @@ void MapActivity::drawNoDataNotice(uint32_t missingMask, const MapViewport::Tile
                                    lastTileRange_.col0 == range.col0 && lastTileRange_.row0 == range.row0 &&
                                    lastTileRange_.col1 == range.col1 && lastTileRange_.row1 == range.row1;
   const uint32_t waitMs = retryIsForThisRange ? noDataRetryMs_ : 0;
-  switch (
-      noDataVariantFor(cardReady, linkUp, radioKeptOff(), SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, waitMs)) {
+  const NoDataVariant variant =
+      noDataVariantFor(cardReady, linkUp, radioKeptOff(), SETTINGS.mapAutoSyncTiles != 0, autoSyncPending_, waitMs);
+  // What the panel says from now on, so refreshNoDataState() does not order the same
+  // picture again because the last notice, a while ago, said something else.
+  noDataVariant_ = variant;
+  switch (variant) {
     case NoDataVariant::NoCard:
       action = tr(STR_MAP_NO_DATA_NO_CARD);
       extra = tr(STR_MAP_NO_DATA_CHECK_CARD);
@@ -1643,6 +1650,10 @@ void MapActivity::onTileSkipped(uint8_t z, uint32_t col, uint32_t row) {
   // produced this line was an app-side content-id bug that failed *every* stale
   // fetch in the fleet for an afternoon.
   staleTiles_.remove(z, col, row);
+  // The phone answers from every missing tile on the screen, the ask counted only
+  // those not refused already. Counting this one against it settled the ask with a
+  // tile still on the wire, and the next ask made the phone start that tile over.
+  const bool counted = !MISSING_TILES.isRefused(z, col, row, millis());
   // The supplier does not have this tile. Remembered, so the next frame over
   // the same gap does not ask for it again -- see the class comment.
   // millis() here, not inside the store: the refusal schedule is the store's
@@ -1652,7 +1663,7 @@ void MapActivity::onTileSkipped(uint8_t z, uint32_t col, uint32_t row) {
   LOG_DBG(kLogTag, "autosync: z%u %lu/%lu refused, not asking again", static_cast<unsigned>(z),
           static_cast<unsigned long>(col), static_cast<unsigned long>(row));
 
-  if (autoSyncPending_ == 0) return;
+  if (autoSyncPending_ == 0 || !counted) return;
   --autoSyncPending_;
   if (autoSyncPending_ > 0) return;
 
@@ -1976,14 +1987,50 @@ void MapActivity::beginPlaceFetch() {
   placeGaveUp_ = false;
   // The cap is against hatching that repeats while riding. This is one press.
   autoSyncNextAskMs_ = 0;
+  // Every zoom at a place may start the radio again, and one start that failed for
+  // want of heap would otherwise be the last of this map session. A press, not a tick.
+  bleStartFailed_ = false;
+}
+
+void MapActivity::noticePlaceTiles() {
+  if (!placeMayFetch() || overviewShown_ || !lastTileRange_.valid || sameTiles(lastTileRange_, placeRange_)) return;
+  // A zoom or a pan at the place, or its first frame.
+  placeRange_ = lastTileRange_;
+  placeGaveUp_ = false;
+  // Nothing to ask for here, so what the phone still sends for the other rung may as
+  // well come: the rider is likely to go back to it.
+  if (lastTileRange_.unavailableMask == 0) return;
+  // And back they are, with it on its way. A new ask would start its tile over.
+  if (placeFetch_.active() && autoSyncPending_ > 0 && sameTiles(lastTileRange_, placeAsked_)) return;
+  const bool newLod = placeAsked_.valid && placeAsked_.z != lastTileRange_.z;
+  placeAsked_ = lastTileRange_;
+  beginPlaceFetch();
+  // A pan keeps its ask: most of those tiles are still wanted. A zoom does not, and
+  // it can be minutes of them.
+  if (newLod) dropTileAsk();
+}
+
+void MapActivity::dropTileAsk() {
+  if (autoSyncPending_ == 0) return;
+  autoSyncPending_ = 0;
+  autoSyncDeadlineMs_ = 0;
+  // The notice may be counting the tiles of the old ask.
+  noDataVariant_ = NoDataVariant::None;
 }
 
 void MapActivity::endPlaceView() {
+  // The rider's own missing tiles must not wait for the place's.
+  if (placeView_) {
+    dropTileAsk();
+    autoSyncNextAskMs_ = 0;
+    bleStartFailed_ = false;  // beginPlaceFetch() has the reason
+  }
   endPlaceFetch();
   placeView_ = false;
   placeGaveUp_ = false;
   placePointsAsked_ = false;
   placeRange_ = MapTileRangeSnapshot{};
+  placeAsked_ = MapTileRangeSnapshot{};
   if (placeZoomStep_ == kNoPlaceStep) return;
   RenderLock lock;
   placeZoomStep_ = kNoPlaceStep;
@@ -1996,21 +2043,6 @@ void MapActivity::endPlaceFetch() {
 }
 
 void MapActivity::servicePlaceFetch() {
-  if (placeMayFetch() && !overviewShown_ && lastTileRange_.valid && !sameTiles(lastTileRange_, placeRange_)) {
-    // A zoom or a pan at the place, or its first frame.
-    const bool newLod = placeRange_.valid && placeRange_.z != lastTileRange_.z;
-    placeRange_ = lastTileRange_;
-    placeGaveUp_ = false;
-    if (lastTileRange_.unavailableMask != 0) {
-      beginPlaceFetch();
-      if (newLod) {
-        // What is on the wire is for the rung the rider has left, and it can be
-        // minutes of it. A pan keeps its ask: most of those tiles are still wanted.
-        autoSyncPending_ = 0;
-        autoSyncDeadlineMs_ = 0;
-      }
-    }
-  }
   if (!placeFetch_.active()) return;
   const MapTransferReceiver::Status transfer = transfer_.status();
   if (!placeFetch_.judged() || transfer.completed != placeShardsFiles_) {
@@ -4414,6 +4446,8 @@ void MapActivity::loop() {
     recordHatchedTiles();
     drainTransferredTiles();
     expireAutoSync();
+    // Before the ask, which would otherwise go out under the old rung's rules.
+    noticePlaceTiles();
     maybeAutoSyncTiles();
     // Same reason as the four above, and it was outside this block until a
     // review asked the right question: refreshNoDataState() reads
@@ -5976,8 +6010,7 @@ void MapActivity::showFoundPlace(const PlaceResult& place) {
     // An ask still open is for the screen the rider left, and it would hold this one
     // back until it settles or goes 45 s unanswered. The phone takes a second ask as
     // a fresh start (TileFetcher.kt, startListing()).
-    autoSyncPending_ = 0;
-    autoSyncDeadlineMs_ = 0;
+    dropTileAsk();
   }
   renderViewport(place.latE7, place.lonE7, anchorHeading_, lastDrawnSeq_);
 }
