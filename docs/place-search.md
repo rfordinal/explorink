@@ -306,15 +306,21 @@ Finding the files takes 0.8 to 1.0 s of that.
 
 **The low mark was the weak point.** The search block had grown by 2.7 kB with the
 lists. It is 4 kB smaller since the readers share one place ("What it costs"). The
-low mark after that is not measured yet.
+same board, card and steps at `3b756bbd`, ELF `34452718`, the same day:
+
+| lowest free heap | `3e6abea5` | `3b756bbd` |
+|---|---|---|
+| search with lists | 12.1 kB | **16.1 kB** |
+| search with lists and a transfer running | 6.3 kB | **11.0 kB** |
+
+The times did not move: `mod` 6.6 s, `qqq` and `brno` 5.9 s, `mod` with a transfer
+8.9 s against 8.4 s, one run each.
 
 A `3003 ms (activity: 1 ms)` loop in the log is the bench, not the search:
 `CMD:SCREENSHOT` came up short and its write waited out its 3 s limit.
 
 ## What is still open
 
-1. **The heap under a transfer.** 6.3 kB at the lowest on an X3, before the search
-   block lost 4 kB. Measure it again.
-2. **Keys during a search on a C3, by thumb.** The long step is gone by the log; an
+1. **Keys during a search on a C3, by thumb.** The long step is gone by the log; an
    injected `CMD:BUTTON` cannot show a lost press.
-3. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
+2. **`Searching the card...` on the glass.** Seen in a framebuffer read only.
