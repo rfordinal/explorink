@@ -14,7 +14,7 @@
   },
   "layers": {
     "buildings": {
-      "_comment": "Building rings, rung 0 only. At 1 m/px a building is 21 px and is what the rider is looking at; at 3 m/px it is 7 px and measured 4,122 ms of that rung's 7,463 on hardware, which is 55% of the slowest rung for texture. Rungs 2-6 read tiles that carry no buildings at all (tilegen build_config.json), so false there only skips an empty pass. `enabled: false` means the layer is never opened, so a hidden rung costs no card read either. Moved here from MapViewport::ZoomStep::buildings 2026-08-25.",
+      "_comment": "Building rings, rung 0 only. At rung 0 (1 m/px) a building is 21 px and is what the rider is looking at; at rung 1 (3 m/px) it is 7 px, which is why the layer stops there (zoom-rungs.md has the m/px ladder). The measured cost is rung 0's own, not rung 1's: 4,122 ms of that rung's 7,463 ms viewport reset, 55%, the largest single share of the slowest frame we draw. Device is [open] -- the figure comes from render-gate run `roads-nobuildings` and that gate records no board (parent repo docs/render-gate/README.md), so quote it with the run label and never with a device name. Until 2027-01-02 this sentence tied both numbers to 3 m/px, which reads as 'buildings cost 4.1 s one step out' -- they are not drawn one step out at all, and that misreading reached an owner in a letter hours after it was read here. Rungs 2-6 read tiles that carry no buildings at all (tilegen build_config.json), so false there only skips an empty pass. `enabled: false` means the layer is never opened, so a hidden rung costs no card read either. Moved here from MapViewport::ZoomStep::buildings 2026-08-25.",
       "enabled": true,
       "rule": {
         "color": "#000000",
